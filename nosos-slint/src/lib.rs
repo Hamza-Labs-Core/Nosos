@@ -8,6 +8,7 @@ pub mod desktop;
 mod download_mark;
 mod editor;
 mod matching;
+mod palette;
 mod photo;
 pub mod plural;
 pub mod print;

@@ -6,8 +6,11 @@ mod equation;
 mod error;
 mod layout;
 mod legacy;
+pub mod mail;
 mod mark;
 pub mod merge;
+mod text_frame;
+pub use text_frame::TextFrame;
 #[cfg(not(target_arch = "wasm32"))]
 mod new_name;
 mod numbering;
@@ -131,6 +134,8 @@ pub struct Format {
     pub pattern: Option<Arc<Pattern>>,
     /// Shading and borders of the paragraph (`w:pPr/w:shd`, `w:pPr/w:pBdr`).
     pub frame: Option<Arc<Frame>>,
+    /// Word paragraph positioning and drop capitals (w:framePr).
+    pub text_frame: Option<Arc<TextFrame>>,
     /// What the font, colour and shading of the text are called in the
     /// theme of the file, so that a save can name them the same way.
     pub theme: Option<Arc<ThemeNames>>,

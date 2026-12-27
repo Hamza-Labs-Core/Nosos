@@ -18,6 +18,7 @@ zip={version="9.9",default-features=false,features=["deflate-flate2-zlib-rs"]}
 quick-xml="0.41"
 calamine = "0.41.0"
 chrono = "0.4"
+tracing={version="0.1",default-features=false,features=["std"]}
 csv = "1.4.0"
 
 [target.'cfg(windows)'.dependencies]

@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Button, CheckBox, ComboBox, LineEdit, SpinBox, TextEdit } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+
+export struct WordForm {
+    tool: string, title: string, rtl: bool,
+    names: [string], block-name: string, choice: int,
+    key1: int, key2: int, key3: int, kind1: int, kind2: int, kind3: int,
+    desc1: bool, desc2: bool, desc3: bool, header: bool, ignore: bool,
+    direction: int, lines: int, whole-word: bool,
+    wide: string, high: string, horizontal: string, vertical: string,
+    gap-x: string, gap-y: string, wrapping: int,
+    stock: int, across: int, down: int, source: int, input: string, sender: string, output: string,
+}
+
+component Caption inherits Text {
+    color: Tokens.ink; accessible-role: text; accessible-label: self.text;
+    vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
+}
+
+component Measure inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> value;
+    spacing: 6px;
+    Caption { text: root.label; }
+    LineEdit { text <=> root.value; accessible-label: root.label; min-width: 76px; }
+}
+
+component SortField inherits HorizontalLayout {
+    in-out property <int> number;
+    in-out property <int> kind;
+    in-out property <bool> descending;
+    in property <string> label;
+    in property <bool> required;
+    in property <bool> ar;
+    spacing: 8px;
+    Caption { text: root.label; width: 116px; }
+    SpinBox { minimum: root.required ? 1 : 0; maximum: 63; value <=> root.number; accessible-label: root.label; }
+    ComboBox {
+        model: root.ar ? ["نص","رقم","تاريخ"] : ["Text","Number","Date"];
+        current-index <=> root.kind; enabled: root.number > 0;
+        accessible-label: root.label + (root.ar ? "، النوع" : ", type");
+    }
+    CheckBox {
+        text: root.ar ? "تنازلي" : "Descending"; checked <=> root.descending;
+        enabled: root.number > 0; accessible-label: root.label + " " + self.text;
+    }
+}
+
+export component WordTools inherits Rectangle {
+    in property <bool> ar;
+    in property <bool> enabled;
+    in property <string> notice;
+    in-out property <WordForm> form;
+    callback apply();
+    callback cancel();
+    private property <string> tool: root.form.tool;
+    private property <bool> mail: root.tool == "labels" || root.tool == "envelope";
+    private property <bool> sheet: root.tool == "labels";
+    background: Tokens.scrim;
+    TouchArea { clicked => { root.cancel(); } }
+    FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            if e.text == Key.Return && e.modifiers.control { root.apply(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(650px, parent.width - 16px);
+            height: min(parent.height - 12px, root.mail ? 454px : root.tool == "frame" || root.tool == "sort" ? 378px : 264px);
+            background: Tokens.popover; border-radius: Tokens.radius;
+            accessible-role: groupbox; accessible-label: root.form.title;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px; spacing: 8px;
+                HorizontalLayout {
+                    Caption { text: root.form.title; font-size: 18px; font-weight: 600; }
+                    if root.mail || root.tool == "cover": CheckBox {
+                        text: root.ar ? "من اليمين إلى اليسار" : "Right to left"; checked <=> root.form.rtl;
+                    }
+                }
+                if root.tool == "save-block" || root.tool == "insert-block": VerticalLayout {
+                    spacing: 8px;
+                    if root.tool == "insert-block": ComboBox {
+                        model: root.form.names;
+                        accessible-label: root.ar ? "معرض الكتل النصية" : "Building block gallery";
+                        selected(value) => { root.form.block-name = value; }
+                    }
+                    LineEdit {
+                        init => { self.focus(); self.select-all(); }
+                        text <=> root.form.block-name;
+                        placeholder-text: root.ar ? "اسم الكتلة النصية" : "Building block name";
+                        accessible-label: root.ar ? "اسم الكتلة النصية" : "Building block name";
+                        accepted => { root.apply(); }
+                    }
+                }
+                if root.tool == "cover": VerticalLayout {
+                    spacing: 8px;
+                    ComboBox {
+                        init => { self.focus(); }
+                        model: root.ar ? ["تقرير","أكاديمي","شريط","مذكرة","أطروحة","ملف"] : ["Report","Academic","Banner","Brief","Thesis","Portfolio"];
+                        current-index <=> root.form.choice;
+                        accessible-label: root.ar ? "تصميم الغلاف" : "Cover design";
+                    }
+                    Caption { text: root.ar ? "يُدرج العنوان والعنوان الفرعي والمؤلف والتاريخ في أول المستند." : "Insert title, subtitle, author and date before the first page."; }
+                }
+                if root.tool == "sort": VerticalLayout {
+                    spacing: 7px;
+                    Caption { text: root.ar ? "الأعمدة من ١ حسب اتجاه القراءة. الصفر يتجاهل المفتاح." : "Count columns from 1 in reading order. Use 0 to skip a key."; }
+                    SortField { ar: root.ar; required: true; label: root.ar ? "العمود الأول" : "First key"; number <=> root.form.key1; kind <=> root.form.kind1; descending <=> root.form.desc1; }
+                    SortField { ar: root.ar; label: root.ar ? "ثم العمود" : "Second key"; number <=> root.form.key2; kind <=> root.form.kind2; descending <=> root.form.desc2; }
+                    SortField { ar: root.ar; label: root.ar ? "ثم العمود الأخير" : "Third key"; number <=> root.form.key3; kind <=> root.form.kind3; descending <=> root.form.desc3; }
+                    CheckBox { init => { self.focus(); } text: root.ar ? "استثناء صف العنوان" : "Keep the first row as a header"; checked <=> root.form.header; }
+                    CheckBox { text: root.ar ? "تجاهل أل التعريف" : "Ignore the Arabic definite article ال"; checked <=> root.form.ignore; }
+                }
+                if root.tool == "formula": VerticalLayout {
+                    spacing: 8px;
+                    Caption { text: root.ar ? "استبدال محتوى الخلية الحالية بحقل في Word" : "Replace the current cell with a Word field"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ComboBox {
+                            init => { self.focus(); }
+                            model: ["SUM","AVERAGE","COUNT"]; current-index <=> root.form.choice;
+                            accessible-label: root.ar ? "الدالة" : "Function";
+                        }
+                        ComboBox {
+                            model: root.ar ? ["أعلى","أسفل","يسار","يمين"] : ["Above","Below","Left","Right"];
+                            current-index <=> root.form.direction; accessible-label: root.ar ? "اتجاه الخلايا" : "Cells to include";
+                        }
+                    }
+                }
+                if root.tool == "to-table" || root.tool == "to-text": ComboBox {
+                    init => { self.focus(); }
+                    model: root.ar ? ["علامات جدولة","فواصل","فواصل منقوطة","فقرات"] : ["Tabs","Commas","Semicolons","Paragraphs"];
+                    current-index <=> root.form.choice; accessible-label: root.ar ? "الفاصل" : "Separator";
+                }
+                if root.tool == "frame": VerticalLayout {
+                    spacing: 8px;
+                    ComboBox {
+                        init => { self.focus(); }
+                        model: root.ar ? ["داخل النص","في الهامش","إطار نص","إزالة"] : ["Dropped","In margin","Positioned frame","Clear"];
+                        current-index <=> root.form.choice; accessible-label: root.ar ? "موضع الإطار" : "Frame position";
+                    }
+                    if root.form.choice < 2: HorizontalLayout {
+                        spacing: 8px;
+                        Caption { text: root.ar ? "الأسطر" : "Lines"; }
+                        SpinBox { minimum: 2; maximum: 10; value <=> root.form.lines; accessible-label: root.ar ? "عدد الأسطر" : "Lines dropped"; }
+                        CheckBox { text: root.ar ? "الكلمة الأولى كاملة" : "Whole first word"; checked <=> root.form.whole-word; }
+                    }
+                    if root.form.choice == 2: HorizontalLayout {
+                        spacing: 8px;
+                        Measure { label: root.ar ? "العرض (نقطة)" : "Width (pt)"; value <=> root.form.wide; }
+                        Measure { label: root.ar ? "الارتفاع (نقطة)" : "Height (pt)"; value <=> root.form.high; }
+                    }
+                    if root.form.choice == 2: HorizontalLayout {
+                        spacing: 8px;
+                        Measure { label: root.ar ? "أفقي (نقطة)" : "X (pt)"; value <=> root.form.horizontal; }
+                        Measure { label: root.ar ? "رأسي (نقطة)" : "Y (pt)"; value <=> root.form.vertical; }
+                    }
+                    if root.form.choice < 3: HorizontalLayout {
+                        spacing: 8px;
+                        Measure { label: root.ar ? "تباعد أفقي (نقطة)" : "Horizontal gap (pt)"; value <=> root.form.gap-x; }
+                        Measure { label: root.ar ? "تباعد رأسي (نقطة)" : "Vertical gap (pt)"; value <=> root.form.gap-y; }
+                    }
+                    if root.form.choice == 2: ComboBox {
+                        model: root.ar ? ["حول الإطار","أعلى وأسفل","بلا التفاف"] : ["Around","Top and bottom","No wrap"];
+                        current-index <=> root.form.wrapping; accessible-label: root.ar ? "التفاف النص" : "Text wrapping";
+                    }
+                }
+                if root.mail: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ComboBox {
+                            init => { self.focus(); }
+                            model: root.sheet ? ["Avery 5160 · 30","Avery L7163 · 14","Avery L7160 · 21","Avery 5163 · 10",root.ar ? "مخصص" : "Custom"]
+                                : ["DL","C5","C4","Monarch","#10",root.ar ? "مخصص" : "Custom"];
+                            current-index <=> root.form.stock; accessible-label: root.ar ? "مقاس الورق" : "Paper stock";
+                        }
+                        if root.sheet: ComboBox {
+                            model: root.ar ? ["تكرار ملصق","قائمة أسطر","ملف CSV أو جدول بيانات","جدول المستند","صفوف دمج المراسلات"] : ["Repeat label","One per line","CSV or spreadsheet","Document table","Mail merge rows"];
+                            current-index <=> root.form.source; accessible-label: root.ar ? "مصدر العناوين" : "Address source";
+                        }
+                    }
+                    if root.form.stock == (root.sheet ? 4 : 5): HorizontalLayout {
+                        spacing: 8px;
+                        Measure { label: root.ar ? "العرض (مم)" : "Width (mm)"; value <=> root.form.wide; }
+                        Measure { label: root.ar ? "الارتفاع (مم)" : "Height (mm)"; value <=> root.form.high; }
+                    }
+                    if root.form.stock == (root.sheet ? 4 : 5): HorizontalLayout {
+                        spacing: 8px;
+                        Measure { label: root.ar ? "جانبي (مم)" : "Sides (mm)"; value <=> root.form.horizontal; }
+                        Measure { label: root.ar ? "أعلى وأسفل (مم)" : "Top / bottom (mm)"; value <=> root.form.vertical; }
+                    }
+                    if root.sheet && root.form.stock == 4: HorizontalLayout {
+                        spacing: 8px;
+                        Caption { text: root.ar ? "الأعمدة" : "Columns"; }
+                        SpinBox { minimum: 1; maximum: 63; value <=> root.form.across; accessible-label: root.ar ? "الأعمدة" : "Columns"; }
+                        Caption { text: root.ar ? "الصفوف" : "Rows"; }
+                        SpinBox { minimum: 1; maximum: 500; value <=> root.form.down; accessible-label: root.ar ? "الصفوف" : "Rows"; }
+                    }
+                    if !root.sheet: LineEdit {
+                        text <=> root.form.sender; placeholder-text: root.ar ? "عنوان المرسل، افصل الأسطر بعلامة |" : "Return address, use | for a new line";
+                        accessible-label: root.ar ? "عنوان المرسل" : "Return address";
+                    }
+                    if root.form.source <= 2: Caption {
+                        text: root.form.source == 2 ? (root.ar ? "مسار CSV أو TSV أو XLSX أو ODS" : "Path to CSV, TSV, XLSX or ODS") :
+                            root.form.source == 1 ? (root.ar ? "كل سطر لملصق، و | لسطر جديد داخله" : "One label per line, use | for a line break inside a label") :
+                            (root.ar ? "عنوان المستلم" : "Delivery address");
+                    }
+                    if root.form.source <= 2: TextEdit {
+                        text <=> root.form.input; wrap: word-wrap; min-height: 54px; vertical-stretch: 1;
+                        horizontal-alignment: root.form.rtl ? right : left;
+                        accessible-label: root.form.source == 2 ? (root.ar ? "مسار القائمة" : "List path") : (root.ar ? "العناوين" : "Addresses");
+                    }
+                    LineEdit {
+                        text <=> root.form.output; placeholder-text: root.ar ? "مسار ملف DOCX جديد" : "New DOCX file path";
+                        accessible-label: root.ar ? "مسار ملف الإخراج" : "Output file path";
+                    }
+                }
+                Caption { text: root.notice; color: Tokens.accent-ink; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: root.ar ? "إلغاء" : "Cancel"; clicked => { root.cancel(); } }
+                    Button {
+                        text: root.mail ? (root.ar ? "حفظ DOCX" : "Save DOCX") : (root.ar ? "تطبيق" : "Apply");
+                        primary: true; clicked => { root.apply(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -3513,6 +3513,7 @@ dependencies = [
  "nosos-text",
  "quick-xml 0.41.0",
  "roxmltree",
+ "tracing",
  "windows-sys 0.61.2",
  "zip",
 ]

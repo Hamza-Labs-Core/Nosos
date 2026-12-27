@@ -100,6 +100,25 @@ impl Recipients {
             .position(|h| names.iter().any(|n| h.eq_ignore_ascii_case(n)))?;
         self.rows.get(row)?.get(i).map(|s| s.trim())
     }
+    /// Reuse the merge address field and fall back to the supplied columns
+    /// when a list uses its own header names.
+    pub fn addresses(&self, rows: &[usize], arabic: bool) -> Result<Vec<String>> {
+        let mut remaining = crate::edit::MAX_DOC_BYTES;
+        rows.iter()
+            .map(|&row| {
+                let fields = self.rows.get(row).ok_or("invalid recipient list")?;
+                let mut value = self.value(row, "NososAddress", arabic)?;
+                if value.is_empty() {
+                    value = fields.join("\n");
+                    value = crate::edit::digits(&value, arabic);
+                }
+                remaining = remaining
+                    .checked_sub(value.len())
+                    .ok_or("mail merge limit")?;
+                Ok(value)
+            })
+            .collect()
+    }
     pub fn email(&self, row: usize) -> Option<&str> {
         self.column(row, &["email", "e-mail", "البريد", "البريد الإلكتروني"])
     }

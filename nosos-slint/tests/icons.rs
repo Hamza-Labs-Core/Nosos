@@ -128,6 +128,16 @@ const EDITOR_EN: &[&str] = &[
     "Numbered list",
     "Insert table",
     "Insert symbol",
+    "Save selection as building block…",
+    "Insert building block…",
+    "Cover page…",
+    "Sort paragraphs or rows…",
+    "Table formula…",
+    "Text to table…",
+    "Table to text…",
+    "Drop cap and text frame…",
+    "Envelopes…",
+    "Label sheets…",
     "Page break",
     "Export",
     "Outline",
@@ -165,6 +175,16 @@ const EDITOR_AR: &[&str] = &[
     "قائمة مرقمة",
     "إدراج جدول",
     "إدراج رمز",
+    "حفظ التحديد ككتلة نصية…",
+    "إدراج كتلة نصية…",
+    "صفحة الغلاف…",
+    "فرز الفقرات أو الصفوف…",
+    "صيغة الجدول…",
+    "تحويل النص إلى جدول…",
+    "تحويل الجدول إلى نص…",
+    "حرف استهلالي وإطار نص…",
+    "المظاريف…",
+    "أوراق الملصقات…",
     "فاصل صفحة",
     "تصدير",
     "المخطط",
@@ -534,11 +554,13 @@ fn ribbon_preserves_quick_commands() {
             .collect();
         // Each command ID indexes the matching action in both ribbon states.
         for (index, (id, label)) in after.iter().enumerate() {
-            assert_eq!(*id as usize, index, "{label}");
+            assert_eq!(*id as usize, index + 1, "{label}");
         }
         for (id, label) in before {
             assert!(
-                after.iter().any(|(key, text)| *key == id && text == label),
+                after
+                    .iter()
+                    .any(|(key, text)| *key == id + 1 && text == label),
                 "{label}"
             );
         }
@@ -700,6 +722,16 @@ fn ribbon_preserves_quick_commands() {
                 "Table: Banded columns",
                 "Table: Fixed layout",
                 "Table: AutoFit",
+                "Save selection as building block…",
+                "Insert building block…",
+                "Cover page…",
+                "Sort paragraphs or rows…",
+                "Table formula…",
+                "Text to table…",
+                "Table to text…",
+                "Drop cap and text frame…",
+                "Envelopes…",
+                "Label sheets…",
             ]
         );
     }
@@ -775,6 +807,36 @@ fn rich_text_and_template_choices_have_localized_names_and_keyboard_focus() {
             assert!(ui.get_destination().ends_with(ext));
         }
         ui.invoke_dispatch("cancel".into(), "".into());
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn word_tools_open_by_keyboard_and_escape_restores_editor() {
+    let ui = editor();
+    ui.set_more_open(true);
+    for rtl in [false, true] {
+        ui.set_ui_rtl(rtl);
+        let tools = if rtl {
+            &EDITOR_AR[21..31]
+        } else {
+            &EDITOR_EN[21..31]
+        };
+        for label in tools {
+            focus(ui.window(), label);
+            for key in [slint::SharedString::from(" "), Key::Escape.into()] {
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text: key.clone() });
+                wait(10);
+                assert_eq!(
+                    ui.get_dialog(),
+                    if key == " " { "word-tools" } else { "" },
+                    "{label}"
+                );
+            }
+        }
     }
     ui.hide().unwrap();
 }

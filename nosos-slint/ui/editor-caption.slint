@@ -761,7 +761,8 @@ export component TitleBar inherits Rectangle {
         if PageView.available && id >= 9100 && id <= 9104 { PageView.choose(id - 9100); }
         else if id == 9200 { MaktabSettings.open(); }
         else if id == 9201 { MaktabHelp.open(""); }
-        else if !RecentFiles.run(id) { root.command(id); }
+        // The File menu and the actions array use zero-based indices.
+        else if !RecentFiles.run(id) && id >= 1 && id <= root.commands.length { root.command(id - 1); }
     }
 
 }

@@ -69,6 +69,11 @@ pub fn clamp_grapheme_boundary(text: &str, byte_offset: usize) -> usize {
     last
 }
 
+/// Number of bytes in the first extended grapheme, including combining marks.
+pub fn first_grapheme_len(text: &str) -> usize {
+    text.graphemes(true).next().map_or(0, str::len)
+}
+
 /// Return `true` iff `text` consists of exactly one extended Unicode grapheme cluster.
 pub fn is_single_grapheme(text: &str) -> bool {
     let mut iter = text.graphemes(true);
