@@ -164,7 +164,7 @@ fn insert(kind: &str, title: &str, hint: &str, options: &str, ns: &str) -> Resul
             props.push_str(r#"<w:date><w:dateFormat w:val="yyyy-MM-dd"/></w:date>"#);
             "YYYY-MM-DD"
         }
-        _ => return Err(BAD),
+        _ => return Err("invalid form control"),
     };
     Ok(format!(
         r#"<w:p xmlns:w="{ns}"><w:sdt><w:sdtPr><w:alias w:val="{}"/><w:tag w:val="{}"/>{props}</w:sdtPr><w:sdtContent><w:r><w:t>{}</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
