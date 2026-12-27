@@ -49,9 +49,12 @@ fn log_update_event(log_file: Option<&Path>, level: &str, event: &str, detail: &
 }
 
 pub(crate) fn append_event(log_file: Option<&Path>, level: &str, event: &str, detail: &str) {
-    let Some(path) = log_file else {
-        return;
-    };
+    if let Some(path) = log_file {
+        write_event(path, level, event, detail);
+    }
+}
+
+pub(crate) fn write_event(path: &Path, level: &str, event: &str, detail: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }

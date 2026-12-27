@@ -26,7 +26,10 @@ pub mod compare;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
+pub(crate) mod glossary;
+pub(crate) mod odt_review;
 pub(crate) mod pages;
+pub(crate) mod revisions;
 mod styled;
 mod tables;
 use std::{
@@ -258,7 +261,15 @@ fn property_list<'a>(
         .filter(|n| n.is_element())
     {
         children.push((
-            (n.tag_name().namespace() == Some(namespace)).then(|| name(n)),
+            match n.tag_name().namespace() {
+                Some(crate::typography::W14) => Some(if name(n) == "shadow" {
+                    "w14:shadow"
+                } else {
+                    name(n)
+                }),
+                Some(ns) if ns == namespace => Some(name(n)),
+                _ => None,
+            },
             n,
             raw[n.range()].to_owned(),
         ))
@@ -439,6 +450,7 @@ enum Around {
 
 /// Content on its way out, in the order it is written.
 struct Out {
+    art: Option<crate::typography::Warp>,
     around: Vec<Around>,
     /// Close a generated caption bookmark immediately after its SEQ field.
     end_caption: bool,
@@ -506,6 +518,8 @@ struct Saver<'a> {
     pictures: HashMap<u32, &'a Picture>,
     /// New images: the relationship, the part and what is in it.
     media: Vec<(String, String, Arc<[u8]>)>,
+    art: Vec<crate::artwork::Part>,
+    replacements: BTreeMap<String, Vec<u8>>,
     /// The last number given to a drawing; zero until one is needed.
     drawing: u32,
     strict: bool,
@@ -592,9 +606,14 @@ fn end_tag(raw: &str) -> String {
 /// Whether two paragraph formats say the same of the paragraph itself.
 pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
     a.frame == b.frame
+        && a.text_frame == b.text_frame
         && a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
+        && a.suppress_line_numbers == b.suppress_line_numbers
+        && a.suppress_auto_hyphens == b.suppress_auto_hyphens
+        && a.auto_space_de == b.auto_space_de
+        && a.auto_space_dn == b.auto_space_dn
         && widows(a) == widows(b)
         && a.page_break == b.page_break
         && (a.list == b.list || is_no_list(&a.list) && is_no_list(&b.list))
@@ -714,7 +733,11 @@ fn outline(doc: &Document, holders: bool, known: &HashSet<Arc<str>>) -> String {
         let mut last = None;
         for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
             let mut text = String::new();
-            clean_text(&r.text, &mut text);
+            if let Some(id) = &r.format.note {
+                text.push_str(&format!("[{id}]"));
+            } else {
+                clean_text(&r.text, &mut text);
+            }
             let link = r.format.link.as_ref().filter(|l| writes_link(l, known));
             if !text.is_empty() && r.format.object == 0 && link != last {
                 out.push('\u{5}');
@@ -1859,7 +1882,7 @@ impl<'a> Saver<'a> {
     }
 
     /// Which marks go with the text that was removed: a field whose whole
-    /// result is gone, a bookmark around nothing, the range of a comment whose
+    /// result is gone, the range of a comment whose
     /// mark was deleted. Marks with a partner elsewhere always stay.
     fn dropped(
         &self,
@@ -1910,6 +1933,8 @@ impl<'a> Saver<'a> {
                 Kind::Mark(Mark::Start("comment") | Mark::Stop("comment")) => {
                     out[i] = gone_comments.contains(id) || self.uncommented.contains(id)
                 }
+                // An empty bookmark is still a valid destination.
+                Kind::Mark(Mark::Start("bookmark") | Mark::Stop("bookmark")) => (),
                 Kind::Mark(Mark::Start(kind)) => {
                     open.insert((kind, id), i);
                 }
@@ -2462,9 +2487,18 @@ impl<'a> Saver<'a> {
                 )
             }
         }
+        let wrap_contents = format.is_some_and(|f| f.contents)
+            && !content.iter().any(|o| o.xml.contains("fldChar"));
+        if wrap_contents {
+            out.push_str(crate::edit::references::BEGIN);
+        }
         let mut stack: Vec<Around> = vec![];
         for group in content.chunk_by(|a, b| {
-            !a.end_caption && a.around == b.around && a.run.is_some() && a.run == b.run
+            a.art == b.art
+                && !a.end_caption
+                && a.around == b.around
+                && a.run.is_some()
+                && a.run == b.run
         }) {
             let around = &group[0].around;
             let shared = stack.iter().zip(around).take_while(|(a, b)| a == b).count();
@@ -2491,12 +2525,16 @@ impl<'a> Saver<'a> {
                                     out.push_str(&with_id(wrapper.open, id))
                                 }
                                 tag if reopens(tag) => out.push_str(wrapper.open),
-                                "fldSimple" => return Err(
-                                    "this edit would split a field, such as a table of contents",
-                                ),
-                                _ => return Err(
-                                    "this edit would split a content control, such as a form field",
-                                ),
+                                "fldSimple" => {
+                                    return Err(
+                                        "this edit would split a field, such as a table of contents",
+                                    );
+                                }
+                                _ => {
+                                    return Err(
+                                        "this edit would split a content control, such as a form field",
+                                    );
+                                }
                             }
                         }
                     }
@@ -2548,10 +2586,12 @@ impl<'a> Saver<'a> {
                 group[0].item.is_some_and(|first| {
                     let siblings = &items[first].siblings;
                     siblings.len() == group.len()
-                        && siblings
-                            .clone()
-                            .zip(group)
-                            .all(|(i, piece)| piece.item == Some(i) && piece.count == items[i].len)
+                        && siblings.clone().zip(group).all(|(i, piece)| {
+                            piece.item == Some(i)
+                                && piece.count == items[i].len
+                                && (!piece.text
+                                    || piece.art == self.trace.leaves[items[i].leaf].format.art)
+                        })
                 }) && find(*r, "rPr").map_or("", |p| self.slice(p)) == properties.as_str()
             });
             if let Some(run) = whole {
@@ -2561,8 +2601,24 @@ impl<'a> Saver<'a> {
             }
             out.push_str(&run.map_or("<w:r>".into(), |r| start_tag(self.slice(r))));
             out.push_str(properties);
-            for part in group.chunk_by(|a, b| a.text && b.text) {
+            // A ruby base can share the source run with ordinary text.
+            // Preserve the complete subtree even when its neighbour changed.
+            let guided = |piece: &Out| piece.item.is_some_and(|i| name(items[i].node) == "ruby");
+            for part in group.chunk_by(|a, b| a.text && b.text && !guided(a) && !guided(b)) {
                 if part[0].text {
+                    if let Some(i) = part[0]
+                        .item
+                        .filter(|&i| name(items[i].node) == "ruby" && part[0].count == items[i].len)
+                    {
+                        out.push_str(self.slice(items[i].node));
+                        continue;
+                    }
+                    if let Some(warp) = part[0].art {
+                        let text: String = part.iter().map(|p| p.xml.as_str()).collect();
+                        let id = self.drawing_id();
+                        out.push_str(&crate::typography::drawing(warp, &text, id));
+                        continue;
+                    }
                     let deleted = around
                         .iter()
                         .any(|a| matches!(a, Around::Source(i) if wrappers[*i].tag == "del"));
@@ -2592,6 +2648,9 @@ impl<'a> Saver<'a> {
         }
         out.push_str(&caption_end);
         out.push_str(&ends);
+        if wrap_contents {
+            out.push_str(crate::edit::references::END);
+        }
         out.push_str(&close);
         Ok(())
     }
@@ -2792,7 +2851,28 @@ impl<'a> Saver<'a> {
         if picture.locked {
             return Err("this edit would damage an object in the text");
         }
-        let id = self.image(picture)?;
+        let id = if picture.art.is_some() {
+            let mut number = self.art.len() + 1;
+            loop {
+                let id = format!("rIdArtwork{number}");
+                let parts = picture.art_parts(&id);
+                if parts.iter().all(|p| {
+                    !self.rels.contains_key(&p.id)
+                        && !self.parts.keys().any(|k| k.eq_ignore_ascii_case(&p.path))
+                        && !self.art.iter().any(|a| a.id == p.id)
+                }) {
+                    self.art.extend(parts);
+                    break id;
+                }
+                number += 1;
+            }
+        } else {
+            self.image(picture)?
+        };
+        let number = self.drawing_id();
+        Ok(crate::drawing::new(picture, &id, number, self.strict))
+    }
+    fn drawing_id(&mut self) -> u32 {
         if self.drawing == 0 {
             self.drawing = self
                 .tree
@@ -2804,11 +2884,71 @@ impl<'a> Saver<'a> {
                 .unwrap_or(0)
         }
         self.drawing += 1;
-        Ok(crate::drawing::new(picture, &id, self.drawing, self.strict))
+        self.drawing
     }
 
     /// The drawing of the source, changed to this picture.
     fn changed_drawing(&mut self, n: Node<'a>, was: &Picture, now: &Picture) -> Result<String> {
+        use crate::artwork::Artwork;
+        if let (Some(Artwork::Diagram(before)), Some(Artwork::Diagram(after))) =
+            (was.art.as_deref(), now.art.as_deref())
+        {
+            self.replacements.extend(after.changes(before, self.parts)?);
+            if (was.width, was.height, was.anchor, &was.floating, was.side)
+                == (now.width, now.height, now.anchor, &now.floating, now.side)
+            {
+                return Ok(self.slice(n).to_owned());
+            }
+        } else if now.art.is_some()
+            && (now.art != was.art || matches!(now.art.as_deref(), Some(Artwork::Ink(_))))
+        {
+            return self.new_drawing(now);
+        }
+        if now.compressed && was.data != now.data {
+            let data = now.data.as_deref().ok_or("invalid selection")?;
+            let path = crate::package::part_path(&self.directory, &was.source);
+            if self
+                .parts
+                .get(&path)
+                .is_some_and(|old| crate::drawing::kind(old) == crate::drawing::kind(data))
+                && !self.doc.any_paragraph(|p| {
+                    p.runs.iter().any(|r| {
+                        r.picture
+                            .as_ref()
+                            .is_some_and(|p| p.source == was.source && p.data != now.data)
+                    })
+                })
+            {
+                self.replacements.insert(path, data.into());
+                if was.effects == now.effects
+                    && was.width == now.width
+                    && was.height == now.height
+                    && was.anchor == now.anchor
+                    && was.alt == now.alt
+                    && was.floating == now.floating
+                {
+                    return Ok(self.slice(n).to_owned());
+                }
+            }
+        }
+        if was.effects != now.effects {
+            let id = if was.data == now.data {
+                n.descendants()
+                    .find(|v| name(*v) == "blip")
+                    .map(|v| attribute(v, "embed").to_owned())
+                    .ok_or("invalid selection")?
+            } else {
+                self.image(now)?
+            };
+            let number = n
+                .descendants()
+                .find(|v| name(*v) == "docPr")
+                .and_then(|v| attribute(v, "id").parse().ok())
+                .unwrap_or(1);
+            let mut safe = String::new();
+            escape_xml_attr(&id, &mut safe);
+            return Ok(crate::drawing::new(now, &safe, number, self.strict));
+        }
         let id = match was.data == now.data {
             true => None,
             false => Some(self.image(now)?),
@@ -2866,6 +3006,7 @@ impl<'a> Placing<'_, 'a> {
         let item = &self.items[i];
         let holder = matches!(item.kind, Kind::Holder);
         self.line.push(Out {
+            art: None,
             end_caption: false,
             around: Self::source(&item.path),
             run: item.run.map(|r| {
@@ -2955,7 +3096,8 @@ impl<'a> Placing<'_, 'a> {
             self.around(saver, &item.path, want.link.as_ref())
         };
         let run = item.run.map(|r| (Some(r.range().start), properties));
-        if object || item.len == 1 {
+        let special = have.art.is_some() || want.art.is_some() || have.ruby.is_some();
+        if object || (item.len == 1 && !special) {
             let changed = match (new.token, new.picture) {
                 (Token::Object(id), Some(now)) => {
                     let was = saver.pictures.get(&id).copied().filter(|was| *was != now);
@@ -2977,6 +3119,7 @@ impl<'a> Placing<'_, 'a> {
                 _ => None,
             };
             self.line.push(Out {
+                art: None,
                 end_caption: false,
                 around,
                 run,
@@ -2997,6 +3140,7 @@ impl<'a> Placing<'_, 'a> {
         if let Some(last) = self.line.last_mut() {
             if offset > 0
                 && last.text
+                && last.art == want.art
                 && last.item == Some(i)
                 && last.run == run
                 && last.around == around
@@ -3007,6 +3151,7 @@ impl<'a> Placing<'_, 'a> {
             }
         }
         self.line.push(Out {
+            art: want.art,
             end_caption: false,
             around,
             run,
@@ -3024,7 +3169,11 @@ impl<'a> Placing<'_, 'a> {
                 self.end();
                 return Ok(());
             }
-            Token::Object(_) if new.picture.is_some() || new.field.is_some() => '\u{fffc}',
+            Token::Object(_)
+                if new.picture.is_some() || new.field.is_some() || new.format.numbered_note =>
+            {
+                '\u{fffc}'
+            }
             Token::Object(_) => return Err("this edit would damage an object in the text"),
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
@@ -3137,6 +3286,15 @@ impl<'a> Placing<'_, 'a> {
             '\n' | '\r' => (false, "<w:br/>".to_owned()),
             '\u{b}' => (false, r#"<w:br w:type="column"/>"#.to_owned()),
             '\u{c}' => (false, "<w:br w:type=\"page\"/>".to_owned()),
+            _ if new.format.numbered_note => {
+                let id = new
+                    .format
+                    .note
+                    .as_deref()
+                    .and_then(|id| id.parse::<i32>().ok())
+                    .ok_or("invalid selection")?;
+                (false, format!(r#"<w:footnoteReference w:id="{id}"/>"#))
+            }
             _ if new.field.is_some() => (false, cached_field(new.format, new.field)),
             _ if matches!(new.token, Token::Object(_)) => {
                 let picture = new.picture.ok_or("invalid selection")?;
@@ -3149,13 +3307,19 @@ impl<'a> Placing<'_, 'a> {
             }
         };
         if let Some(last) = self.line.last_mut() {
-            if text && last.text && last.item.is_none() && last.run == run && last.around == around
+            if text
+                && last.text
+                && last.art == new.format.art
+                && last.item.is_none()
+                && last.run == run
+                && last.around == around
             {
                 last.xml.push_str(&xml);
                 return Ok(());
             }
         }
         self.line.push(Out {
+            art: new.format.art,
             end_caption: matches!(new.format.reference, Some(crate::Reference::Sequence(_))),
             around,
             run,
@@ -3194,6 +3358,13 @@ fn cached_field(format: &Format, result: Option<&str>) -> String {
 /// are the paragraph it was in and the one it goes to, if they are not one.
 pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Format)>) -> Vec<Op> {
     let mut ops = vec![];
+    crate::typography::properties(have, want, |tag, xml| {
+        let key = if tag == "shadow" { "w14:shadow" } else { tag };
+        if key == "textFill" {
+            ops.push(Op::Remove("gradFill"));
+        }
+        ops.push(xml.map_or(Op::Remove(key), |xml| Op::Put(key, xml)));
+    });
     // Where the two paragraphs differ, the text says for itself what it is:
     // a style of its own may turn the paragraph's property the other way.
     macro_rules! set {
@@ -3349,6 +3520,7 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
         for (name, old, new) in [
             ("val", had.latin, proof.latin),
             ("bidi", had.complex, proof.complex),
+            ("eastAsia", had.east_asia, proof.east_asia),
         ] {
             if let Some(new) = new.filter(|new| old.as_ref() != Some(new)) {
                 let mut value = String::new();
@@ -3371,6 +3543,47 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
 /// Paragraph properties other than the style, list, frame and mark.
 /// Callers use `frame_ops` separately to preserve untouched border and shading XML.
 pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
+    if want.contents {
+        if let Some(stop) = want.tab_stops.as_deref().and_then(|v| v.first()) {
+            let side = if want.bidi == Some(true) {
+                "left"
+            } else {
+                "right"
+            };
+            ops.push(Op::Put(
+                "tabs",
+                format!(
+                    r#"<w:tabs><w:tab w:val="{side}" w:leader="dot" w:pos="{}"/></w:tabs>"#,
+                    (stop.position * 20.).round() as i64
+                ),
+            ));
+        }
+    }
+    for (tag, from, to) in [
+        (
+            "suppressLineNumbers",
+            have.suppress_line_numbers,
+            want.suppress_line_numbers,
+        ),
+        (
+            "suppressAutoHyphens",
+            have.suppress_auto_hyphens,
+            want.suppress_auto_hyphens,
+        ),
+        ("autoSpaceDE", have.auto_space_de, want.auto_space_de),
+        ("autoSpaceDN", have.auto_space_dn, want.auto_space_dn),
+    ] {
+        if from != to {
+            ops.push(to.map_or(Op::Remove(tag), |on| Op::toggle(tag, on)));
+        }
+    }
+    if have.text_frame != want.text_frame {
+        ops.push(
+            want.text_frame
+                .as_ref()
+                .map_or(Op::Remove("framePr"), |f| Op::Put("framePr", f.xml())),
+        );
+    }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
     }
@@ -3443,12 +3656,18 @@ pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
         let twips = |v: f32| format!("{}", (v * 20.).round() as i64);
         let [left, right, first] = want.indent;
         if have.indent[0] != left {
-            gone.extend(["start", "leftChars", "startChars"]);
-            set.push(("left", twips(left)))
+            let rtl = want.bidi.unwrap_or(want.rtl);
+            gone.extend([
+                if rtl { "left" } else { "start" },
+                "leftChars",
+                "startChars",
+            ]);
+            set.push((if rtl { "start" } else { "left" }, twips(left)))
         }
         if have.indent[1] != right {
-            gone.extend(["end", "rightChars", "endChars"]);
-            set.push(("right", twips(right)))
+            let rtl = want.bidi.unwrap_or(want.rtl);
+            gone.extend([if rtl { "right" } else { "end" }, "rightChars", "endChars"]);
+            set.push((if rtl { "end" } else { "right" }, twips(right)))
         }
         if have.indent[2] != first {
             gone.extend(["firstLineChars", "hangingChars"]);
@@ -3603,7 +3822,7 @@ pub(crate) fn restriction(bytes: &[u8]) -> Option<&'static str> {
 
 /// The settings part of the package (resolved via the main document's
 /// relationships when present, falling back to `word/settings.xml`).
-fn settings(parts: &Parts) -> Option<&[u8]> {
+pub(crate) fn settings(parts: &Parts) -> Option<&[u8]> {
     settings_part(parts).map(|(_, data)| data.as_ref())
 }
 
@@ -3662,7 +3881,7 @@ fn setting_on(parts: &Parts, tag: &str) -> bool {
 
 /// The package without its digital signature: the parts of the signature,
 /// the relationship that leads to them and their content types.
-fn unsign(parts: &Parts, changed: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+pub(crate) fn unsign(parts: &Parts, changed: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
     for (part, keep) in [
         (
             "_rels/.rels",
@@ -3832,7 +4051,10 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .len()
         .checked_sub(doc.sections.len())
         .ok_or("page setup changes cannot be saved into this file yet")?;
-    let changed = !doc.stories.is_empty()
+    let changed = (dropped > 0 && !doc.running.is_empty())
+        || !doc.stories.is_empty()
+        || doc.compat != read.compat
+        || doc.hyphenation != read.hyphenation
         || !pages::same(&doc.section, &read.section)
         || doc
             .sections
@@ -3856,7 +4078,10 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         for (_, paragraphs) in names {
             out.extend(text_of(paragraphs))
         }
-        for paragraphs in [&d.footnotes, &d.endnotes, &d.comments, &d.header, &d.footer] {
+        for p in d.footnotes.iter().filter(|p| !p.format.numbered_note) {
+            out.extend(text_of(std::slice::from_ref(p)));
+        }
+        for paragraphs in [&d.endnotes, &d.comments, &d.header, &d.footer] {
             out.push('\u{1}');
             out.extend(text_of(paragraphs))
         }
@@ -3961,6 +4186,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             .collect(),
         media: vec![],
         drawing: 0,
+        art: vec![],
+        replacements: BTreeMap::new(),
         strict,
         known: links_of(&read),
         kept: vec![],
@@ -3995,10 +4222,15 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .collect();
     let new = pieces(&doc.blocks);
     let mut ends = vec![vec![]; new.len()];
-    for (i, (end, _)) in doc.sections.iter().enumerate() {
+    for (i, (end, section)) in doc.sections.iter().enumerate() {
         ends.get_mut(end.wrapping_sub(1))
             .ok_or("page setup changes cannot be saved into this file yet")?
-            .push(dropped + i)
+            .push(
+                section
+                    .source_section
+                    .filter(|&idx| idx < read.sections.len())
+                    .unwrap_or(dropped + i),
+            )
     }
     if units.is_empty() {
         // A body with nothing in it yet.
@@ -4065,6 +4297,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         edits,
         links,
         media,
+        art,
+        replacements,
         known,
         kept,
         abstracts,
@@ -4087,7 +4321,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         Ok(tree) if has_kept(&tree, kept) => (),
         Ok(_) => return Err("the saved file would not read back as the edited document"),
         Err(roxmltree::Error::NodesLimitReached) => {
-            return Err("serialized document.xml exceeds reader XML node limit")
+            return Err("serialized document.xml exceeds reader XML node limit");
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }
@@ -4117,6 +4351,25 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         escape_xml_attr(url, &mut target);
         new_rels.push_str(&target.replace("{}", "%7B%7D"));
         new_rels.push_str("\" TargetMode=\"External\"/>")
+    }
+    changed.extend(replacements);
+    for part in art {
+        let rel = if part.relationship.starts_with("http") {
+            part.relationship.to_owned()
+        } else {
+            format!("{relationships}/{}", part.relationship)
+        };
+        let _ = write!(
+            new_rels,
+            r#"<{{}}Relationship Id="{}" Type="{rel}" Target="/{}"/>"#,
+            part.id, part.path
+        );
+        let _ = write!(
+            new_types,
+            r#"<{{}}Override PartName="/{}" ContentType="{}"/>"#,
+            part.path, part.mime
+        );
+        changed.insert(part.path, part.bytes);
     }
     for (id, part, data) in media {
         let target = match directory.as_str() {
@@ -4234,7 +4487,9 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
     }
     if outline(&reopened, false, &known) != outline(doc, true, &known)
         || reopened.sections.len() != doc.sections.len()
-        || !story && side(&reopened) != side(doc)
+        // A removed boundary may have carried the only explicit reference to
+        // a shared header. finish restores it and verifies the visible stories.
+        || !story && dropped==0 && side(&reopened) != side(doc)
     {
         return Err("the saved file would not read back as the edited document");
     }

@@ -133,6 +133,7 @@ type Looks = (
     (Option<bool>, bool, Arc<str>, u8, Arc<str>, usize),
     ([f32; 3], [Option<f32>; 3], [bool; 2], bool),
     [bool; 4],
+    [Option<bool>; 2],
 );
 /// All that a [`ParaFormatPatch`](super::ParaFormatPatch) can change.
 pub(super) fn looks(f: &Format) -> Looks {
@@ -154,5 +155,6 @@ pub(super) fn looks(f: &Format) -> Looks {
             f.page_break,
             f.widow_control.unwrap_or(true),
         ],
+        [f.suppress_line_numbers, f.suppress_auto_hyphens],
     )
 }

@@ -60,6 +60,9 @@ fn detach(f: &mut Format) {
     f.field_continuation = false;
     f.reference = None;
     f.note = None;
+    f.numbered_note = false;
+    f.contents = false;
+    f.ruby = None;
     f.comment_reference = false;
     f.change = None;
     f.change_author = None;
@@ -155,6 +158,8 @@ impl EditSession {
             p.runs.retain(|r| {
                 r.picture.is_none()
                     && r.format.object == 0
+                    // Its note stays in the other file.
+                    && !r.format.numbered_note
                     && r.format.change != Some(crate::Change::Deletion)
             });
             for r in &mut p.runs {

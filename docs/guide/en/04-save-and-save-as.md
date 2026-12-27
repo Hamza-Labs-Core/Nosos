@@ -104,7 +104,7 @@ Press <kbd>Alt+F9</kbd> to check protection and signature status. Enter a passwo
 
 When opening an encrypted file, type the password and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel. Saving keeps the password. Automatic recovery is off while encrypted. Save regularly. Remove the password before exporting to a different format.
 
-Choose **Read only**, **Comments only**, **Forms only** or **Tracked changes** and save. These editing limits do not encrypt the file. **Allow editing** removes a simple limit. In **Comments only**, press <kbd>Alt+F9</kbd> and choose **Add comment** to comment on the first paragraph. Save and reopen to see comments and resume recovery after changing limits. Use Word for password-locked limits and recording revisions. In forms, select text within one editable field and type its replacement.
+Choose **Read only**, **Comments only**, **Forms only** or **Tracked changes** and save. These editing limits do not encrypt the file. **Allow editing** removes a simple limit. In **Comments only**, press <kbd>Alt+F9</kbd> and choose **Add comment** to comment on the first paragraph. Save and reopen to see comments and resume recovery after changing limits. Use Word for password-locked limits. In forms, select text within one editable field and type its replacement.
 
 Nosos warns before a change removes a digital signature. Windows checks signed content against the embedded certificate when available. A valid signature alone does not establish the signer’s identity. On macOS and Linux, or when verification is unavailable, check the signature in Word. Changing the editing limit also removes signatures on save.
 
@@ -117,6 +117,12 @@ Choose **Gregorian calendar** or enter year, month and day in that order. For a 
 To add a field, choose its type under **Insert at end of document**, enter a title and hint, and separate list choices with a vertical bar, for example `Yes|No`. Choose **Insert**. Add all fields before turning on **Forms only**. Save as DOCX to keep the controls. ODT does not support this workflow here.
 
 Nosos supports simple indexed XML element bindings. If an answer cannot be saved because its binding is unsupported, fill that field in Word.
+
+## Document properties and privacy
+
+Press <kbd>Alt+Q</kbd> and choose **Document properties**. Use <kbd>Tab</kbd> to review the title, author, subject, keywords, comments, company and manager. Enter each custom property on a separate line, for example Project=Atlas. Choose **Apply** and save in DOCX or ODT. The author here is separate from your name for tracked changes.
+
+Before sharing, choose **Remove personal details**. This clears the author, last editor, company, manager, revision, editing time and all custom properties. Check the remaining title, subject, comments and document text yourself, including comments in the margin and tracked changes. Press <kbd>Ctrl+Z</kbd> to undo, or use **Save as** to share a separate copy.
 
 ## Keep or remove macros and add-ins
 

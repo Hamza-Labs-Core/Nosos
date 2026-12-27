@@ -4,6 +4,12 @@ Nosos opens Word documents (`.doc`, `.docx`, `.docm`), Word templates (`.dotx`, 
 
 Opening a template makes an untitled document. Press <kbd>Ctrl+S</kbd> to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
 
+## Start from a template
+
+Choose **New from Template** in the File menu or press <kbd>Ctrl+Alt+N</kbd>. Search in English or Arabic, filter by category and choose the document language. Choose Business Letter, Report, Invoice, Meeting Minutes, Résumé or Project Proposal. Press <kbd>Enter</kbd> in the search field to open the first result.
+
+You get an untitled copy. Press <kbd>Ctrl+S</kbd> to choose its name and location. If you already have work open, the copy opens in another window.
+
 ## Open a file
 
 1. Press <kbd>Ctrl+O</kbd>, or click **File** and then **Open a document…**. You can also click **Open a document** in the **More** row.

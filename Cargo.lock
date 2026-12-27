@@ -3579,6 +3579,7 @@ dependencies = [
  "fontdb",
  "hyphenation",
  "rustybuzz",
+ "tracing",
  "unicode-bidi",
  "unicode-joining-type",
  "unicode-linebreak",

@@ -212,6 +212,35 @@ pub(crate) fn rebuilt(xml: &str, tags: &[&str]) -> Vec<String> {
     pieces
 }
 
+/// Use typed level properties for new or edited definitions without emitting
+/// duplicates alongside retained properties. Preserve start/end spellings.
+pub(crate) fn marker_properties(level: &crate::ListLevel, after: &mut [String]) {
+    use crate::MarkerAlignment;
+    let jc = &mut after[2];
+    let wanted = match level.alignment {
+        MarkerAlignment::Start if jc.is_empty() => None,
+        MarkerAlignment::Start if jc.contains("\"start\"") => Some("start"),
+        MarkerAlignment::Start => Some("left"),
+        MarkerAlignment::Center => Some("center"),
+        MarkerAlignment::End if jc.contains("\"end\"") => Some("end"),
+        MarkerAlignment::End => Some("right"),
+    };
+    if let Some(value) = wanted {
+        *jc = format!(r#"<w:lvlJc w:val="{value}"/>"#);
+    }
+    if let Some(scale) = level.text_scale {
+        let inner = after[4]
+            .split_once('>')
+            .and_then(|(_, s)| s.strip_suffix("</w:rPr>"))
+            .unwrap_or_default();
+        let mut pieces = rebuilt(inner, &RUN);
+        if let Some(index) = RUN.iter().position(|name| *name == "w") {
+            pieces[index] = format!(r#"<w:w w:val="{}"/>"#, scale.clamp(1, 600));
+        }
+        after[4] = format!("<w:rPr>{}</w:rPr>", pieces.concat());
+    }
+}
+
 fn ncname(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64

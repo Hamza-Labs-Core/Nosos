@@ -24,7 +24,10 @@ impl EditSession {
                 }
             }
             for run in &mut p.runs {
-                if run.picture.is_some() {
+                if run.picture.is_some()
+                    || run.format.field.is_some()
+                    || run.format.field_code.is_some()
+                {
                     run.format.object = object;
                     object = object.saturating_add(1)
                 }

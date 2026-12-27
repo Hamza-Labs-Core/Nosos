@@ -8,7 +8,7 @@ mod suggest;
 mod words;
 
 pub use dictionary::Dictionary;
-pub use words::{letters, words, Word};
+pub use words::{letters, proofing_words, words, Word};
 
 /// Where the word lists are from, and their licenses. To show with the program.
 pub const NOTICES: &str = concat!(
