@@ -335,3 +335,15 @@ Choose **¶** on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also p
 A dot (·) marks a space and a ring (°) marks a non-breaking space. An arrow marks a tab, a bent arrow marks a line break, and ¶ marks the end of a paragraph. The signs follow the direction of the text. Labels identify page, column and section breaks. Hidden text appears with a dotted underline.
 
 The marks and hidden text appear only on screen. They stay out of print and PDF. Switching the view leaves your document and its saved formatting unchanged.
+
+## Correct text as you type
+
+Press <kbd>Alt+Q</kbd> and search for **AutoCorrect and typing options…**. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to change a switch. You can turn bullets, numbering, quotes, symbols, links and word replacement on or off separately. Common Arabic hamza and ta marbuta corrections start off. Enable them to change الى to إلى, for example.
+
+To add your own correction, enter one word under **Replace one word** and its replacement under **With**. Choose **Add**, then **Save**. Add the same word again to change its replacement, or choose **Delete** beside it. Finish the word with a space or <kbd>Enter</kbd>.
+
+At the start of a paragraph, type a hyphen or an asterisk and a space for bullets. For numbering, type 1., 1), a., i., ١. or ١) and a space. Arabic paragraphs use « » for quotes. Two hyphens between words or spaces become – when you type the next character. Three inside a line become —. Three alone followed by <kbd>Enter</kbd> still draw a horizontal line.
+
+Try (c), (r), (tm), three periods, 1/2, 1/4 or 3/4. Finish a web or email address with a space or <kbd>Enter</kbd> to make a link. The file stores regular text, lists and links. Your correction table stays on this device.
+
+Press <kbd>Ctrl+Z</kbd> once or <kbd>Backspace</kbd> immediately to keep what you typed and undo only the automatic change. A second undo takes back the preceding edit.
