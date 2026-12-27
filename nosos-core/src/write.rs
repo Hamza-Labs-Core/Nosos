@@ -1061,7 +1061,11 @@ fn write_para_xml(
                 }
                 '\n' => {
                     flush_seg(&mut seg, out);
-                    out.push_str("<w:br/>");
+                    out.push_str(if run.format.column_break {
+                        r#"<w:br w:type="column"/>"#
+                    } else {
+                        "<w:br/>"
+                    });
                 }
                 '\u{000C}' => {
                     flush_seg(&mut seg, out);

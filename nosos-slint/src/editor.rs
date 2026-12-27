@@ -49,6 +49,7 @@ mod clipboard;
 mod controls;
 mod flow;
 mod fonts;
+mod formatting;
 mod forms;
 mod inks;
 mod leaving;
@@ -1659,6 +1660,11 @@ impl EditorController {
                 }
                 if cmd == "refresh" && ui.get_dialog() != "review" {
                     review.replace(review::Preview::default());
+                }
+                if cmd == "formatting-marks" {
+                    ui.set_show_formatting(!ui.get_show_formatting());
+                    editor.show_pages(&ui);
+                    return;
                 }
                 // A word list was read. The rest of the window is as it was.
                 if cmd == "spelling-ready" {

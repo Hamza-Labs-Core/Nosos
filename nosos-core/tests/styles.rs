@@ -607,6 +607,19 @@ fn a_frame_on_the_page_stays_and_borders_go() {
 /// Hidden text is not opened at all, so nothing here can select it, and a save
 /// leaves it as it was.
 #[test]
+fn hidden_text_stays_out_of_the_editable_stream() {
+    let body = r#"<w:p><w:r><w:t>one</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>two</w:t></w:r><w:r><w:br w:type="column"/></w:r></w:p>"#;
+    let edit = EditSession::open(&package(OWN, body)).unwrap();
+    let p = paragraphs(edit.document())[0];
+    assert_eq!(
+        p.format.hidden_text.as_deref().unwrap().as_slice(),
+        &[(1, "two".to_string())]
+    );
+    assert!(p.runs.last().unwrap().format.column_break);
+    assert!(!edit.full_text().contains("two"));
+}
+
+#[test]
 fn clearing_takes_what_is_not_on_the_page_too() {
     let body = r#"<w:p><w:r><w:rPr><w:b/><w:outline/><w:shadow/><w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:em w:val="dot"/></w:rPr><w:t>one</w:t></w:r><w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:t>two</w:t></w:r></w:p>"#;
     let mut edit = EditSession::open(&package(OWN, body)).unwrap();
