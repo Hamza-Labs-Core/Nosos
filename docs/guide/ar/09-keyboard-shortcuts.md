@@ -13,17 +13,22 @@
 | <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | بداية المستند أو نهايته |
 | <kbd>Shift</kbd> مع سهم اتجاه | التحديد أثناء التنقل |
 | <kbd>Shift</kbd> مع النقر | التحديد من المؤشر إلى موضع النقر |
-| <kbd>Page Down</kbd>، <kbd>Page Up</kbd> | الصفحة التالية، الصفحة السابقة |
+| <kbd>Page Down</kbd>، <kbd>Page Up</kbd> | الصفحة التالية أو السابقة، أو العمود التالي أو السابق في نص متعدد الأعمدة |
 | <kbd>Tab</kbd>، <kbd>Shift+Tab</kbd> | خلية الجدول التالية أو السابقة، أو الفقرة خارج الجدول |
 | <kbd>Enter</kbd> | فقرة جديدة |
 | <kbd>Ctrl+Enter</kbd> | فاصل صفحة |
+| <kbd>Ctrl+Shift+Enter</kbd> | فاصل أعمدة |
 | <kbd>Backspace</kbd>، <kbd>Delete</kbd> | حذف حرف واحد |
 | <kbd>Ctrl+Backspace</kbd>، <kbd>Ctrl+Delete</kbd> | حذف كلمة، قبل المؤشر أو بعده. وعلى Mac: <kbd>Option</kbd> مع المفتاحين نفسيهما. أما الصورة وعلامة الحاشية والحقل فتُحدَّد أولًا، ثم تحذفها الضغطة التالية |
 | <kbd>Ctrl+A</kbd> | تحديد الكل |
 | <kbd>Ctrl+X</kbd> | قص |
 | <kbd>Ctrl+C</kbd> | نسخ |
 | <kbd>Ctrl+V</kbd> | لصق |
-| <kbd>Ctrl+Shift+V</kbd> | لصق كنص فقط |
+| <kbd>Ctrl+Shift+C</kbd> | نسخ تنسيق النص |
+| <kbd>Ctrl+Shift+V</kbd> | تطبيق التنسيق المنسوخ |
+| <kbd>Ctrl+Space</kbd> | مسح تنسيق الأحرف |
+| <kbd>Ctrl+Q</kbd> | مسح تنسيق الفقرات |
+| <kbd>Ctrl+Alt+V</kbd> | لصق كنص فقط |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd>، <kbd>Ctrl+Shift+Z</kbd> | إعادة |
 | <kbd>Esc</kbd> | إغلاق مربع أو الترويسة، أو إلغاء نص لم تكتمل كتابته في لوحة الإدخال |

@@ -59,8 +59,28 @@ fn mode(rtl: bool) -> &'static str {
     }
 }
 
+fn edge_xml(s: &mut String, side: &str, b: crate::Border) {
+    let (style, scale) = match b.style {
+        crate::BorderStyle::Dotted => ("dotted", 1.),
+        crate::BorderStyle::Dashed => ("dashed", 1.),
+        crate::BorderStyle::Double => ("double", 3.),
+        crate::BorderStyle::Thick => ("solid", 2.),
+        crate::BorderStyle::Single => ("solid", 1.),
+    };
+    write!(
+        s,
+        r##" fo:border{side}="{}pt {style} #{}" fo:padding{side}="{}pt""##,
+        b.width * scale,
+        hex_color(b.color),
+        b.space
+    )
+    .unwrap()
+}
 fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>) -> String {
     let mut s = String::from("<style:text-properties");
+    if let Some(b) = f.run_border {
+        edge_xml(&mut s, "", b)
+    }
     let font = if f.font.is_empty() {
         &f.western_font
     } else {
@@ -136,6 +156,19 @@ fn paragraph_properties(f: &Format, rtl: bool) -> String {
         r#"<style:paragraph-properties style:writing-mode="{}""#,
         mode(f.bidi.unwrap_or(rtl))
     );
+    if let Some(frame) = &f.frame {
+        if let Some(c) = frame.fill {
+            write!(s, r##" fo:background-color="#{}""##, hex_color(c)).unwrap()
+        }
+        for (side, line) in ["-top", "-right", "-bottom", "-left"]
+            .into_iter()
+            .zip(frame.borders)
+        {
+            if let Some(b) = line {
+                edge_xml(&mut s, side, b)
+            }
+        }
+    }
     let align = match &*f.align {
         "physical-left" => "left",
         "physical-right" => "right",
@@ -555,20 +588,8 @@ impl Writer {
             self.tables
         )
         .unwrap();
-        let columns = rows
-            .iter()
-            .flatten()
-            .map(|c| c.column + c.span.max(1))
-            .max()
-            .unwrap_or(1)
-            .min(64);
-        for col in 0..columns {
-            if let Some(w) = rows
-                .iter()
-                .flatten()
-                .find(|c| c.column == col && c.span <= 1)
-                .and_then(|c| c.width)
-            {
+        for width in crate::table::widths(rows, |c| c.width).into_iter().take(64) {
+            if let Some(w) = width {
                 let style = self.style(
                     "table-column",
                     format!(r#"<style:table-column-properties style:column-width="{w}pt"/>"#),
@@ -579,11 +600,34 @@ impl Writer {
             }
         }
         for row in rows {
-            out.push_str("<table:table-row>");
+            let mut attrs = String::new();
+            if let Some(c) = row.first() {
+                if c.origin.keep {
+                    attrs += r#" fo:keep-together="always""#;
+                }
+                if let Some((v, exact)) = c.row_height {
+                    attrs += &format!(
+                        r#" style:{}row-height="{v}pt""#,
+                        if exact { "" } else { "min-" }
+                    );
+                }
+            }
+            if attrs.is_empty() {
+                out.push_str("<table:table-row>");
+            } else {
+                let style =
+                    self.style("table-row", format!("<style:table-row-properties{attrs}/>"));
+                write!(out, r#"<table:table-row table:style-name="{style}">"#).unwrap();
+            }
             for c in row {
                 let span = c.span.clamp(1, 64);
                 if !c.continuation {
                     let mut props = String::from("<style:table-cell-properties");
+                    if let Some(m) = c.cell_margins {
+                        for (side, v) in ["top", "right", "bottom", "left"].into_iter().zip(m) {
+                            props += &format!(r#" fo:padding-{side}="{v}pt""#);
+                        }
+                    }
                     use crate::table::{Turn, Vertical};
                     let vertical = match c.origin.vertical {
                         Vertical::Top => "top",

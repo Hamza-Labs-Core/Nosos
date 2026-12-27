@@ -305,13 +305,18 @@ impl EditSession {
                 s.column_sizes.clear();
                 s.column_gap = Some(36.);
                 if preset > 3 {
-                    let unit = ((s.width - s.margins[1] - s.margins[3] - 36.) / 3.).max(1.);
+                    // Split in whole twips so both widths survive Word's
+                    // integer serialization and add up to the available space.
+                    let available = ((s.width - s.margins[1] - s.margins[3] - 36.) * 20.)
+                        .round()
+                        .max(60.);
+                    let narrow = (available / 3.).round();
                     let first = if (preset == 4) != rtl {
-                        unit
+                        narrow
                     } else {
-                        unit * 2.
+                        available - narrow
                     };
-                    s.column_sizes = vec![(first, 36.), (unit * 3. - first, 0.)];
+                    s.column_sizes = vec![(first / 20., 36.), ((available - first) / 20., 0.)];
                 }
             }
         }

@@ -698,7 +698,16 @@ fn columns_paint_in_reading_order_with_a_rule_and_independent_hits() {
             let hit = p.hit(b.x + b.w * 0.5, b.y + b.h * 0.5);
             assert!((line.start..=line.start + line.line.range.len()).contains(&hit.byte));
         }
-        assert!(p.selection(0..p.text.len()).len() >= 2);
+        let selected = p.selection(0..p.text.len());
+        for line in &p.lines {
+            assert!(
+                selected.iter().any(|r| r.x >= line.column.2 - 0.01
+                    && r.x < line.column.2 + line.column.3
+                    && r.w > 0.),
+                "missing selection in column {:?}, rtl={rtl}",
+                line.column
+            );
+        }
     }
 }
 

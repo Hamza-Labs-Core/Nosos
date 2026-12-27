@@ -13,17 +13,22 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Start or end of the document |
 | <kbd>Shift</kbd> + an arrow key | Select as you move |
 | <kbd>Shift</kbd> + click | Select from the caret to there |
-| <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next page, previous page |
+| <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next or previous page, or next or previous column in multi-column text |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Next or previous table cell, or paragraph outside a table |
 | <kbd>Enter</kbd> | New paragraph |
 | <kbd>Ctrl+Enter</kbd> | Page break |
+| <kbd>Ctrl+Shift+Enter</kbd> | Column break |
 | <kbd>Backspace</kbd>, <kbd>Delete</kbd> | Delete one character |
 | <kbd>Ctrl+Backspace</kbd>, <kbd>Ctrl+Delete</kbd> | Delete a word, before the caret or after it. On a Mac: <kbd>Option</kbd> with the same keys. A picture, a note mark or a field is selected first, and the next press deletes it |
 | <kbd>Ctrl+A</kbd> | Select all |
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+C</kbd> | Copy |
 | <kbd>Ctrl+V</kbd> | Paste |
-| <kbd>Ctrl+Shift+V</kbd> | Paste as plain text |
+| <kbd>Ctrl+Shift+C</kbd> | Copy formatting |
+| <kbd>Ctrl+Shift+V</kbd> | Apply formatting |
+| <kbd>Ctrl+Space</kbd> | Clear character formatting |
+| <kbd>Ctrl+Q</kbd> | Clear paragraph formatting |
+| <kbd>Ctrl+Alt+V</kbd> | Paste as plain text |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |

@@ -21,7 +21,7 @@ pub(super) const NONE_OPEN: &str = "no header or footer is open";
 pub(super) const BAD_LENGTH: &str = "not a length for a page";
 
 pub(super) const BAD_DESIGN: &str = "invalid page decoration";
-fn page_color(s: &str) -> Result<Option<nosos_core::Color>> {
+pub(super) fn page_color(s: &str) -> Result<Option<nosos_core::Color>> {
     let s = s.trim();
     if s.is_empty() {
         return Ok(None);

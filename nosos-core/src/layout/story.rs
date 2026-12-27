@@ -181,7 +181,7 @@ pub(super) fn shift(item: &mut Item, right: f32) {
             a[0] += right;
             b[0] += right
         }
-        Item::Leader(x, _, ..) => {
+        Item::Leader(x, ..) => {
             x.start += right;
             x.end += right
         }

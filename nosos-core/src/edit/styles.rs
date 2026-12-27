@@ -5,6 +5,71 @@ use super::*;
 use crate::{parse::styles::Open, patch::same_paragraph_format, write::Lists, StyleKind, Styles};
 use std::ops::Range;
 
+/// Direct formatting to reset, leaving the paragraph style in place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Clear {
+    Characters,
+    Paragraphs,
+    All,
+}
+
+/// Only visual properties travel with the brush. In particular, never assign
+/// the source run to a destination (it can own a hyperlink, field or object).
+#[derive(Clone)]
+pub struct Formatting {
+    text: Format,
+    paragraph: Option<Format>,
+}
+
+impl Formatting {
+    pub fn capture(text: &Format, first: &Paragraph, last: &Paragraph, range: DocRange) -> Self {
+        let (start, end) = range.ordered();
+        let len: usize = last.runs.iter().map(|r| r.text.len()).sum();
+        let whole = start != end
+            && start.offset <= marker_len(first)
+            && (end.offset == len || start.block != end.block && end.offset == 0);
+        let mut brush = Self {
+            text: Format::default(),
+            paragraph: whole.then(|| first.format.clone()),
+        };
+        copy_text(&mut brush.text, text);
+        brush
+    }
+
+    pub fn apply_to(&self, target: &mut Format) {
+        copy_text(target, &self.text);
+        target.restyled = true;
+    }
+}
+
+fn copy_text(target: &mut Format, source: &Format) {
+    for part in &crate::parse::styles::PARTS_OF_LOOK {
+        if target.symbol.is_none() || part.tag != "rFonts" {
+            (part.take)(target, source);
+        }
+    }
+}
+
+fn paint_paragraph(p: &mut Paragraph, source: &Format) {
+    let f = &mut p.format;
+    f.align.clone_from(&source.align);
+    f.indent = source.indent;
+    f.indent_set = source.indent_set;
+    f.spacing = source.spacing;
+    f.auto_spacing = source.auto_spacing;
+    f.line_rule_at_least = source.line_rule_at_least;
+    f.keep = source.keep;
+    f.keep_lines = source.keep_lines;
+    f.page_break = source.page_break;
+    f.widow_control = source.widow_control;
+    f.frame.clone_from(&source.frame);
+    f.rtl = source.bidi.unwrap_or(source.rtl);
+    f.bidi = Some(f.rtl);
+    for run in &mut p.runs {
+        run.format.bidi = f.bidi;
+    }
+}
+
 /// What a style works on: a mark of a list, an object and a note have a look
 /// for another reason.
 fn takes_style(f: &Format) -> bool {
@@ -18,6 +83,14 @@ fn restyle_part(
     part: Range<usize>,
     id: &str,
 ) -> Result<()> {
+    change_text(para, part, |base, run| open.restyle_text(base, id, run))
+}
+
+fn change_text(
+    para: &mut Paragraph,
+    part: Range<usize>,
+    mut change: impl FnMut(&Format, &mut Format) -> Result<()>,
+) -> Result<()> {
     if part.is_empty() {
         return Ok(());
     }
@@ -28,7 +101,7 @@ fn restyle_part(
     };
     let (mut middle, right) = split_runs_at(&rest, part.len());
     for run in middle.iter_mut().filter(|r| takes_style(&r.format)) {
-        open.restyle_text(&para.format, id, &mut run.format)?
+        change(&para.format, &mut run.format)?
     }
     runs.extend(middle);
     runs.extend(right);
@@ -37,6 +110,83 @@ fn restyle_part(
 }
 
 impl EditSession {
+    /// Sample the first selected character, or the typing format at the caret.
+    pub fn copy_formatting(&self, range: DocRange) -> Result<Formatting> {
+        let (from, to) = range.ordered();
+        let (from, to) = (self.clamp_pos(from)?, self.clamp_pos(to)?);
+        let paragraph = |at: DocPos| match &self.doc.blocks[at.block] {
+            Block::Paragraph(p) => Ok(p.as_ref()),
+            _ => Err("select a paragraph"),
+        };
+        let first = paragraph(from)?;
+        let last = paragraph(to)?;
+        let mut offset = from.offset.max(marker_len(first));
+        let run = first.runs.iter().find(|r| {
+            if offset < r.text.len() {
+                return takes_style(&r.format);
+            }
+            offset -= r.text.len();
+            false
+        });
+        let text = match run {
+            Some(r) if from != to => r.format.clone(),
+            _ => typed_format(first, from.offset),
+        };
+        Ok(Formatting::capture(&text, first, last, range))
+    }
+
+    pub fn paint_formatting(&mut self, range: DocRange, brush: &Formatting) -> Result<()> {
+        self.format_range(range, |_, p, part, _| {
+            if let Some(source) = &brush.paragraph {
+                paint_paragraph(p, source)
+            }
+            // A click on whitespace changes the typing format only.
+            if range.is_collapsed() {
+                return Ok(());
+            }
+            change_text(p, part, |_, run| {
+                brush.apply_to(run);
+                Ok(())
+            })
+        })
+    }
+
+    pub fn clear_direct(&mut self, range: DocRange, layer: Clear) -> Result<()> {
+        self.format_range(range, |open, p, part, lists| {
+            if layer != Clear::Characters {
+                let look = open.look(p.format.under.as_deref(), &p.format.style_id)?;
+                open.settle(&mut p.format, &look, lists);
+            }
+            if layer != Clear::Paragraphs {
+                restyle_part(open, p, part, "")?;
+            }
+            Ok(())
+        })
+    }
+
+    // A selection ending just after a break excludes the next paragraph.
+    // Both layers of an edit share a single undo record.
+    fn format_range(
+        &mut self,
+        range: DocRange,
+        mut change: impl FnMut(&mut Open<'_>, &mut Paragraph, Range<usize>, &Lists) -> Result<()>,
+    ) -> Result<()> {
+        self.ensure_editable()?;
+        let (from, to) = range.ordered();
+        let (from, to) = (self.clamp_pos(from)?, self.clamp_pos(to)?);
+        let from = self.clear_of_objects(from, false);
+        let to = self.clear_of_objects(to, true);
+        let end = to.block + usize::from(from.block == to.block || to.offset != 0);
+        self.restyle(self.styles(), from.block..end, |open, block, p, lists| {
+            let part = if from == to {
+                0..p.runs.iter().map(|r| r.text.len()).sum()
+            } else {
+                selected(p, block, from, to)
+            };
+            change(open, p, part, lists)
+        })
+    }
+
     /// The styles to choose from in this document.
     pub fn styles(&self) -> Arc<Styles> {
         let own = self.doc.styles.clone();

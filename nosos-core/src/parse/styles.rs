@@ -762,7 +762,7 @@ macro_rules! told {
     };
 }
 /// All that a save writes of the look of text.
-pub(crate) static PARTS_OF_LOOK: [Part; 18] = [
+pub(crate) static PARTS_OF_LOOK: [Part; 19] = [
     Part {
         tag: "rFonts",
         same: |a, b| {
@@ -801,7 +801,14 @@ pub(crate) static PARTS_OF_LOOK: [Part; 18] = [
     part!("vertAlign", script),
     part!("position", raised),
     part!("spacing", letter_spacing),
-    part!("u", underline),
+    Part {
+        tag: "u",
+        same: |a, b| a.underline == b.underline && a.underline_kind == b.underline_kind,
+        take: |a, b| {
+            a.underline = b.underline;
+            a.underline_kind.clone_from(&b.underline_kind);
+        },
+    },
     Part {
         tag: "color",
         same: |a, b| a.color == b.color && a.color_in_theme() == b.color_in_theme(),
@@ -813,10 +820,12 @@ pub(crate) static PARTS_OF_LOOK: [Part; 18] = [
         },
     },
     part!("highlight", highlight),
+    part!("bdr", run_border),
     Part {
         tag: "shd",
-        same: |a, b| a.shade == b.shade,
+        same: |a, b| a.shade == b.shade && a.pattern == b.pattern,
         take: |a, b| {
+            a.pattern.clone_from(&b.pattern);
             a.shade = b.shade;
             if a.theme.is_some() || b.theme.is_some() {
                 names(a).shade = b.theme.as_ref().and_then(|t| t.shade.clone())
