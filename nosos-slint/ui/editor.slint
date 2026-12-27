@@ -203,6 +203,7 @@ export component DocumentEditor inherits Rectangle {
     callback scrolled(float,float,float);
     pure callback page-at(float,float) -> PageSpot;
     in property <[OutlineItem]> outline;
+    private property <int> drop-row: -1;
     in property <string> notice;
     in property <[string]> control-names;
     in property <[string]> control-options;
@@ -583,6 +584,14 @@ export component DocumentEditor inherits Rectangle {
         if PrintState.open && name != "cancel" && name != "theme" && name != "language"
             && name != "window-minimize" && name != "window-maximize" && name != "window-close" { return; }
         if !root.flush-composition() { return; }
+        if name == "goto" {
+            root.command("refresh","");
+            root.dialog = "goto";
+            goto-kind.current-index = 0;
+            goto-number.text = "";
+            goto-number.focus();
+            return;
+        }
         if name == "lists" { root.dialog = "lists"; restart-field.focus(); restart-field.select-all(); return; }
         if name == "nav" { root.nav-open = !root.nav-open; }
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
@@ -628,7 +637,8 @@ export component DocumentEditor inherits Rectangle {
         // What moves the caret shows it, also when it is there already.
         if name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
-            || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" || name == "access-go" { root.reveal(); }
+            || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
+            || name == "chapter-drop" || name == "chapter-raise" || name == "chapter-lower" { root.reveal(); }
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
@@ -655,6 +665,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
         else if root.dialog == "field" || root.dialog == "field-code" { instruction.focus(); instruction.select-all(); }
+        else if root.dialog == "goto" { goto-number.focus(); goto-number.select-all(); }
         else if root.dialog == "merge" { source-file.focus(); }
         else if root.dialog == "accessibility" {
             if root.access-items.length == 0 { access-close.focus(); }
@@ -675,7 +686,7 @@ export component DocumentEditor inherits Rectangle {
     // with Shift. A Latin keyboard has "~" and "{" on other keys, so these
     // count only in the Arabic interface.
     pure function letter(key: string) -> string {
-        return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ؤ" ? "c" : key == "ب" ? "f"
+        return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ؤ" ? "c" : key == "ب" ? "f" : key == "ل" ? "g"
             : key == "ا" || key == "أ" ? "h" : key == "ه" ? "i" : key == "ى" || key == "آ" ? "n"
             : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
@@ -818,7 +829,12 @@ export component DocumentEditor inherits Rectangle {
         { id: 126, ar: "إدراج قائمة الجداول", en: "Insert list of tables" },
         { id: 127, ar: "إدراج إحالة مرجعية…", en: "Insert cross-reference…" },
         { id: 128, ar: "تحديث التسميات والإحالات والقوائم", en: "Update captions, references and lists" },
-        { id: 129, ar: "تعبئة النماذج وإدراج الحقول", en: "Fill forms and insert fields" },
+        { id: 129, ar: "انتقال إلى…", en: "Go to…", keys: "Ctrl+G" },
+        { id: 130, ar: "نقل الفصل لأعلى", en: "Move chapter up" },
+        { id: 131, ar: "نقل الفصل لأسفل", en: "Move chapter down" },
+        { id: 132, ar: "رفع مستوى العنوان", en: "Raise heading level" },
+        { id: 133, ar: "خفض مستوى العنوان", en: "Lower heading level" },
+        { id: 134, ar: "تعبئة النماذج وإدراج الحقول", en: "Fill forms and insert fields" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -951,6 +967,11 @@ export component DocumentEditor inherits Rectangle {
         { id: "figure-list", value: "table" },
         { id: "link-edit", value: "" },
         { id: "references-update", value: "" },
+        { id: "goto", value: "" },
+        { id: "chapter-up", value: "" },
+        { id: "chapter-down", value: "" },
+        { id: "chapter-raise", value: "" },
+        { id: "chapter-lower", value: "" },
         { id: "controls", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
@@ -1258,9 +1279,10 @@ export component DocumentEditor inherits Rectangle {
                 }
                 Rectangle { y: 50px; height: 1px; background: root.p.divider; }
                 if !root.thumbs: ListView {
+                    accessible-role: list; accessible-label: root.ar ? "مخطط المستند" : "Outline";
                     y: 61px; x: 10px; width: 204px; height: parent.height - 71px;
                     for entry[i] in root.outline: Rectangle {
-                        height: clamp(row-label.preferred-height + 8px, 38px, 56px); width: 204px; border-radius: 6px;
+                        height: 46px; width: 204px; border-radius: 6px;
                         private property <bool> current: entry.block <= root.state.block && (i+1 >= root.outline.length || root.outline[i+1].block > root.state.block);
                         background: current || tap.has-hover ? Tokens.surface : transparent;
                         Rectangle {
@@ -1275,7 +1297,45 @@ export component DocumentEditor inherits Rectangle {
                             height: parent.height - 4px;
                             horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
                         }
-                        tap := TouchArea { clicked => { root.dispatch("block",entry.block + ""); } }
+                        accessible-role: list-item;
+                        accessible-item-index: i; accessible-item-selectable: true; accessible-item-selected: self.current;
+                        accessible-label: row-label.text + (entry.level > 0 ? (root.ar ? "، مستوى " : ", level ") + entry.level : "");
+                        accessible-action-default => { root.dispatch("block",entry.block + ""); }
+                        border-width: row-focus.has-focus || root.drop-row == i ? 2px : 0px;
+                        border-color: Tokens.focus;
+                        row-focus := FocusScope {
+                            focus-on-click: false;
+                            key-pressed(e) => {
+                                if e.text == Key.Return || e.text == " " { root.dispatch("block",entry.block + ""); return accept; }
+                                if entry.level > 0 && e.modifiers.alt && e.modifiers.shift {
+                                    if e.text == Key.UpArrow { root.dispatch("chapter-up",entry.block + ""); return accept; }
+                                    if e.text == Key.DownArrow { root.dispatch("chapter-down",entry.block + ""); return accept; }
+                                    if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                                        root.dispatch((e.text == Key.LeftArrow) != root.ar ? "chapter-raise" : "chapter-lower",entry.block + "");
+                                        return accept;
+                                    }
+                                }
+                                return reject;
+                            }
+                        }
+                        tap := TouchArea {
+                            moved => {
+                                if self.pressed && entry.level > 0 {
+                                    let target = i + floor(self.mouse-y / 46px);
+                                    root.drop-row = target >= 0 && target < root.outline.length && target != i && root.outline[target].level > 0 ? target : -1;
+                                }
+                            }
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                                    let target = root.drop-row;
+                                    root.drop-row = -1;
+                                    if e.kind == PointerEventKind.up && target >= 0 && target < root.outline.length {
+                                        root.dispatch("chapter-drop",entry.block + ":" + root.outline[target].block);
+                                    }
+                                }
+                            }
+                            clicked => { root.dispatch("block",entry.block + ""); }
+                        }
                     }
                 }
                 if root.thumbs: ListView {
@@ -1413,6 +1473,7 @@ export component DocumentEditor inherits Rectangle {
                             let key = root.letter(e.text);
                             if e.modifiers.alt && (key == "0" || key == "1" || key == "2" || key == "3" || key == "4" || key == "5" || key == "6") { root.dispatch("heading",key); }
                             else if e.modifiers.alt && shift && key == "s" { root.dispatch("styles",""); }
+                            else if key == "g" { root.dispatch("goto",""); }
                             else if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
                             else if key == "y" { root.dispatch("redo",""); }
                             else if key == "s" { root.dispatch(shift ? "save-as" : "save",""); }
@@ -2133,7 +2194,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "controls" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2343,6 +2404,50 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("symbols-show",""); }
             insert(code) => { root.dispatch("symbol-insert",code); }
             cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "goto"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        goto-box := FocusScope {
+            enabled: root.dialog == "goto" && !root.update-installing;
+            focus-on-click: false;
+            function submit() { root.dispatch("goto-run",goto-kind.current-index + ":" + goto-number.text); }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
+                return reject;
+            }
+            Rectangle {
+                width: min(parent.width, 400px); height: min(parent.height, 252px);
+                x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                background: root.p.page; border-radius: Tokens.radius;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 16px; spacing: 8px;
+                    Text {
+                        text: root.ar ? "انتقال إلى" : "Go to";
+                        horizontal-alignment: root.ar ? right : left;
+                        color: root.p.strong; font-size: 18px;
+                        accessible-role: text; accessible-label: self.text;
+                    }
+                    goto-kind := ComboBox {
+                        model: root.ar ? ["صفحة","عنوان","مقطع","تعليق","جدول","إشارة مرجعية"] : ["Page","Heading","Section","Comment","Table","Bookmark"];
+                        accessible-label: root.ar ? "نوع الوجهة" : "Destination type";
+                    }
+                    goto-number := LineEdit {
+                        placeholder-text: root.ar ? "الرقم بدءًا من ١" : "Number starting at 1";
+                        accessible-label: goto-kind.current-value + " · " + self.placeholder-text + " " + root.notice;
+                        accepted => { goto-box.submit(); }
+                    }
+                    Text { text: root.notice; wrap: word-wrap; color: root.p.strong; accessible-role: text; accessible-label: self.text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: root.ar ? "انتقال" : "Go to"; clicked => { goto-box.submit(); } }
+                        Button { text: root.ar ? "إلغاء" : "Cancel"; clicked => { root.dispatch("cancel",""); } }
+                    }
+                }
+            }
         }
     }
     Rectangle {

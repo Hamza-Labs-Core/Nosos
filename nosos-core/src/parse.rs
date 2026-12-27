@@ -1437,6 +1437,7 @@ impl<'a> Reader<'a> {
                     f.color = Some([180, 40, 40])
                 }
                 "commentReference" | "footnoteReference" | "endnoteReference" => {
+                    f.comment_reference = tag(n) == "commentReference";
                     if tag(n) == "footnoteReference" {
                         f.note = Some(attr(n, "id").into())
                     } else if tag(n) == "endnoteReference" {
@@ -1516,6 +1517,7 @@ impl<'a> Reader<'a> {
                         for mut p in paragraphs {
                             note.runs.append(&mut p.runs)
                         }
+                        f.comment_reference = true;
                         self.doc.comments.push(note);
                         text.push_str("[*]")
                     } else {

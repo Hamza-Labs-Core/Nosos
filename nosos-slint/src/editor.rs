@@ -54,6 +54,7 @@ mod inks;
 mod leaving;
 mod links;
 mod merge;
+mod navigation;
 mod pages;
 mod paragraphs;
 mod pictures;
@@ -517,6 +518,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "انتهت مراجعة الترويسة أو التذييل المفتوح فقط. أغلقه لمراجعة نص المستند.",
             "Only this header or footer was checked, and it has no more words to check. Close it to check the text of the document.",
         ),
+        "invalid destination" => ("أدخل رقمًا موجودًا بدءًا من ١.", "Enter an existing destination number, starting at 1."),
+        "invalid chapter move" => ("اختر عنوانًا يمكن نقله أو تغيير مستواه.", "Choose a heading that can move or change level."),
         spelling::SEARCHING => (
             "يجري البحث عن الكلمة التالية…",
             "Looking for the next word…",
@@ -4141,6 +4144,10 @@ impl EditorController {
                 if ui.get_dialog().is_empty() {
                     self.security.pending = None;
                 }
+            }
+            "goto-run" => self.navigate_number(ui, arg)?,
+            "chapter-up" | "chapter-down" | "chapter-drop" | "chapter-raise" | "chapter-lower" => {
+                self.chapter(cmd, arg)?
             }
             "accessibility" => {}
             "access-go" | "access-fix" => self.access_action(ui, cmd == "access-fix")?,

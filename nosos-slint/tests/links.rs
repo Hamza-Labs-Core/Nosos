@@ -48,6 +48,61 @@ fn show(edit: EditSession) -> (EditorWindow, Rc<RefCell<EditorController>>) {
     (ui, controller)
 }
 #[test]
+fn go_to_and_outline_commands() {
+    let (ui, _controller) = show(EditSession::from_document(document(&[
+        ("Start", 0),
+        ("One", 1),
+        ("Child", 2),
+        ("Body", 0),
+        ("Two", 1),
+    ])));
+    with_control(&ui, "g");
+    assert_eq!(ui.get_dialog(), "goto");
+    ui.invoke_dispatch("goto-run".into(), "1:٣".into());
+    assert_eq!(ui.get_state().block, 4);
+    assert_eq!(ui.get_dialog(), "");
+    send(&ui, "chapter-up");
+    assert_eq!(ui.get_state().block, 1);
+    assert_eq!(ui.get_outline().row_data(1).unwrap().title, "Two");
+    send(&ui, "chapter-lower");
+    assert_eq!(ui.get_state().heading, 2);
+    send(&ui, "chapter-raise");
+    assert_eq!(ui.get_state().heading, 1);
+    send(&ui, "chapter-down");
+    assert_eq!(ui.get_state().block, 4);
+    send(&ui, "undo");
+    assert_eq!(ui.get_outline().row_data(1).unwrap().title, "Two");
+    send(&ui, "goto");
+    ui.invoke_dispatch("goto-run".into(), "0:٠".into());
+    assert_eq!(ui.get_dialog(), "goto");
+    assert!(!ui.get_notice().is_empty());
+    ui.invoke_dispatch("goto-run".into(), "0:۱".into());
+    assert_eq!(ui.get_dialog(), "");
+}
+#[test]
+fn arabic_go_to_accepts_enter_and_escape_and_drag_uses_block_ids() {
+    let (ui, _controller) = show(EditSession::from_document(document(&[
+        ("أ", 1),
+        ("نص", 0),
+        ("ب", 1),
+    ])));
+    ui.set_ui_rtl(true);
+    with_control(&ui, "ل");
+    assert_eq!(ui.get_dialog(), "goto");
+    key(&ui, "١");
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_dialog(), "");
+    with_control(&ui, "g");
+    key(&ui, Key::Escape);
+    assert_eq!(ui.get_dialog(), "");
+    ui.invoke_dispatch("chapter-drop".into(), "0:2".into());
+    assert_eq!(ui.get_outline().row_data(0).unwrap().title, "ب");
+    assert_eq!(ui.get_state().block, 1);
+    ui.invoke_dispatch("chapter-drop".into(), "1:1".into());
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(ui.get_state().block, 1);
+}
+#[test]
 fn accessibility_list_navigates_fixes_and_refreshes() {
     let (ui, _controller) = show(EditSession::from_document(document(&[
         ("Intro", 1),
