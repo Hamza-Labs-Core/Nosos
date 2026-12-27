@@ -59,6 +59,7 @@ mod pages;
 mod paragraphs;
 mod pictures;
 mod replace;
+mod review;
 mod security;
 mod spelling;
 mod styles;
@@ -1569,6 +1570,7 @@ impl EditorController {
         }
         let c = shared.clone();
         let weak = ui.as_weak();
+        let review = RefCell::new(review::Preview::default());
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
                 if cmd == "print" {
@@ -1635,6 +1637,19 @@ impl EditorController {
                         );
                     }
                     return;
+                }
+                if cmd == "review" {
+                    if let Err(error) =
+                        review
+                            .borrow_mut()
+                            .show(&ui, editor.body().document(), &arg)
+                    {
+                        editor.sync(&ui, Some(error));
+                    }
+                    return;
+                }
+                if cmd == "refresh" && ui.get_dialog() != "review" {
+                    review.replace(review::Preview::default());
                 }
                 // A word list was read. The rest of the window is as it was.
                 if cmd == "spelling-ready" {

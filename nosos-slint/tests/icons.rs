@@ -582,6 +582,7 @@ fn ribbon_preserves_quick_commands() {
                 "Move chapter down",
                 "Raise heading level",
                 "Lower heading level",
+                "Review tracked changes…",
                 "Fill forms and insert fields",
             ]
         );

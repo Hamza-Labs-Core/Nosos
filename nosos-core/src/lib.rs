@@ -15,6 +15,7 @@ mod parse;
 mod patch;
 pub use patch::controls;
 pub mod plain;
+pub mod review;
 pub mod rtf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
@@ -129,6 +130,9 @@ pub struct Format {
     /// The address a link leads to, or `#` and the name of a bookmark.
     pub link: Option<Arc<str>>,
     pub change: Option<Change>,
+    pub revision_info: Option<Arc<review::Info>>,
+    pub format_revision: Option<Arc<review::Info>>,
+    pub original_style: Option<Arc<Format>>,
     /// Author active when this run was typed or inserted, so later author
     /// changes never reattribute earlier edits on save.
     pub change_author: Option<Arc<str>>,

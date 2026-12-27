@@ -571,7 +571,11 @@ fn links_and_tracked_text_take_the_font_of_a_style() {
     assert_eq!(before[0], (Some([5, 0x63, 0xc1]), true));
     let report = key(&edit, "Report & notes");
     edit.apply_style(range((0, 0), (1, 0)), &report).unwrap();
+    assert_eq!(before[1], (None, false));
+    assert_eq!(colors(edit.document()), before);
     let (again, xml, _) = saved(&edit, "links");
+    // Override the report style's blue without storing any preview ink.
+    assert!(xml.contains(r#"<w:color w:val="auto"/>"#), "{xml}");
     for doc in [edit.document(), again.document()] {
         assert_eq!(colors(doc), before);
         for p in paragraphs(doc) {

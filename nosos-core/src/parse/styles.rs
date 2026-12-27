@@ -628,7 +628,7 @@ impl<'a> Open<'a> {
         for part in &PARTS_OF_LOOK {
             // Not the color of a link: that is not of the text.
             let differs = |i: &&usize| {
-                part.is_of(&p.runs[**i]) && !(part.same)(&p.runs[**i].format, &looks[**i])
+                part.is_of(&p.runs[**i].format) && !(part.same)(&p.runs[**i].format, &looks[**i])
             };
             let much: usize = own
                 .iter()
@@ -637,7 +637,7 @@ impl<'a> Open<'a> {
                 .sum();
             if much * 2 > all {
                 for i in &own {
-                    if part.is_of(&p.runs[*i]) {
+                    if part.is_of(&p.runs[*i].format) {
                         (part.take)(&mut p.runs[*i].format, &looks[*i])
                     }
                 }
@@ -737,8 +737,8 @@ pub(crate) struct Part {
 impl Part {
     /// Whether some text says this itself. Links and tracked changes have their
     /// color and lines for another reason.
-    fn is_of(&self, r: &Run) -> bool {
-        let marked = r.format.link.is_some() || r.format.change.is_some();
+    fn is_of(&self, f: &Format) -> bool {
+        let marked = f.link.is_some() || f.change.is_some();
         !marked || !matches!(self.tag, "color" | "u" | "strike")
     }
 }
@@ -832,7 +832,10 @@ pub(crate) static PARTS_OF_LOOK: [Part; 18] = [
 pub(crate) fn carry(f: &mut Format, old: &Format, new: &Format) {
     let had = f.clone();
     for part in &PARTS_OF_LOOK {
-        if (part.same)(&had, old) {
+        // Protect the same properties here as in the paragraph-wide pass.
+        // An automatic color can match the old style and still need to stay
+        // automatic when the new style supplies a color.
+        if part.is_of(&had) && (part.same)(&had, old) {
             (part.take)(f, new)
         }
     }
