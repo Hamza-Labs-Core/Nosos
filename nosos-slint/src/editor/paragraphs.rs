@@ -126,6 +126,62 @@ fn read_form(form: &ParagraphForm, old: &ParagraphForm) -> Result<ParaFormatPatc
     })
 }
 
+fn decorations(form: &ParagraphForm, patch: &mut ParaFormatPatch) -> Result<RunFormatPatch> {
+    use nosos_core::{Border, BorderStyle};
+    let mut run = RunFormatPatch::default();
+    let fill = match form.paint {
+        1 => Some(pages::page_color(&form.background_hex)?),
+        2 => Some(None),
+        _ => None,
+    };
+    if form.on_text {
+        run.shade = fill
+    } else {
+        patch.fill = fill
+    }
+    if form.edge == 0 {
+        return Ok(run);
+    }
+    let line = if form.edge == 1 {
+        None
+    } else {
+        let width = points(&form.stroke_size)
+            .filter(|v| (0.25..=12.).contains(v))
+            .ok_or(BAD_SPACE)?;
+        let space = points(&form.distance)
+            .filter(|v| (0.0..=31.).contains(v))
+            .ok_or(BAD_SPACE)?;
+        Some(Border {
+            width: (width * 8.).round() / 8.,
+            space: space.round(),
+            color: pages::page_color(&form.stroke_hex)?.unwrap_or([0; 3]),
+            style: match form.kind {
+                1 => BorderStyle::Double,
+                2 => BorderStyle::Dashed,
+                3 => BorderStyle::Dotted,
+                4 => BorderStyle::Thick,
+                _ => BorderStyle::Single,
+            },
+        })
+    };
+    if form.on_text {
+        run.border = Some(line)
+    } else {
+        match form.edge {
+            1 => patch.borders = [Some(None); 5],
+            2 | 3 => {
+                patch.borders = [Some(line); 5];
+                if form.edge == 3 {
+                    patch.borders[4] = Some(None)
+                }
+            }
+            4..=8 => patch.borders[(form.edge - 4) as usize] = Some(line),
+            _ => (),
+        }
+    }
+    Ok(run)
+}
+
 impl EditorController {
     /// The formats of the paragraphs a command changes.
     fn chosen_formats(&self) -> Result<Vec<&Format>> {
@@ -292,6 +348,10 @@ impl EditorController {
             v if v < 0. => 2,
             _ => 0,
         };
+        let frame = chosen.first().and_then(|f| f.frame.as_deref());
+        let border = frame.and_then(|f| f.borders.iter().flatten().next());
+        let hex = |[r, g, b]: [u8; 3]| SharedString::from(format!("{r:02X}{g:02X}{b:02X}"));
+        use nosos_core::BorderStyle;
         Ok(ParagraphForm {
             rule,
             line: line.into(),
@@ -306,6 +366,18 @@ impl EditorController {
             page: on(|f| f.page_break),
             alone: on(|f| f.widow_control.unwrap_or(true)),
             paged: !in_cell && !self.in_margin(),
+            kind: match border.map(|b| b.style) {
+                Some(BorderStyle::Double) => 1,
+                Some(BorderStyle::Dashed) => 2,
+                Some(BorderStyle::Dotted) => 3,
+                Some(BorderStyle::Thick) => 4,
+                _ => 0,
+            },
+            stroke_size: shown(border.map_or(1., |b| b.width)).into(),
+            distance: shown(border.map_or(1., |b| b.space)).into(),
+            stroke_hex: hex(border.map_or([0; 3], |b| b.color)),
+            background_hex: hex(frame.and_then(|f| f.fill).unwrap_or([255, 242, 204])),
+            ..Default::default()
         })
     }
 
@@ -382,7 +454,12 @@ impl EditorController {
             }
             _ => {
                 let old = self.paragraph_form(ui.get_ui_rtl())?;
-                let patch = read_form(&ui.get_paragraph_form(), &old)?;
+                let form = ui.get_paragraph_form();
+                let mut patch = read_form(&form, &old)?;
+                let run = decorations(&form, &mut patch)?;
+                if !run.is_empty() {
+                    self.restyle(run, ParaFormatPatch::default())?
+                }
                 if !patch.is_empty() {
                     self.apply_to_paragraphs(&patch)?
                 }
@@ -412,9 +489,36 @@ mod tests {
             page: 0,
             alone: 1,
             paged: true,
+            ..Default::default()
         }
     }
 
+    #[test]
+    fn borders_and_fill_target_only_the_requested_format() {
+        let mut form = ParagraphForm {
+            edge: 7,
+            kind: 1,
+            stroke_size: "1.5".into(),
+            distance: "3".into(),
+            stroke_hex: "224466".into(),
+            paint: 1,
+            background_hex: "ABCDEF".into(),
+            ..Default::default()
+        };
+        let mut patch = ParaFormatPatch::default();
+        assert!(decorations(&form, &mut patch).unwrap().is_empty());
+        assert_eq!(patch.fill, Some(Some([171, 205, 239])));
+        assert_eq!(patch.borders[1], None);
+        let line = patch.borders[3].unwrap().unwrap();
+        assert_eq!(line.style, nosos_core::BorderStyle::Double);
+        assert_eq!(line.space, 3.);
+        form.on_text = true;
+        form.edge = 2;
+        let mut patch = ParaFormatPatch::default();
+        let run = decorations(&form, &mut patch).unwrap();
+        assert_eq!(run.border, Some(Some(line)));
+        assert!(patch.is_empty());
+    }
     #[test]
     fn only_what_was_touched_changes() {
         assert!(read_form(&form(), &form()).unwrap().is_empty());
