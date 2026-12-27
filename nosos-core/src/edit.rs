@@ -7,6 +7,11 @@ use crate::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod blocks;
+mod covers;
+mod frames;
+pub(crate) mod tools;
+pub use tools::{SortKey, SortKind};
 mod accessibility;
 mod outline;
 pub use accessibility::{Finding, Problem};

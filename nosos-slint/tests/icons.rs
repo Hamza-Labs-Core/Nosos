@@ -137,6 +137,16 @@ const EDITOR_EN: &[&str] = &[
     "Insert text box",
     "Draw with ink",
     "Line numbers and hyphenation",
+    "Save selection as building block…",
+    "Insert building block…",
+    "Cover page…",
+    "Sort paragraphs or rows…",
+    "Table formula…",
+    "Text to table…",
+    "Table to text…",
+    "Drop cap and text frame…",
+    "Envelopes…",
+    "Label sheets…",
     "Page break",
     "Export",
     "Outline",
@@ -185,6 +195,16 @@ const EDITOR_AR: &[&str] = &[
     "إدراج مربع نص",
     "الرسم بالحبر",
     "أرقام الأسطر والوصل التلقائي",
+    "حفظ التحديد ككتلة نصية…",
+    "إدراج كتلة نصية…",
+    "صفحة الغلاف…",
+    "فرز الفقرات أو الصفوف…",
+    "صيغة الجدول…",
+    "تحويل النص إلى جدول…",
+    "تحويل الجدول إلى نص…",
+    "حرف استهلالي وإطار نص…",
+    "المظاريف…",
+    "أوراق الملصقات…",
     "فاصل صفحة",
     "تصدير",
     "المخطط",
@@ -633,6 +653,16 @@ fn ribbon_preserves_quick_commands() {
                 "إزالة البيانات الشخصية",
                 "أرقام الأسطر والوصل التلقائي…",
                 "إدراج واصلة اختيارية",
+                "حفظ التحديد ككتلة نصية…",
+                "إدراج كتلة نصية…",
+                "صفحة الغلاف…",
+                "فرز الفقرات أو الصفوف…",
+                "صيغة الجدول…",
+                "تحويل النص إلى جدول…",
+                "تحويل الجدول إلى نص…",
+                "حرف استهلالي وإطار نص…",
+                "المظاريف…",
+                "أوراق الملصقات…",
             ]
         );
         let after: Vec<_> = model
@@ -848,6 +878,16 @@ fn ribbon_preserves_quick_commands() {
                 "Remove personal details",
                 "Line numbers and hyphenation…",
                 "Insert optional hyphen",
+                "Save selection as building block…",
+                "Insert building block…",
+                "Cover page…",
+                "Sort paragraphs or rows…",
+                "Table formula…",
+                "Text to table…",
+                "Table to text…",
+                "Drop cap and text frame…",
+                "Envelopes…",
+                "Label sheets…",
             ]
         );
     }
@@ -894,6 +934,20 @@ fn mail_merge_previews_and_exports_only_included_rows() {
     assert!(std::fs::read(dir.join("letter.pdf"))
         .unwrap()
         .starts_with(b"%PDF"));
+    // A label sheet uses exactly the same filtered, included recipients.
+    ui.invoke_dispatch("cancel".into(), "".into());
+    ui.invoke_dispatch("word-tools".into(), "labels".into());
+    let mut form = ui.get_word_form();
+    form.source = 4;
+    form.rtl = true;
+    let sheet = dir.join("labels.docx");
+    form.output = sheet.to_str().unwrap().into();
+    ui.set_word_form(form);
+    ui.invoke_dispatch("word-apply".into(), "".into());
+    let labels = EditSession::open(&std::fs::read(&sheet).unwrap()).unwrap();
+    assert!(labels.table(0).unwrap()[0][0].mirrored);
+    assert!(labels.full_text().contains("Zaid"));
+    assert!(!labels.full_text().contains("Ana"));
     command("email");
     assert_eq!(ui.get_dialog(), "link");
     assert!(ui.get_destination().starts_with("mailto:z@example.org?"));
@@ -923,6 +977,37 @@ fn rich_text_and_template_choices_have_localized_names_and_keyboard_focus() {
             assert!(ui.get_destination().ends_with(ext));
         }
         ui.invoke_dispatch("cancel".into(), "".into());
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn word_tools_open_by_keyboard_and_escape_restores_editor() {
+    let ui = editor();
+    ui.set_more_open(true);
+    for rtl in [false, true] {
+        ui.set_ui_rtl(rtl);
+        let labels = if rtl { EDITOR_AR } else { EDITOR_EN };
+        let first = EDITOR_EN
+            .iter()
+            .position(|label| *label == "Save selection as building block…")
+            .unwrap();
+        let tools = &labels[first..first + 10];
+        for label in tools {
+            focus(ui.window(), label);
+            for key in [slint::SharedString::from(" "), Key::Escape.into()] {
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text: key.clone() });
+                wait(10);
+                assert_eq!(
+                    ui.get_dialog(),
+                    if key == " " { "word-tools" } else { "" },
+                    "{label}"
+                );
+            }
+        }
     }
     ui.hide().unwrap();
 }

@@ -873,6 +873,9 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     if f.page_break {
         ppr.push_str("<w:pageBreakBefore/>");
     }
+    if let Some(frame) = &f.text_frame {
+        ppr.push_str(&frame.xml());
+    }
     if let Some(on) = f.widow_control {
         ppr.push_str(if on {
             "<w:widowControl/>"

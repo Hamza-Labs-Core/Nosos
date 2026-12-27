@@ -24,6 +24,7 @@ pub(crate) mod bookmarks;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
+pub(crate) mod glossary;
 pub(crate) mod odt_review;
 pub(crate) mod pages;
 pub(crate) mod revisions;
@@ -594,6 +595,7 @@ fn end_tag(raw: &str) -> String {
 /// Whether two paragraph formats say the same of the paragraph itself.
 pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
     a.frame == b.frame
+        && a.text_frame == b.text_frame
         && a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
@@ -3507,6 +3509,13 @@ pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
         if from != to {
             ops.push(to.map_or(Op::Remove(tag), |on| Op::toggle(tag, on)));
         }
+    }
+    if have.text_frame != want.text_frame {
+        ops.push(
+            want.text_frame
+                .as_ref()
+                .map_or(Op::Remove("framePr"), |f| Op::Put("framePr", f.xml())),
+        );
     }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))

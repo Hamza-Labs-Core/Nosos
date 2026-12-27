@@ -71,6 +71,7 @@ mod styles;
 mod symbols;
 mod tables;
 mod templates;
+mod word_tools;
 mod writing;
 use super::matching::Query;
 use caret::Taken;
@@ -481,6 +482,13 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تحقق من رمز الحقل والمرجع.",
             "Check the field code and its reference.",
         ),
+        "invalid selection" => ("حدد الفقرات أو الخلايا المناسبة لهذه العملية.", "Select the paragraphs or cells to use for this command."),
+        "invalid recipient list" => ("تحقق من العناوين وقائمة المستلمين.", "Check the addresses and recipient list."),
+        "invalid building block" => ("حدد نصاً واكتب اسماً جديداً، أو اختر كتلة موجودة.", "Select text and enter a new name, or choose an existing block."),
+        "invalid table formula" => ("اختر اتجاهاً يحتوي أرقاماً وصيغة صالحة.", "Choose a direction with numbers and a valid formula."),
+        "invalid stationery dimensions" => ("راجع أبعاد الورق وعدد الملصقات والهوامش.", "Check the paper dimensions, label count and margins."),
+        "invalid text frame" => ("اختر فقرة نصية وتحقق من أبعاد الإطار.", "Choose a text paragraph and check the frame dimensions."),
+        "new stationery file" => ("اختر مسار ملف DOCX جديداً ومصدراً صالحاً.", "Choose a new DOCX output path and a valid source."),
         "no document field" => (
             "ضع المؤشر في حقل أو حدّد حقلًا.",
             "Place the caret in a field or select one.",
@@ -4925,6 +4933,8 @@ impl EditorController {
                     ui.set_dialog("".into());
                 }
             }
+            "word-tools" => self.open_word_tool(ui, arg)?,
+            "word-apply" => self.apply_word_tool(ui)?,
             "mail-merge" => self.merge_command(ui, arg)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,

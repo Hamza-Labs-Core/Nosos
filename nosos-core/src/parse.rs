@@ -440,6 +440,25 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
         match tag(prop) {
+            "framePr" if tag(n) == "pPr" => {
+                let number = |key| attr(prop, key).parse().unwrap_or_default();
+                f.text_frame = Some(Arc::new(TextFrame {
+                    drop_cap: attr(prop, "dropCap").into(),
+                    lines: attr(prop, "lines").parse().unwrap_or_default(),
+                    width: number("w"),
+                    height: number("h"),
+                    h_space: number("hSpace"),
+                    v_space: number("vSpace"),
+                    x: attr(prop, "x").parse().unwrap_or_default(),
+                    y: attr(prop, "y").parse().unwrap_or_default(),
+                    wrap: attr(prop, "wrap").into(),
+                    h_anchor: attr(prop, "hAnchor").into(),
+                    v_anchor: attr(prop, "vAnchor").into(),
+                    x_align: attr(prop, "xAlign").into(),
+                    y_align: attr(prop, "yAlign").into(),
+                    height_rule: attr(prop, "hRule").into(),
+                }));
+            }
             "rPr" if tag(n) == "pPr" => {
                 let mut own = Format::default();
                 apply(prop, &mut own, None, theme);

@@ -10,6 +10,7 @@ import {
     MissingFile, OpeningFile, RecentFiles, MaktabSettings,
     Field, PrintState,
 } from "@maktab-kit/kit.slint";
+import { WordForm, WordTools } from "word-tools.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
 import { ArtForm, ArtDialog } from "artwork.slint";
@@ -316,6 +317,7 @@ export component DocumentEditor inherits Rectangle {
     in-out property <int> access-index;
     in-out property <string> access-description;
     in-out property <[bool]> access-pictures;
+    in-out property <WordForm> word-form;
     in-out property <string> field-instruction;
     private property <bool> note-open: root.dialog == "footnote" || root.dialog == "footnote-edit";
     in-out property <string> merge-source;
@@ -999,6 +1001,16 @@ export component DocumentEditor inherits Rectangle {
         { id: 236, ar: "إزالة البيانات الشخصية", en: "Remove personal details" },
         { id: 237, ar: "أرقام الأسطر والوصل التلقائي…", en: "Line numbers and hyphenation…" },
         { id: 238, ar: "إدراج واصلة اختيارية", en: "Insert optional hyphen", keys: "Ctrl+-" },
+        { id: 239, ar: "حفظ التحديد ككتلة نصية…", en: "Save selection as building block…" },
+        { id: 240, ar: "إدراج كتلة نصية…", en: "Insert building block…" },
+        { id: 241, ar: "صفحة الغلاف…", en: "Cover page…" },
+        { id: 242, ar: "فرز الفقرات أو الصفوف…", en: "Sort paragraphs or rows…" },
+        { id: 243, ar: "صيغة الجدول…", en: "Table formula…" },
+        { id: 244, ar: "تحويل النص إلى جدول…", en: "Text to table…" },
+        { id: 245, ar: "تحويل الجدول إلى نص…", en: "Table to text…" },
+        { id: 246, ar: "حرف استهلالي وإطار نص…", en: "Drop cap and text frame…" },
+        { id: 247, ar: "المظاريف…", en: "Envelopes…" },
+        { id: 248, ar: "أوراق الملصقات…", en: "Label sheets…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1241,6 +1253,16 @@ export component DocumentEditor inherits Rectangle {
         { id: "remove-personal", value: "" },
         { id: "line-settings", value: "" },
         { id: "text", value: "\u{ad}" },
+        { id: "word-tools", value: "save-block" },
+        { id: "word-tools", value: "insert-block" },
+        { id: "word-tools", value: "cover" },
+        { id: "word-tools", value: "sort" },
+        { id: "word-tools", value: "formula" },
+        { id: "word-tools", value: "to-table" },
+        { id: "word-tools", value: "to-text" },
+        { id: "word-tools", value: "frame" },
+        { id: "word-tools", value: "envelope" },
+        { id: "word-tools", value: "labels" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1347,7 +1369,7 @@ export component DocumentEditor inherits Rectangle {
 
         // The ribbon: every format and insert command, under the title bar.
         toolbar := Rectangle {
-            y: 0px; height: root.more-open ? 90px : 46px; background: Tokens.surface;
+            y: 0px; height: root.more-open ? 130px : 46px; background: Tokens.surface;
             Pick {
                 before-open => { root.dispatch("fonts",""); return false; }
                 p: root.p; chip: true; x: root.at(14px,self.width); y: 8px; width: 186px; height: 30px; rtl: root.ar;
@@ -1628,6 +1650,28 @@ export component DocumentEditor inherits Rectangle {
                     icon: tool.icon;
                     text: root.ar ? ["فتح مستند","التدقيق الإملائي","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Check spelling","Find in document","Fit width","About Nosos"][i];
                     clicked => { root.dispatch(tool.id,""); }
+                }
+            }
+            if root.more-open: Rectangle {
+                y: 90px; height: 40px;
+                for tool[i] in [
+                    {id:"save-block",icon:NososIcons.save-block,en:"Save selection as building block…",ar:"حفظ التحديد ككتلة نصية…"},
+                    {id:"insert-block",icon:NososIcons.insert-block,en:"Insert building block…",ar:"إدراج كتلة نصية…"},
+                    {id:"cover",icon:NososIcons.cover,en:"Cover page…",ar:"صفحة الغلاف…"},
+                    {id:"sort",icon:NososIcons.sort,en:"Sort paragraphs or rows…",ar:"فرز الفقرات أو الصفوف…"},
+                    {id:"formula",icon:NososIcons.sum,en:"Table formula…",ar:"صيغة الجدول…"},
+                    {id:"to-table",icon:NososIcons.to-table,en:"Text to table…",ar:"تحويل النص إلى جدول…"},
+                    {id:"to-text",icon:NososIcons.to-text,en:"Table to text…",ar:"تحويل الجدول إلى نص…"},
+                    {id:"frame",icon:NososIcons.drop-cap,en:"Drop cap and text frame…",ar:"حرف استهلالي وإطار نص…"},
+                    {id:"envelope",icon:NososIcons.envelope,en:"Envelopes…",ar:"المظاريف…"},
+                    {id:"labels",icon:NososIcons.labels,en:"Label sheets…",ar:"أوراق الملصقات…"}
+                ]: IconButton {
+                    x: root.at(15px + i * 34px,self.width); y: 5px;
+                    enabled: !root.update-installing;
+                    icon: tool.icon;
+                    text: root.ar ? tool.ar : tool.en;
+                    accessible-label: self.text;
+                    clicked => { root.dispatch("word-tools",tool.id); }
                 }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.border-card; }
@@ -2807,10 +2851,17 @@ export component DocumentEditor inherits Rectangle {
         ar: root.ar; form <=> root.art-form; notice: root.notice;
         run(name,value) => { root.dispatch(name,value); }
     }
+    if root.dialog == "word-tools": WordTools {
+        y: 40px; width: parent.width; height: root.height - 40px;
+        form <=> root.word-form; ar: root.ar; notice: root.notice;
+        enabled: !root.update-installing;
+        apply => { root.dispatch("word-apply", ""); }
+        cancel => { root.dispatch("cancel", ""); }
+    }
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";

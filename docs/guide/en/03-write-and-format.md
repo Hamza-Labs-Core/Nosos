@@ -459,3 +459,37 @@ Press <kbd>Alt+Q</kbd>, type a command name and press <kbd>Enter</kbd>. Use <kbd
 ## Count text
 
 Choose **Word count** with <kbd>Alt+Q</kbd>. Compare words, characters with and without spaces, paragraphs and pages for the document and the selection. A page touched by two selected passages counts once. With no selection the selection column shows zero.
+
+## Reuse a selection and add a cover
+
+Select the text or cells to keep. Press <kbd>Alt+Q</kbd>, choose **Save selection as building block** and type a unique name. Save the document as DOCX or a template as DOTX. Anyone receiving the file can read its saved blocks.
+
+In the document or a copy opened from that template, place the caret and choose **Insert building block**. Pick a name from the gallery or type it exactly, then press <kbd>Enter</kbd>. The inserted copy is editable.
+
+Choose **Cover page** and select Report, Academic, Banner, Brief, Thesis or Portfolio. Switch **Right to left** on for an Arabic cover. The cover uses the document title, subtitle or subject, author and date. When a property is missing, edit the text on the new first page.
+
+## Sort lists or tables and calculate totals
+
+Select whole paragraphs or place the caret in a table. Choose **Sort paragraphs or rows**. Count columns from the start of each row, on the right in a right-to-left table. Separate keys in a paragraph with tabs. Set up to three keys, with text, number or date and an optional descending order for each. A zero skips that key. Use year-month-day for unambiguous dates.
+
+Keep the first row as a header to leave it in place. Arabic text sorting ignores vowel marks and elongation. Select **Ignore the Arabic definite article** to group البدر with بدر.
+
+Place the caret in the result cell. Choose **Table formula**, pick SUM, AVERAGE or COUNT and choose Above, Below, Left or Right. Applying replaces that cell with a Word field. Text and empty cells are skipped. Apply the formula again after editing numbers or update the field in Word.
+
+Choose **Text to table** for the selected paragraphs, or **Table to text** inside a table. Choose tabs, commas, semicolons or paragraphs. Each paragraph becomes a row. With the paragraph separator each cell becomes a separate paragraph on the way back. These commands convert plain text and retain reading direction. Press <kbd>Ctrl+Z</kbd> to undo.
+
+## Enlarge an initial or position a paragraph
+
+Choose **Drop cap and text frame** in the paragraph. Select **Dropped** to wrap the text beside the initial or **In margin** to put it outside the column. Choose the number of lines and the gap in points. Keep **Whole first word** selected in Arabic to preserve joined letters.
+
+For a separate paragraph, choose **Positioned frame**. Set its width, height, horizontal and vertical offsets, gaps and wrapping. Choose **Clear** in the framed paragraph to return it to normal text.
+
+## Print envelopes and label sheets
+
+Run **Envelopes** or **Label sheets** from <kbd>Alt+Q</kbd>. Choose a paper size or **Custom**. Enter custom dimensions and margins in millimetres. For labels, set the numbers of columns and rows. Print at actual size and check alignment on plain paper first.
+
+For envelopes enter the delivery and return addresses. For a sheet repeat one address, type one label per line, or provide a CSV, TSV, XLSX or ODS path. Use a vertical bar for a line break within a list item. A file needs a header row. Name, Address, City, ZIP and Country are recognized.
+
+To use an open table, place the caret in it and select **Document table**. Mark a header row first to exclude it. **Mail merge rows** uses the included rows from the loaded and filtered recipient list. With **Right to left**, the first label goes at the top right.
+
+Enter a new DOCX file path. Choose **Save DOCX** to create a separate, editable document. An existing file will not be overwritten. In these dialogs use <kbd>Tab</kbd> to move between controls, <kbd>Ctrl+Enter</kbd> to apply and <kbd>Esc</kbd> to cancel.

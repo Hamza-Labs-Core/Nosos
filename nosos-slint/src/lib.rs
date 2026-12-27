@@ -10,6 +10,7 @@ mod editor;
 mod logging;
 pub use logging::start_logging;
 mod matching;
+mod palette;
 mod photo;
 pub mod plural;
 pub mod print;

@@ -3585,6 +3585,9 @@ impl<'a> Pager<'a> {
             self.new_page()?;
             self.maybe_stop_at_clean_page()?;
         }
+        if let Some(frame) = &p.format.text_frame {
+            return self.positioned_text(p, frame);
+        }
         // Word leaves no space above at the top of a page, except on the first
         // page of the document or of a section.
         let previous = self.block.and_then(|b| b.checked_sub(1));

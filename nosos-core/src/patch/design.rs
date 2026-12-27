@@ -20,6 +20,11 @@ const FONTS: [[&str; 4]; 3] = [
     ["Arial", "Arial", "Arial", "Arial"],
 ];
 
+pub(crate) fn cover_accent(index: usize) -> crate::Color {
+    let rgb = PALETTES[index / 2][index % 2];
+    [0, 2, 4].map(|i| u8::from_str_radix(&rgb[i..i + 2], 16).unwrap())
+}
+
 fn colours(p: u8) -> String {
     let mut out = format!(r#"<a:clrScheme xmlns:a="{DRAW}" name="Nosos {p}">"#);
     let accents = PALETTES[usize::from(p.max(1) - 1)];
