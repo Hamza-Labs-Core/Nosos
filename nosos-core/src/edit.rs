@@ -7,6 +7,11 @@ use crate::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod blocks;
+mod covers;
+mod frames;
+pub(crate) mod tools;
+pub use tools::{SortKey, SortKind};
 mod accessibility;
 mod outline;
 pub use accessibility::{Finding, Problem};
@@ -23,6 +28,7 @@ pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
 mod fields;
+mod insert_file;
 mod pages;
 mod paragraphs;
 mod pictures;
@@ -121,6 +127,7 @@ const DEFAULT_SIZE: f32 = 12.;
 pub struct RunFormatPatch {
     /// Only specified script tags are replaced. Other scripts keep their languages.
     pub proofing: Option<crate::Proofing>,
+    pub typography: Option<crate::typography::Change>,
     pub border: Option<Option<Border>>,
     pub shade: Option<Option<Color>>,
     pub bold: Option<bool>,
@@ -163,7 +170,8 @@ pub struct RunFormatPatch {
 
 impl RunFormatPatch {
     pub fn is_empty(&self) -> bool {
-        self.proofing.is_none()
+        self.typography.is_none()
+            && self.proofing.is_none()
             && self.border.is_none()
             && self.shade.is_none()
             && self.bold.is_none()
@@ -208,6 +216,9 @@ impl RunFormatPatch {
                 f.language = crate::parse::language(tag);
             }
             proof.off = update.off;
+        }
+        if let Some(change) = self.typography {
+            change.apply(f);
         }
         if let Some(b) = self.bold {
             f.bold = b;
@@ -378,6 +389,8 @@ impl TabEdit {
 /// Partial paragraph-formatting update applied across one or more paragraph blocks.
 #[derive(Clone, Debug, Default)]
 pub struct ParaFormatPatch {
+    pub suppress_line_numbers: Option<bool>,
+    pub suppress_auto_hyphens: Option<bool>,
     pub tab: Option<TabEdit>,
     pub borders: [Option<Option<Border>>; 5],
     pub fill: Option<Option<Color>>,
@@ -425,6 +438,8 @@ impl ParaFormatPatch {
             && self.before.is_none()
             && self.after.is_none()
             && self.line.is_none()
+            && self.suppress_line_numbers.is_none()
+            && self.suppress_auto_hyphens.is_none()
             && self.keep_lines.is_none()
             && self.widow_control.is_none()
     }
@@ -520,6 +535,12 @@ impl ParaFormatPatch {
         }
         if let Some(line) = self.line {
             line.apply_to(f)
+        }
+        if let Some(on) = self.suppress_line_numbers {
+            f.suppress_line_numbers = Some(on);
+        }
+        if let Some(on) = self.suppress_auto_hyphens {
+            f.suppress_auto_hyphens = Some(on);
         }
         if let Some(on) = self.keep_lines {
             f.keep_lines = on
@@ -3939,6 +3960,10 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         underline_color: f.underline_color,
         text_scale: f.text_scale,
         kern: f.kern,
+        features: f.features,
+        art: f.art,
+        effects: f.effects,
+        emphasis: f.emphasis,
         hidden: f.hidden,
 
         strike: f.strike,
@@ -4078,6 +4103,11 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.underline_color == b.underline_color
         && a.text_scale == b.text_scale
         && a.kern == b.kern
+        && a.effects == b.effects
+        && a.features == b.features
+        && a.art == b.art
+        && a.ruby == b.ruby
+        && a.emphasis == b.emphasis
         && a.strike == b.strike
         && a.double_strike == b.double_strike
         && a.script == b.script

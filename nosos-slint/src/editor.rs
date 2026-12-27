@@ -48,6 +48,7 @@ mod caret;
 mod cells;
 mod clipboard;
 mod controls;
+mod file_tools;
 mod flow;
 mod fonts;
 mod formatting;
@@ -61,16 +62,20 @@ mod pages;
 mod paragraphs;
 mod pictures;
 mod replace;
+mod research;
 mod review;
 mod ruler;
 mod security;
 mod selection;
+mod speech;
 mod spelling;
 mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
 mod templates;
+mod views;
+mod word_tools;
 mod writing;
 use super::matching::Query;
 use caret::Taken;
@@ -234,6 +239,7 @@ impl Cursor {
 }
 
 pub struct EditorController {
+    automation: bool,
     show_hidden: bool,
     edit: EditSession,
     source: Option<PathBuf>,
@@ -332,6 +338,9 @@ pub struct EditorController {
     photos: pictures::Photos,
     margins: pages::Margins,
     flow: flow::Flow,
+    mode: views::ViewMode,
+    before_reading: Option<i32>,
+    speech: speech::Session,
     spelling: spelling::Spelling,
     symbols: symbols::Symbols,
     merge: merge::Session,
@@ -481,6 +490,13 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تحقق من رمز الحقل والمرجع.",
             "Check the field code and its reference.",
         ),
+        "invalid selection" => ("حدد الفقرات أو الخلايا المناسبة لهذه العملية.", "Select the paragraphs or cells to use for this command."),
+        "invalid recipient list" => ("تحقق من العناوين وقائمة المستلمين.", "Check the addresses and recipient list."),
+        "invalid building block" => ("حدد نصاً واكتب اسماً جديداً، أو اختر كتلة موجودة.", "Select text and enter a new name, or choose an existing block."),
+        "invalid table formula" => ("اختر اتجاهاً يحتوي أرقاماً وصيغة صالحة.", "Choose a direction with numbers and a valid formula."),
+        "invalid stationery dimensions" => ("راجع أبعاد الورق وعدد الملصقات والهوامش.", "Check the paper dimensions, label count and margins."),
+        "invalid text frame" => ("اختر فقرة نصية وتحقق من أبعاد الإطار.", "Choose a text paragraph and check the frame dimensions."),
+        "new stationery file" => ("اختر مسار ملف DOCX جديداً ومصدراً صالحاً.", "Choose a new DOCX output path and a valid source."),
         "no document field" => (
             "ضع المؤشر في حقل أو حدّد حقلًا.",
             "Place the caret in a field or select one.",
@@ -816,6 +832,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "أُضيف تعليق للمستند. احفظ وأعد الفتح لقراءته.",
             "Document comment added. Save and reopen to read it.",
         ),
+        "invalid reference or equation"=>("تحقق من المعادلة أو الحقل ومن موضع المؤشر في مستند Word.","Check the expression, entry and insertion point in the Word document."),
+        "invalid bibliography"=>("تحقق من مسار الملف والعناوين ومعرّفات المصادر الفريدة.","Check the file path, titles and unique source tags."),
         "invalid document comment" => ("أدخل تعليقًا قصيرًا.", "Enter a short comment."),
         "wrong password" => (
             "كلمة المرور غير صحيحة. حاول مجددًا.",
@@ -973,6 +991,7 @@ impl EditorController {
         };
         let mark = source.as_deref().map(Mark::of).unwrap_or_default();
         let mut editor = Self {
+            automation: false,
             show_hidden: false,
             edit,
             source,
@@ -1035,6 +1054,9 @@ impl EditorController {
             photos: Default::default(),
             margins: Default::default(),
             flow: Default::default(),
+            mode: Default::default(),
+            before_reading: None,
+            speech: Default::default(),
             spelling: Default::default(),
             symbols: Default::default(),
             merge: Default::default(),
@@ -1258,6 +1280,10 @@ impl EditorController {
 
     fn introduce(&mut self) {
         let doc = self.edit.document();
+        self.automation = doc.has_automation();
+        if self.automation {
+            self.log_exchange("automation", true);
+        }
         self.security.signed = doc.is_signed();
         #[cfg(windows)]
         if self.security.signed {
@@ -1732,6 +1758,12 @@ impl EditorController {
                     }
                     return;
                 }
+                if cmd == "file-browse" {
+                    if !c.borrow().is_update_installing(&ui) {
+                        Self::browse_exchange(&c, &ui, &arg);
+                    }
+                    return;
+                }
                 if c.borrow().asks_picture(&cmd) {
                     if !c.borrow().is_update_installing(&ui) {
                         Self::pick_picture(&c, &ui, &cmd);
@@ -1746,6 +1778,21 @@ impl EditorController {
                             "blocked editor command while update installation is in progress"
                         );
                     }
+                    return;
+                }
+                if matches!(
+                    cmd.as_str(),
+                    "speech-poll" | "speech-stop" | "read-aloud" | "dictate"
+                ) {
+                    editor.speech_command(&ui, &cmd);
+                    return;
+                }
+                if cmd == "pane-change" {
+                    editor.log_feature("window panes");
+                    return;
+                }
+                if cmd == "math-preview" {
+                    research::preview(&ui, arg == "gallery");
                     return;
                 }
                 if cmd == "ruler-preview" {
@@ -1873,6 +1920,21 @@ impl EditorController {
                     editor.show_accessibility(&ui, cmd == "accessibility");
                 }
                 editor.sync(&ui, error);
+                if cmd == "file-apply"
+                    && error.is_none()
+                    && editor.desktop.pick
+                    && matches!(ui.get_file_task().as_str(), "compare" | "combine")
+                {
+                    let output = PathBuf::from(ui.get_file_output().trim());
+                    drop(editor);
+                    Self::open_files(&c, &ui, vec![output]);
+                    return;
+                }
+                if cmd == "file-tools" && arg == "clean" && error.is_none() && editor.desktop.pick {
+                    drop(editor);
+                    Self::browse_exchange(&c, &ui, "clean");
+                    return;
+                }
                 let asks = match cmd.as_str() {
                     "save" | "save-as" | "save-close" => ui.get_dialog() == "save",
                     "export" => ui.get_dialog() == "export",
@@ -1986,6 +2048,13 @@ impl EditorController {
             // While a command runs it tells the window itself what to show.
             if let (Some(ui), Ok(mut editor)) = (weak.upgrade(), c.try_borrow_mut()) {
                 editor.scrolled(&ui, y, width, height);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_second_scroll(move |top, height| {
+            if let (Some(ui), Ok(mut editor)) = (weak.upgrade(), c.try_borrow_mut()) {
+                editor.second_scroll(&ui, top, height);
             }
         });
         let c = shared.clone();
@@ -2316,7 +2385,7 @@ impl EditorController {
             let change = self.edit.last_change();
             layout_touched = true;
             let keep_page = before_page;
-            if self.in_margin() {
+            if self.in_margin() || self.mode.continuous() {
                 self.layout = self.laid_out()?;
             } else {
                 self.layout
@@ -2949,7 +3018,8 @@ impl EditorController {
         let distance = |s: &BodyLine| {
             let b = s.cell.map_or(self.line(s).bounds, |v| v.3);
             let dy = (b.y - y).max(y - b.y - b.h).max(0.);
-            let dx = if s.cell.is_some() {
+            let dx = if s.cell.is_some() || self.line(s).turn != nosos_core::table::Turn::Horizontal
+            {
                 (b.x - x).max(x - b.x - b.w).max(0.)
             } else {
                 0.
@@ -2967,7 +3037,7 @@ impl EditorController {
         };
         let src = *src;
         let row = self.line(&src);
-        let x = x - row.bounds.x;
+        let x = row.along(x, y);
         self.go_near((page, li), x, extend)
     }
 
@@ -3611,6 +3681,12 @@ impl EditorController {
                 "list-headings" => ListEdit::Headings,
                 "list-bullet" => ListEdit::Bullet(arg),
                 "list-continue" => ListEdit::Continue,
+                "list-scale" => ListEdit::MarkerScale(arg.parse().map_err(|_| "invalid spacing")?),
+                "list-align" => ListEdit::MarkerAlignment(match arg {
+                    "center" => nosos_core::MarkerAlignment::Center,
+                    "end" => nosos_core::MarkerAlignment::End,
+                    _ => nosos_core::MarkerAlignment::Start,
+                }),
                 "list-restart" => {
                     let digits: String = arg
                         .trim()
@@ -4485,6 +4561,9 @@ impl EditorController {
             | "word-count" | "properties" | "properties-save" | "remove-personal" => {
                 self.writing(ui, cmd)?
             }
+            "typography" => self.typography(arg)?,
+            "view" => self.choose_view(arg)?,
+            "reading-turn" => self.turn_reading(ui, arg == "right")?,
             "formatting-marks" => {
                 let show = !ui.get_show_formatting();
                 if show != self.show_hidden {
@@ -4609,6 +4688,15 @@ impl EditorController {
             }
             "accessibility" => {}
             "access-go" | "access-fix" => self.access_action(ui, cmd == "access-fix")?,
+            "research" | "research-action" => {
+                let result = self.research_command(ui, cmd == "research", arg);
+                tracing::info!(
+                    action = arg,
+                    success = result.is_ok(),
+                    "Word reference or equation command"
+                );
+                result?;
+            }
             "controls" | "control-select" | "control-save" | "control-insert" => {
                 self.form_control(ui, cmd)?
             }
@@ -4826,7 +4914,14 @@ impl EditorController {
                 }
                 let ar = ui.get_ui_rtl();
                 if cmd == "references-update" {
-                    self.edit.update_references()?;
+                    if self.edit.document().origin.is_some() && !self.in_margin() {
+                        self.edit.edit_together(|e| {
+                            e.update_references()?;
+                            e.refresh_listings()
+                        })?;
+                    } else {
+                        self.edit.update_references()?;
+                    }
                     if let Ok(text) = self.text() {
                         let mut offset = pos.offset.min(text.len());
                         while !text.is_char_boundary(offset) {
@@ -4919,6 +5014,10 @@ impl EditorController {
                     ui.set_dialog("".into());
                 }
             }
+            "word-tools" => self.open_word_tool(ui, arg)?,
+            "word-apply" => self.apply_word_tool(ui)?,
+            "file-tools" => self.show_exchange(ui, arg)?,
+            "file-apply" => self.apply_exchange(ui)?,
             "mail-merge" => self.merge_command(ui, arg)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
@@ -5040,11 +5139,19 @@ impl EditorController {
                     self.move_cursor(cmd, arg == "extend")?;
                 }
             }
-            "zoom" => {
-                self.zoom =
-                    (self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)).clamp(30, 250)
+            "zoom" | "zoom-to" => {
+                let zoom = if cmd == "zoom" {
+                    self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)
+                } else {
+                    arg.parse().unwrap_or(100)
+                }
+                .clamp(30, 250);
+                if self.mode.continuous() {
+                    self.change_view(self.mode, zoom)?;
+                } else {
+                    self.zoom = zoom;
+                }
             }
-            "zoom-to" => self.zoom = arg.parse::<i32>().unwrap_or(100).clamp(30, 250),
             "save-as" => {
                 self.closing = false;
                 self.ask_for_name(ui, "save")?
@@ -5102,8 +5209,46 @@ impl EditorController {
         Ok(())
     }
 
+    /// A bounded local diagnostics file. Only fixed event names are accepted,
+    /// so paths, document text, voice names and microphone data stay out.
+    fn log_feature(&self, event: &'static str) {
+        use std::{
+            fs,
+            io::Write,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        tracing::debug!(event, "editor feature");
+        let Some(folder) = self.settings.as_deref() else {
+            return;
+        };
+        let file = folder.join("editor.log");
+        if fs::create_dir_all(folder).is_err()
+            || file.metadata().is_ok_and(|m| m.len() >= 256 * 1024)
+        {
+            return;
+        }
+        if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(file) {
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let _ = writeln!(log, "{timestamp} {event}");
+        }
+    }
+
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
         ui.set_tracking(self.body().document().track_changes);
+        ui.set_reading(self.mode == views::ViewMode::Reading);
+        ui.set_continuous(self.mode.continuous());
+        ui.set_book_rtl(self.right_to_left());
+        ui.set_automation_notice(
+            if self.automation {
+                super::automation_notice(ui.get_ui_rtl())
+            } else {
+                ""
+            }
+            .into(),
+        );
         ui.set_can_comment(
             self.security.mode == "comments" && self.view_only.is_none() && !self.in_margin(),
         );
@@ -5402,9 +5547,11 @@ impl EditorController {
         let para = &self.paragraph()?.format;
         let run = self.run()?;
         state.block = src.block as i32;
-        state.x = row.bounds.x + self.caret_x();
-        state.y = row.bounds.y;
-        state.caret_height = row.bounds.h;
+        let caret = self.caret_x();
+        let point = row.segment(caret..caret + 1.);
+        state.x = point.x;
+        state.y = point.y;
+        state.caret_height = point.h.max(2.);
         state.column_number = row.column.0 as i32 + 1;
         state.column_count = row.column.1 as i32;
         state.bold = run.bold;
@@ -5523,14 +5670,15 @@ impl EditorController {
             let i = pieces.partition_point(|piece| piece.at < at);
             for piece in pieces[i..].iter().take_while(|piece| piece.at == at) {
                 for span in l.line.selection(piece.bytes.clone()) {
-                    let x = l.bounds.x + (span.start + span.end) / 2.;
-                    let y = l.bounds.y + l.bounds.h / 2.;
+                    let rect = l.segment(span);
+                    let x = rect.x + rect.w / 2.;
+                    let y = rect.y + rect.h / 2.;
                     marks.push(PaperMark {
                         deep: deep_at(x, y),
-                        x: l.bounds.x + span.start,
-                        y: l.bounds.y,
-                        w: span.end - span.start,
-                        h: l.bounds.h,
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
                         label: SharedString::default(),
                     });
                 }

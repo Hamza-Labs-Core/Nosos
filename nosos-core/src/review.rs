@@ -42,11 +42,11 @@ impl Review {
         let mut entries: Vec<Entry> = Vec::new();
         let mut indices = HashMap::new();
         let mut authors = HashMap::new();
-        let mut paragraph = |p: &mut Paragraph| {
+        let mut paragraph = |part: usize, p: &mut Paragraph| {
             let para = p.format.format_revision.clone();
             if p.runs.is_empty() {
                 if let Some(info) = &para {
-                    indices.entry(info.source).or_insert_with(|| {
+                    indices.entry((part, info.source)).or_insert_with(|| {
                         let n = authors.len();
                         let color = *authors
                             .entry(info.author.clone())
@@ -82,7 +82,7 @@ impl Review {
                 .into_iter()
                 .flatten()
                 {
-                    let index = *indices.entry(info.source).or_insert_with(|| {
+                    let index = *indices.entry((part, info.source)).or_insert_with(|| {
                         let n = authors.len();
                         let color = *authors
                             .entry(info.author.clone())
@@ -133,15 +133,49 @@ impl Review {
                 true
             });
         };
-        for block in &mut document.blocks {
-            match block {
-                Block::Paragraph(p) => paragraph(p),
-                Block::Table(rows) => {
-                    for p in rows.iter_mut().flatten().flat_map(|c| &mut c.paragraphs) {
-                        paragraph(p)
+        // Source offsets are local to a package part. Identical offsets in
+        // two notes or running stories do not identify the same revision.
+        let mut blocks = |part, blocks: &mut [Block]| {
+            for block in blocks {
+                match block {
+                    Block::Paragraph(p) => paragraph(part, p),
+                    Block::Table(rows) => {
+                        for p in rows.iter_mut().flatten().flat_map(|c| &mut c.paragraphs) {
+                            paragraph(part, p)
+                        }
                     }
+                    Block::Break => (),
                 }
-                Block::Break => (),
+            }
+        };
+        blocks(0, &mut document.blocks);
+        let mut names: Vec<_> = document.running_blocks.keys().cloned().collect();
+        names.sort();
+        for (i, key) in names.iter().enumerate() {
+            if let Some(story) = document.running_blocks.get_mut(key) {
+                blocks(i + 5, Arc::make_mut(story));
+            }
+        }
+        for (i, story) in [
+            &mut document.footnotes,
+            &mut document.endnotes,
+            &mut document.header,
+            &mut document.footer,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for p in story {
+                paragraph(i + 1, p)
+            }
+        }
+        let mut stories: Vec<_> = document.running.iter_mut().collect();
+        stories.sort_by_key(|(key, _)| *key);
+        for (i, (key, story)) in stories.into_iter().enumerate() {
+            if !document.running_blocks.contains_key(key) {
+                for p in story {
+                    paragraph(i + 5 + names.len(), p)
+                }
             }
         }
         Self { entries, document }

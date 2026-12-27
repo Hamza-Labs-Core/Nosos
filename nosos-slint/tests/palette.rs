@@ -45,7 +45,7 @@ fn command_ids_index_their_actions_in_both_languages() {
     for arabic in [false, true] {
         ui.set_ui_rtl(arabic);
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 237);
+        assert!(commands.row_count() >= 272);
         for (index, command) in commands.iter().enumerate() {
             assert!(!command.ar.is_empty() && !command.en.is_empty());
             assert_eq!(command.id, index as i32, "{}", command.en);
@@ -59,6 +59,12 @@ fn command_ids_index_their_actions_in_both_languages() {
             (195, "Table: Banded columns", "الجدول: أعمدة متناوبة"),
             (196, "Table: Fixed layout", "الجدول: تخطيط ثابت"),
             (197, "Table: AutoFit", "الجدول: احتواء تلقائي"),
+            (
+                237,
+                "Line numbers and hyphenation…",
+                "أرقام الأسطر والوصل التلقائي…",
+            ),
+            (238, "Insert optional hyphen", "إدراج واصلة اختيارية"),
             (198, "Show or hide rulers", "إظهار المساطر أو إخفاؤها"),
             (
                 199,

@@ -52,6 +52,9 @@ impl Source for Paper {
             cancel.check()?;
             layout.ensure_all(document).map_err(failed)?;
         }
+        tracing::debug!(pages=layout.pages().len(), automatic=?document.hyphenation.automatic,
+            numbered=document.section.line_numbers.is_some() || document.sections.iter().any(|(_,s)|s.line_numbers.is_some()),
+            "laid out PDF text and margin labels");
         let arabic = mostly_arabic(layout.pages());
         let info = Info {
             title: self.title.clone(),

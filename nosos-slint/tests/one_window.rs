@@ -1243,3 +1243,37 @@ fn encrypted_word_notice_is_localized() {
     send(&ui, "refresh", "");
     assert!(ui.get_notice().contains("مشفّر"));
 }
+
+#[test]
+fn views_and_comparison_do_not_edit_the_shared_document() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = document(vec![body("سلام"), Block::Break, body("Hello")]);
+    doc.section.rtl = Some(true);
+    let (ui, editor) = edit(doc);
+    let before = editor.borrow().session().revision();
+    send(&ui, "view", "reading");
+    assert!(ui.get_reading() && ui.get_book_rtl());
+    assert!(ui.get_state().zoom >= 140);
+    send(&ui, "reading-turn", "left");
+    assert_eq!(ui.get_state().page, 1);
+    for mode in ["web", "draft", "print"] {
+        send(&ui, "view", mode);
+        assert_eq!(ui.get_continuous(), mode != "print");
+    }
+    send(&ui, "split", "horizontal");
+    assert_eq!(ui.get_split_mode(), 1);
+    send(&ui, "split", "compare");
+    send(&ui, "sync-scroll", "");
+    assert!(ui.get_sync_scroll());
+    assert_eq!(ui.get_split_mode(), 2);
+    send(&ui, "split", "none");
+    assert!(!ui.get_sync_scroll());
+    let editor = editor.borrow();
+    assert_eq!(before, editor.session().revision());
+    assert!(matches!(
+        editor.session().document().blocks[1],
+        Block::Break
+    ));
+    assert!(!ui.get_state().dirty);
+    ui.hide().unwrap();
+}

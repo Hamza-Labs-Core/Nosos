@@ -120,6 +120,138 @@ pub(super) fn sided(p: &Paragraph) -> bool {
 }
 
 impl Pager<'_> {
+    /// A text frame owns real shaped rows (including editing hit targets).
+    /// Only the exclusion band participates in the surrounding text flow.
+    pub(super) fn positioned_text(&mut self, p: &Paragraph, f: &TextFrame) -> Result<()> {
+        let rtl = p.format.bidi.or(self.section.rtl).unwrap_or(false);
+        let cap = f.is_cap();
+        let margin = f.drop_cap == "margin";
+        let twips = |v: u32| v.min(31680) as f32 / 20.;
+        let gap = twips(f.h_space);
+        let pad = twips(f.v_space);
+        let mut content = p.clone();
+        let mut width = if f.width == 0 {
+            self.width
+        } else {
+            twips(f.width).max(1.)
+        };
+        if cap {
+            let next = self.block.and_then(|i| self.doc.blocks.get(i + 1));
+            let base = match next {
+                Some(Block::Paragraph(body)) => body
+                    .runs
+                    .first()
+                    .and_then(|r| r.format.size)
+                    .or(body.format.size),
+                _ => None,
+            }
+            .unwrap_or(12.);
+            let size = (base * f32::from(f.lines.clamp(2, 10))).min(300.);
+            content.format.indent = [0.; 3];
+            content.format.spacing = [None; 3];
+            content.format.align = "physical-left".into();
+            for run in &mut content.runs {
+                run.format.size = Some(size);
+                run.format.cs_size = Some(size);
+            }
+        }
+        let mut rows = self.flow(&content, width, [0.; 2], usize::MAX)?;
+        if cap {
+            let available = if margin {
+                (if rtl {
+                    self.section.width - self.left - self.width
+                } else {
+                    self.left
+                }) - gap
+            } else {
+                self.width - NARROWEST - gap
+            }
+            .max(1.);
+            let measured = rows.iter().map(|r| r.line.width).fold(1., f32::max);
+            if measured > available || rows.len() > 1 {
+                let scale = (available / (measured * rows.len() as f32)).min(1.);
+                for run in &mut content.runs {
+                    run.format.size = run.format.size.map(|s| (s * scale).max(1.));
+                    run.format.cs_size = run.format.size;
+                }
+                rows = self.flow(&content, width, [0.; 2], usize::MAX)?;
+            }
+            width = rows.iter().map(|r| r.line.width).fold(1., f32::max);
+        }
+        let height = rows.iter().map(|r| r.h).sum::<f32>().max(twips(f.height));
+        self.room(height.min(self.bottom - self.top))?;
+        self.in_clean_block_start = false;
+        let (base, span) = match f.h_anchor.as_str() {
+            "page" => (0., self.section.width),
+            "margin" => (
+                self.section.margins[3],
+                self.section.width - self.section.margins[3] - self.section.margins[1],
+            ),
+            _ => (self.left, self.width),
+        };
+        let x = if cap {
+            match (rtl, margin) {
+                (false, false) => self.left,
+                (true, false) => self.left + self.width - width,
+                (false, true) => self.left - width - gap,
+                (true, true) => self.left + self.width + gap,
+            }
+        } else {
+            base + aligned(
+                (!f.x_align.is_empty()).then_some(f.x_align.as_str()),
+                f.x.clamp(-31680, 31680) as f32 / 20.,
+                span - width,
+            )
+        };
+        let (top, bottom) = match f.v_anchor.as_str() {
+            "page" => (0., self.section.height),
+            "margin" => (self.top, self.bottom),
+            _ => (self.y, self.bottom),
+        };
+        let y = if cap {
+            self.y
+        } else {
+            top + aligned(
+                (!f.y_align.is_empty()).then_some(f.y_align.as_str()),
+                f.y.clamp(-31680, 31680) as f32 / 20.,
+                bottom - top - height,
+            )
+        };
+        let mut line_y = y;
+        for row in rows {
+            let h = row.h;
+            self.crowded(row.line.glyphs.len())?;
+            self.draw(row, &content, x, line_y)?;
+            self.record(None);
+            line_y += h;
+        }
+        self.placed = true;
+        if !margin && f.wrap != "none" {
+            if self.bands.len() + self.exclusions.len() >= PAGE_FLOATS {
+                return Err("layout limit");
+            }
+            if f.wrap == "notBeside" {
+                self.exclusions.push((y - pad, y + height + pad));
+            } else {
+                let left = x + width + gap - self.left;
+                let right = self.left + self.width - x + gap;
+                let (side, width) = if left <= right {
+                    (Side::Left, left)
+                } else {
+                    (Side::Right, right)
+                };
+                self.bands.push(Band {
+                    side,
+                    width,
+                    top: y - pad,
+                    bottom: y + height + pad,
+                    contour: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// What is taken from the left and the right of a line here.
     fn taken(&self, y: f32, h: f32) -> [f32; 2] {
         let of = |side| {
@@ -171,12 +303,12 @@ impl Pager<'_> {
                 let (x, w) = match fl.horizontal {
                     AnchorRef::Page => (0., self.section.width),
                     AnchorRef::Margin => (l, self.section.width - l - r),
-                    AnchorRef::Paragraph => (self.left, self.width),
+                    AnchorRef::Line | AnchorRef::Paragraph => (self.left, self.width),
                 };
                 let (y, h) = match fl.vertical {
                     AnchorRef::Page => (0., self.section.height),
                     AnchorRef::Margin => (t, self.section.height - t - b),
-                    AnchorRef::Paragraph => (self.y, self.bottom - self.y),
+                    AnchorRef::Line | AnchorRef::Paragraph => (self.y, self.bottom - self.y),
                 };
                 let [dx, dy] = i.anchor.unwrap_or_default();
                 let dx = aligned(fl.align[0].as_deref(), dx, w - i.width);
@@ -222,6 +354,13 @@ impl Pager<'_> {
                 });
                 self.in_clean_block_start = false;
                 let bottom = rect.y + rect.h + fl.distance[2];
+                if matches!(
+                    fl.wrap,
+                    WrapMode::TopAndBottom | WrapMode::Square | WrapMode::Tight
+                ) && self.legacy_wrap(p, fl.vertical, dy, bottom)
+                {
+                    continue;
+                }
                 match fl.wrap {
                     WrapMode::None => (),
                     WrapMode::TopAndBottom => self.exclusions.push((top, bottom)),
@@ -538,6 +677,44 @@ mod tests {
             assert!((hit.y - before[0].floating[0].2.y - moved).abs() < 0.01);
             assert_eq!(picture(&after[0]).y, hit.y);
         }
+    }
+
+    #[test]
+
+    fn word_97_can_keep_a_negative_line_anchor_on_the_preceding_page() {
+        let mut doc = document(Side::Left, false, 120.);
+        doc.section.height = 200.;
+        doc.section.margins = [40.; 4];
+        let Block::Paragraph(p) = &mut doc.blocks[0] else {
+            panic!()
+        };
+        let image = p.runs[0].picture.as_mut().unwrap();
+        image.side = None;
+        image.anchor = Some([0., -5.]);
+        image.floating = Some(Arc::new(Float {
+            vertical: AnchorRef::Line,
+            wrap: WrapMode::TopAndBottom,
+            ..Default::default()
+        }));
+        p.runs[1].text = "Second".into();
+        doc.blocks.truncate(1);
+        doc.blocks.insert(
+            0,
+            Block::Paragraph(Box::new(Paragraph {
+                runs: vec![Run {
+                    text: "First".into(),
+                    format: Format::default(),
+                    picture: None,
+                }],
+                ..Default::default()
+            })),
+        );
+        let normal = layout(&doc).unwrap();
+        doc.compat.shape_layout_like_ww8 = true;
+        let legacy = layout(&doc).unwrap();
+        assert!(!normal[0].text.contains("Second"));
+        assert!(legacy[0].text.contains("Second"));
+        assert_eq!(picture(&legacy[0]).y, picture(&normal[0]).y);
     }
 
     #[test]

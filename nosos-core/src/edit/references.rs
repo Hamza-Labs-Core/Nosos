@@ -311,6 +311,15 @@ impl EditSession {
             doc.footnotes.push(note);
         }
         renumber(&mut doc);
+        if doc
+            .sections
+            .iter()
+            .map(|(_, s)| s)
+            .chain([&doc.section])
+            .any(|s| s.notes[0].restart == "eachPage")
+        {
+            crate::scholar::renumber(&mut doc, &mut crate::parse::Trace::default());
+        }
         if document_text_bytes(&doc) > MAX_DOC_BYTES
             || doc
                 .footnotes
@@ -331,28 +340,63 @@ impl EditSession {
     }
 }
 
+/// The label both kinds of footnote command show for a note.
+pub(crate) fn note_label(opt: &crate::scholar::NoteOptions, n: usize, arabic: bool) -> String {
+    if arabic && opt.format == "decimal" {
+        digits(&n.to_string(), true)
+    } else {
+        opt.label(n)
+    }
+}
+
+/// The authored notes whose decimal labels use Arabic digits.
+pub(crate) fn arabic_notes(doc: &Document) -> HashSet<Arc<str>> {
+    doc.footnotes
+        .iter()
+        .map(|p| &p.format)
+        .filter(|f| f.numbered_note && f.bidi.unwrap_or(f.rtl))
+        .filter_map(|f| f.note.clone())
+        .collect()
+}
+
+/// Move the bookmarks after labels that changed length. Each change has the
+/// old end of a run and the bytes added up to there.
+pub(crate) fn shift_anchors(p: &mut Paragraph, changes: &[(usize, isize)]) {
+    if changes.is_empty() {
+        return;
+    }
+    if let Some(marks) = &mut p.format.anchors {
+        for m in Arc::make_mut(marks) {
+            let n = changes.partition_point(|(end, _)| *end <= m.offset);
+            if n > 0 {
+                m.offset = m.offset.saturating_add_signed(changes[n - 1].1);
+            }
+        }
+    }
+}
+
 // Keep unreferenced bodies for undo. Layout and export use live IDs only.
+// Notes of other programs count and are labelled too, by the same options.
+// Restarting on each page needs the layout: `scholar::renumber` does that.
 pub(crate) fn renumber(doc: &mut Document) -> bool {
-    if doc.footnotes.is_empty() {
+    if !doc.footnotes.iter().any(|p| p.format.numbered_note) {
         return false;
     }
+    let arabic = arabic_notes(doc);
     let mut labels: HashMap<_, _> = doc
         .footnotes
         .iter()
-        .filter(|p| p.format.numbered_note)
         .filter_map(|p| {
             Some((
                 p.format.note.clone()?,
-                (p.format.bidi.unwrap_or(p.format.rtl), String::new()),
+                (p.format.numbered_note, String::new()),
             ))
         })
         .collect();
-    if labels.is_empty() {
-        return false;
-    }
     let mut number = 0;
+    let mut previous = None;
     let mut changed = false;
-    let mut visit = |p: &mut Paragraph| {
+    let mut visit = |section: usize, opt: &crate::scholar::NoteOptions, p: &mut Paragraph| {
         let mut old_end = 0;
         let mut shift = 0isize;
         let mut changes = Vec::new();
@@ -362,43 +406,62 @@ pub(crate) fn renumber(doc: &mut Document) -> bool {
             if id.starts_with("end:") || r.format.change == Some(crate::Change::Deletion) {
                 continue;
             }
+            let group = if opt.restart == "eachSect" {
+                section
+            } else {
+                0
+            };
+            if previous.is_none() || opt.restart != "continuous" && previous != Some(group) {
+                number = opt.start;
+            }
+            previous = Some(group);
+            let shown = number;
             number += 1;
-            if let Some((rtl, label)) = labels.get_mut(id) {
-                *label = digits(&number.to_string(), *rtl);
+            if let Some((authored, label)) = labels.get_mut(id) {
+                *label = if opt.restart == "eachPage" {
+                    r.text.clone()
+                } else {
+                    note_label(opt, shown, arabic.contains(id))
+                };
                 changed |= r.text != *label;
                 if label.len() != r.text.len() && p.format.anchors.is_some() {
                     shift += label.len() as isize - r.text.len() as isize;
                     changes.push((old_end, shift));
                 }
                 r.text.clone_from(label);
-                r.format.numbered_note = true;
-                r.format.script = Script::Above;
-            }
-        }
-        if !changes.is_empty() {
-            if let Some(marks) = &mut p.format.anchors {
-                for m in Arc::make_mut(marks) {
-                    let n = changes.partition_point(|(end, _)| *end <= m.offset);
-                    if n > 0 {
-                        m.offset = m.offset.saturating_add_signed(changes[n - 1].1);
-                    }
+                if *authored {
+                    r.format.numbered_note = true;
+                    r.format.script = Script::Above;
                 }
             }
         }
+        shift_anchors(p, &changes);
     };
-    for b in &mut doc.blocks {
+    for (i, b) in doc.blocks.iter_mut().enumerate() {
+        let section = doc.sections.partition_point(|(end, _)| *end <= i);
+        let options = doc.sections.get(section).map_or(&doc.section, |(_, s)| s);
+        let opt = &options.notes[0];
         match b {
-            Block::Paragraph(p) => visit(p),
+            Block::Paragraph(p) => visit(section, opt, p),
             Block::Table(rows) => {
                 for p in rows.iter_mut().flatten().flat_map(|c| &mut c.paragraphs) {
-                    visit(p)
+                    visit(section, opt, p)
                 }
             }
             _ => (),
         }
     }
+    let mut seen = HashSet::new();
     for p in &mut doc.footnotes {
-        if let Some((_, label)) = p.format.note.as_ref().and_then(|id| labels.get(id)) {
+        let first_part = p
+            .format
+            .note
+            .as_ref()
+            .is_some_and(|id| seen.insert(id.clone()));
+        if let Some((authored, label)) = p.format.note.as_ref().and_then(|id| labels.get(id)) {
+            if !authored && (label.is_empty() || !first_part) {
+                continue;
+            }
             if let Some(first) = p.runs.first_mut() {
                 let text = if label.is_empty() {
                     String::new()
@@ -407,7 +470,9 @@ pub(crate) fn renumber(doc: &mut Document) -> bool {
                 };
                 changed |= first.text != text;
                 first.text = text;
-                first.format.script = Script::Above;
+                if *authored {
+                    first.format.script = Script::Above;
+                }
             }
         }
     }

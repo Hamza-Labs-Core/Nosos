@@ -285,7 +285,7 @@ impl EditorController {
     }
 
     /// Put the caret in the cell at a place of the grid.
-    fn enter_cell(&mut self, block: usize, at: (usize, usize)) -> Result<()> {
+    pub(super) fn enter_cell(&mut self, block: usize, at: (usize, usize)) -> Result<()> {
         let rows = self.edit.table(block).ok_or(NOT_IN_TABLE)?;
         let last = (at.0.min(rows.len().saturating_sub(1)), at.1);
         let (row, place) = home(rows, last).ok_or("table cell out of bounds")?;

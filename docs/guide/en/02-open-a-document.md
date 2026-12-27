@@ -82,6 +82,12 @@ Click **Close** in the title bar. If you have unsaved changes, Nosos asks **Save
 
 ## Reading equations
 
-Use the Left and Right arrow keys to move across a formula. Each equation is one read-only object. At its edge, a screen reader can read its description in the interface language. For example, a stacked fraction may be read as “fraction one over two, end fraction”. <kbd>Shift</kbd> with an arrow selects the whole equation. <kbd>Delete</kbd> removes it, and Undo restores it.
+Use the Left and Right arrow keys to move across a formula. Each equation moves as one object. At its edge, a screen reader can read its description in the interface language. For example, a stacked fraction may be read as “fraction one over two, end fraction”. <kbd>Shift</kbd> with an arrow selects the whole equation. <kbd>Delete</kbd> removes it, and Undo restores it.
 
-Word equations and OpenDocument MathML can appear within a sentence or on a separate line. Nosos displays fractions, roots, powers, sums, integrals, brackets and matrices. Direction and digit settings come from the file. Save in the original format to keep the equation. To change its contents, use the original formula editor.
+Word equations and OpenDocument MathML can appear within a sentence or on a separate line. Nosos displays fractions, roots, powers, sums, integrals, brackets and matrices. Direction and digit settings come from the file. Save in the original format to keep the equation. To change a Word equation, place the cursor beside it and use **Insert or edit an equation…**. OpenDocument MathML stays read-only.
+
+## Save an embedded file
+
+An embedded file appears as a preview or a card with its name and application. Press <kbd>Alt+Q</kbd> and choose **Save embedded file…**. Select the file with the arrow keys. A preview cannot tell you whether a file is safe.
+
+Read the warning. If you trust the source, press <kbd>Tab</kbd> to reach the confirmation box and <kbd>Space</kbd> to check it. Choose a new file name and press **Save**. Nosos does not open the saved file. Scan it before opening it elsewhere. Press <kbd>Esc</kbd> to cancel.

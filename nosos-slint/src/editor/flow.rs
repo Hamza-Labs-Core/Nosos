@@ -52,6 +52,7 @@ pub(super) struct Flow {
     view: (f32, f32, f32),
     /// Pages are side by side when there is room.
     side: bool,
+    second: Option<(f32, f32)>,
     /// The zoom before that made them smaller, and the one it chose.
     zoomed: Option<(i32, i32)>,
     columns: usize,
@@ -69,6 +70,26 @@ pub(super) struct Flow {
 }
 
 impl Flow {
+    pub(super) fn single_column(&mut self) {
+        self.side = false;
+        self.zoomed = None;
+    }
+    pub(super) fn window_width(&self) -> f32 {
+        if self.view.1 > 0. {
+            self.view.1
+        } else {
+            800.
+        }
+    }
+    fn visible(&self) -> Vec<usize> {
+        let mut pages = self.near().collect::<Vec<_>>();
+        if let Some((top, h)) = self.second {
+            pages.extend(self.between(top - h, top + 2. * h));
+            pages.sort_unstable();
+            pages.dedup();
+        }
+        pages
+    }
     /// The pages on the canvas besides that of the caret, for the window.
     pub(super) fn tiles(&self) -> ModelRc<PageTile> {
         self.tiles.clone().into()
@@ -213,7 +234,7 @@ impl EditorController {
     }
 
     /// The document runs from right to left, so its first page is at the right.
-    fn right_to_left(&self) -> bool {
+    pub(super) fn right_to_left(&self) -> bool {
         let layout = self.body_layout();
         self.body().section(0).rtl == Some(true)
             || layout.first_line().is_some_and(|(page, line)| {
@@ -293,6 +314,14 @@ impl EditorController {
             (page, (y - spot.y) / spot.h.max(1.), y - top)
         });
         (self.flow.spots, self.flow.size) = spread(&sizes, columns, self.right_to_left());
+        if self.mode.continuous() {
+            let mut y = 0.;
+            for spot in &mut self.flow.spots {
+                spot.y = y;
+                y += spot.h;
+            }
+            self.flow.size.1 = y;
+        }
         (self.flow.zoom, self.flow.columns) = (self.zoom, columns);
         let own = self.flow.spots.get(self.page_shown());
         let own = own.copied().unwrap_or_default();
@@ -320,6 +349,11 @@ impl EditorController {
     pub(super) fn scrolled(&mut self, ui: &EditorWindow, y: f32, width: f32, height: f32) {
         let (before, wide) = (self.flow.view.0, self.flow.view.1 != width);
         self.flow.view = (y, width, height);
+        if wide && self.mode.continuous() && width >= 120. {
+            let result = self.change_view(self.mode, self.zoom);
+            self.sync(ui, result.err());
+            return;
+        }
         if wide && self.flow.side {
             // Other pages may fit side by side. What was in view stays there.
             self.flow.view.0 = before;
@@ -332,13 +366,17 @@ impl EditorController {
         self.show_pages(ui);
     }
 
+    pub(super) fn second_scroll(&mut self, ui: &EditorWindow, top: f32, height: f32) {
+        self.flow.second = (height > 0.).then_some((top, height));
+        self.show_pages(ui);
+    }
     /// Put the pages in view on the canvas, as far as they are drawn, and say
     /// whether there is more to draw.
     pub(super) fn show_pages(&mut self, ui: &EditorWindow) {
         ui.set_view_page(self.page_in_view(ui) as i32);
         let own = self.page_shown();
-        let near = self.flow.near();
-        let mut used: Vec<usize> = near.clone().collect();
+        let near = self.flow.visible();
+        let mut used = near.clone();
         used.push(own);
         self.flow.tidy(&used);
         let tiles = self.flow.tiles.clone();
@@ -362,7 +400,7 @@ impl EditorController {
         } else {
             ui.set_formatting(ModelRc::default());
         }
-        for page in near.filter(|&page| page != own) {
+        for page in near.into_iter().filter(|&page| page != own) {
             let spot = self.flow.spots[page];
             let drawn = self.flow.drawn.iter().find(|d| d.page == page);
             waits |= drawn.is_none_or(|d| d.key != self.drawn_from(ui, page));
@@ -427,7 +465,8 @@ impl EditorController {
         let own = self.page_shown();
         let next = self
             .flow
-            .near()
+            .visible()
+            .into_iter()
             .filter(|&page| page != own)
             .filter_map(|page| {
                 let drawn = self.flow.drawn.iter().find(|d| d.page == page);
@@ -465,7 +504,7 @@ impl EditorController {
 
     /// Something in view could not be drawn.
     pub(super) fn partly_drawn(&self) -> bool {
-        let near = self.flow.near();
+        let near = self.flow.visible();
         let drawn = self.flow.drawn.iter();
         drawn.filter(|d| near.contains(&d.page)).any(|d| d.partial)
     }
@@ -653,6 +692,21 @@ mod tests {
         assert_eq!(fitting(f32::MAX, 1.), MOST);
     }
 
+    #[test]
+    fn split_keeps_both_visible_ranges_without_drawing_the_gap() {
+        let (spots, size) = spread(&[(300., 180.); 1000], 1, false);
+        let mut flow = Flow {
+            spots,
+            size,
+            view: (0., 320., 400.),
+            second: Some((100_000., 400.)),
+            ..Default::default()
+        };
+        assert!(flow.visible().contains(&500));
+        assert!(!flow.visible().contains(&250));
+        flow.second = Some((0., 400.));
+        assert_eq!(flow.visible(), flow.near().collect::<Vec<_>>());
+    }
     #[test]
     fn what_is_out_of_view_is_let_go_in_time() {
         i_slint_backend_testing::init_no_event_loop();

@@ -126,6 +126,8 @@ pub(crate) fn mark_format(paragraph: &Format, level: Option<&ListLevel>) -> Form
         look.apply_to(&mut f)
     }
     if let Some(level) = level {
+        f.marker_alignment = level.alignment;
+        f.text_scale = level.text_scale.or(f.text_scale);
         if !level.font.is_empty() {
             f.font = level.font.clone();
             f.western_font = level.font.clone();

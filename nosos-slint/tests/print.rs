@@ -878,3 +878,84 @@ fn chart_and_pen_export_without_a_raster_image() {
     assert!(remainder.is_empty());
     assert!(pixels.iter().any(|v| v[2] > 170 && v[0] < 80));
 }
+
+#[test]
+fn exported_line_numbers_ink_the_section_margin_without_changing_body_text() {
+    for rtl in [false, true] {
+        let mut doc = Document::default();
+        doc.section.rtl = Some(rtl);
+        doc.section.line_numbers = Some(Default::default());
+        doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            runs: vec![Run {
+                text: "Word".into(),
+                format: Format {
+                    text_scale: Some(150),
+                    ..Default::default()
+                },
+                picture: None,
+            }],
+            ..Default::default()
+        })));
+        let print = |d| {
+            preview(&to_pdf(d, "Numbered").unwrap())
+                .page(0, 2., &Cancel::default())
+                .unwrap()
+        };
+        let on = print(doc.clone());
+        doc.section.line_numbers = None;
+        let off = print(doc);
+        let mut changed = 0;
+        for (i, (a, b)) in on
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(off.rgba.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a != b {
+                let x = i as u32 % on.width;
+                assert!(if rtl { x > on.width - 108 } else { x < 108 });
+                changed += 1;
+            }
+        }
+        assert!(changed > 5);
+    }
+}
+
+#[test]
+fn decorated_arabic_uses_the_same_paths_on_paper() {
+    use nosos_core::typography::{Effects, Warp};
+    let paragraph = Paragraph {
+        runs: vec![Run {
+            text: "سلام".into(),
+            picture: None,
+            format: Format {
+                art: Some(Warp::Wave),
+                size: Some(32.),
+                cs_size: Some(32.),
+                effects: Some(Arc::new(Effects {
+                    gradient: Some([[220, 0, 0], [0, 0, 220]]),
+                    outline: Some(([30, 70, 160], 1.)),
+                    shadow: Some(([150; 3], [2., 2.])),
+                    reflection: Some(2.),
+                    glow: Some(([40, 120, 210], 2.)),
+                })),
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let doc = Document {
+        blocks: vec![Block::Paragraph(Box::new(paragraph))],
+        ..Default::default()
+    };
+    let job = to_pdf(doc, "Effects").unwrap();
+    let pixels = preview(&job).page(0, 2., &Cancel::default()).unwrap();
+    assert!(pixels
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[2] > 140 && p[0] < 100));
+}

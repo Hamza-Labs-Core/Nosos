@@ -92,3 +92,26 @@ fn a_gap_comes_after_the_marks_of_a_letter() {
         assert!((x(&wide, 2) - x(&plain, 2) - gap).abs() < 0.01, "{gap}");
     }
 }
+
+#[test]
+fn shaper_caches_feature_choices_separately() {
+    common::setup();
+    let letters = |bits| {
+        let span = Span {
+            range: 0..4,
+            style: Style {
+                font: Font::resolve("Carlito", false, false),
+                features: Features {
+                    ligatures: Some(bits),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        measure("titi", &[span], Options::default())
+            .unwrap()
+            .glyphs
+            .len()
+    };
+    assert_eq!([letters(15), letters(0), letters(15)], [2, 4, 2]);
+}

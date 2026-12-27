@@ -53,7 +53,7 @@ Select text and open **Inspector**, or press <kbd>Alt+Q</kbd> to search the comm
 
 - Choose **Underline** for a single, double, dotted, dashed, wavy or thick line. **Words only** skips spaces. **Underline color** sets the line separately. **Automatic** follows the text color.
 - **Letter spacing** uses points. Positive values expand text and negative values condense it. Arabic letters stay joined. Expansion uses kashida at suitable joins or adds room between words.
-- **Horizontal scale** changes the width of letters. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
+- **Horizontal scale** changes the width of letters from 50% to 600%. Arabic letters stay joined and the height of the letters stays the same. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
 - **Hidden text** hides the selection. **Show hidden text** reveals it on screen with a dotted line. It stays in the file and is omitted from print and PDF. Copy skips hidden text while it is concealed. To cut a selection that includes it, reveal the text first.
 
 ## Change case
@@ -105,6 +105,18 @@ Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palet
 - For clauses like **1.** and **1.1.**, choose **Outline**, then indent the subclauses. To number existing headings by their level, select the section and choose **Number selected headings**. Body text stays unchanged.
 - In the first item of a new sequence, enter a number in **Restart at** and press <kbd>Enter</kbd>. **Continue previous list** resumes the previous numbered list. The change includes following items up to a break or a shallower level.
 - Use <kbd>Tab</kbd> to move between controls, <kbd>Enter</kbd> to choose and <kbd>Esc</kbd> to close. Undo reverses the whole change.
+
+- Use **Marker at start**, **Center marker** or **Marker at end** to place the number in the hanging indent. The start is on the right in a right-to-left paragraph. Enter a percentage in **Marker width in percent** to change the whole level without stretching the item text.
+
+## Number lines and hyphenate words
+
+Press <kbd>Alt+Q</kbd> and choose **Line numbers and hyphenation**. Move with <kbd>Tab</kbd>, choose with <kbd>Space</kbd> and press <kbd>Enter</kbd> in a number field to apply. Press <kbd>Esc</kbd> to cancel.
+
+- Choose **Continuous**, **Each page** or **Each section**. Set the first number and the interval. A count of 5 displays every fifth number. Leave **Distance from text** blank for automatic spacing.
+- Apply numbering to the document or this section. Numbers appear on the left in left-to-right sections and on the right in right-to-left sections, including in PDF. **Suppress line numbers** skips the selected paragraphs.
+- Turn on **Automatic hyphenation** to use the proofing language of each word. A larger **Hyphenation zone** leaves more room at the line end before splitting a word. Set a limit on consecutive hyphenated lines, or enter 0 for no limit.
+- You can skip a section or the selected paragraphs. Press <kbd>Ctrl+-</kbd> to insert an optional hyphen where a word can break. It appears only at a line break. Arabic words are never hyphenated.
+- Nosos follows Word settings for spacing between East Asian characters, Latin letters and digits, trailing underlines, and wrapping near floating objects. Saving a DOCX keeps these settings.
 
 ## Use the styles of the document
 
@@ -447,3 +459,94 @@ Press <kbd>Alt+Q</kbd>, type a command name and press <kbd>Enter</kbd>. Use <kbd
 ## Count text
 
 Choose **Word count** with <kbd>Alt+Q</kbd>. Compare words, characters with and without spaces, paragraphs and pages for the document and the selection. A page touched by two selected passages counts once. With no selection the selection column shows zero.
+
+## Reuse a selection and add a cover
+
+Select the text or cells to keep. Press <kbd>Alt+Q</kbd>, choose **Save selection as building block** and type a unique name. Save the document as DOCX or a template as DOTX. Anyone receiving the file can read its saved blocks.
+
+In the document or a copy opened from that template, place the caret and choose **Insert building block**. Pick a name from the gallery or type it exactly, then press <kbd>Enter</kbd>. The inserted copy is editable.
+
+Choose **Cover page** and select Report, Academic, Banner, Brief, Thesis or Portfolio. Switch **Right to left** on for an Arabic cover. The cover uses the document title, subtitle or subject, author and date. When a property is missing, edit the text on the new first page.
+
+## Sort lists or tables and calculate totals
+
+Select whole paragraphs or place the caret in a table. Choose **Sort paragraphs or rows**. Count columns from the start of each row, on the right in a right-to-left table. Separate keys in a paragraph with tabs. Set up to three keys, with text, number or date and an optional descending order for each. A zero skips that key. Use year-month-day for unambiguous dates.
+
+Keep the first row as a header to leave it in place. Arabic text sorting ignores vowel marks and elongation. Select **Ignore the Arabic definite article** to group البدر with بدر.
+
+Place the caret in the result cell. Choose **Table formula**, pick SUM, AVERAGE or COUNT and choose Above, Below, Left or Right. Applying replaces that cell with a Word field. Text and empty cells are skipped. Apply the formula again after editing numbers or update the field in Word.
+
+Choose **Text to table** for the selected paragraphs, or **Table to text** inside a table. Choose tabs, commas, semicolons or paragraphs. Each paragraph becomes a row. With the paragraph separator each cell becomes a separate paragraph on the way back. These commands convert plain text and retain reading direction. Press <kbd>Ctrl+Z</kbd> to undo.
+
+## Enlarge an initial or position a paragraph
+
+Choose **Drop cap and text frame** in the paragraph. Select **Dropped** to wrap the text beside the initial or **In margin** to put it outside the column. Choose the number of lines and the gap in points. Keep **Whole first word** selected in Arabic to preserve joined letters.
+
+For a separate paragraph, choose **Positioned frame**. Set its width, height, horizontal and vertical offsets, gaps and wrapping. Choose **Clear** in the framed paragraph to return it to normal text.
+
+## Print envelopes and label sheets
+
+Run **Envelopes** or **Label sheets** from <kbd>Alt+Q</kbd>. Choose a paper size or **Custom**. Enter custom dimensions and margins in millimetres. For labels, set the numbers of columns and rows. Print at actual size and check alignment on plain paper first.
+
+For envelopes enter the delivery and return addresses. For a sheet repeat one address, type one label per line, or provide a CSV, TSV, XLSX or ODS path. Use a vertical bar for a line break within a list item. A file needs a header row. Name, Address, City, ZIP and Country are recognized.
+
+To use an open table, place the caret in it and select **Document table**. Mark a header row first to exclude it. **Mail merge rows** uses the included rows from the loaded and filtered recipient list. With **Right to left**, the first label goes at the top right.
+
+Enter a new DOCX file path. Choose **Save DOCX** to create a separate, editable document. An existing file will not be overwritten. In these dialogs use <kbd>Tab</kbd> to move between controls, <kbd>Ctrl+Enter</kbd> to apply and <kbd>Esc</kbd> to cancel.
+
+## Text effects and WordArt
+
+Open **More** and choose **Text effects, WordArt and OpenType**. Select text first, or pick a setting and type.
+
+- Choose **Outline**, **Shadow**, **Glow**, **Reflection** or **Gradient**. Choose the same effect again to remove it. **Clear all** removes the five effects.
+- Pick a WordArt shape, then type your title. Select the title to change its shape. **Remove** returns the letters to ordinary text.
+- Pick a ligature mode, choose lining or old-style numbers, then choose proportional or tabular spacing. To switch a stylistic set on or off, enter its number from 1 to 20 and choose **Toggle set**. The font determines which forms are available.
+
+Arabic letters keep their joined shapes. The same effects appear in a PDF. In Word documents, phonetic guides sit above the base characters or beside vertical text. Emphasis marks follow each character.
+
+## Dictate on this device
+
+Put the cursor where the text goes. Open **More** and choose **Read aloud and dictate**. Choose **Dictate Arabic** for Arabic, or leave it clear for English. Choose **Dictate** and speak a short phrase. Use the stop button to cancel.
+
+Dictation needs microphone permission and a local recognizer for the language. Windows uses installed desktop speech recognition. On a Mac, the Swift tools and on-device recognition must be available. Linux can use the local PocketSphinx continuous recognizer for English. If a local recognizer is unavailable, Nosos explains why and leaves the document alone.
+
+## Compare two Word files
+
+Press <kbd>Alt+Q</kbd>, choose **Compare documents…** and press <kbd>Enter</kbd>. To bring together edits from reviewers working on the same original, choose **Combine tracked changes…**. Combine keeps each reviewer’s recorded name and time. It shows shared edits once.
+
+1. Choose the **Original** and **Revised** Word files. Use **Browse…** or type a path.
+2. Use <kbd>Tab</kbd> and <kbd>Space</kbd> to choose where to compare words. The choices cover body text, tables, footnotes and endnotes, and headers and footers.
+3. To skip differences such as سَلام and سلام, select **Ignore Arabic vowel marks**. Select **Ignore kashida (tatweel)** to treat سـلام and سلام alike. The revised spelling stays in the result.
+4. Choose a new DOCX name and press **Save**. Neither input file changes. The result uses the revised layout and leaves out macros and add-ins.
+
+Open **Review tracked changes…** to see the edits. In Word you can accept or reject each change.
+
+## Insert text from a file
+
+Place the cursor where the new text belongs. Press <kbd>Alt+Q</kbd> and choose **Insert text from file…**. Choose a DOCX, ODT or UTF-8 text file, then press **Insert**. Imported paragraphs keep their styling and direction. The text on either side keeps its own formatting. Objects and scripts stay in the source file. Press <kbd>Ctrl+Z</kbd> to undo the insertion.
+
+## Footnotes and endnotes
+
+In a Word document, put the cursor where the note belongs. Press <kbd>Alt+Q</kbd>, search for **Footnotes and endnotes…** and press <kbd>Enter</kbd>. Use <kbd>Tab</kbd> to move between controls and the arrow keys to choose an option.
+
+Choose the note type. Footnotes can go below the text or at the bottom of the page. Endnotes go at the end of the section or document. Choose digits, Roman numbers, letters, symbols, Arabic digits, Abjad or Hijai letters. Set the first number and choose continuous numbering or restart by section or page.
+
+Enter the note and choose **Insert note**. Use **Apply to document** to change existing numbering and placement. To move a note, choose it in the list and use **Convert to endnote** or **Convert to footnote**. **Convert all** moves every note of the chosen type.
+
+## Sources, citations and a bibliography
+
+Press <kbd>Alt+Q</kbd> and choose **Sources and citations…**. Choose **New source**, enter a short unique tag without spaces, the title, author and publication details, then choose **Save source**. For several authors, enter Last, First and Last, First. To import a UTF-8 BibTeX file, paste its path and choose **Import BibTeX**. Each entry needs a unique key and a title.
+
+Choose a saved source to edit or delete it. Choose APA, MLA, Chicago or IEEE and **Insert citation** at the cursor. **Build or update bibliography** adds the list at the end or refreshes the existing one. MLA uses the heading Works Cited. IEEE follows citation order. Other styles sort by author. Save as DOCX to keep the sources editable in Word.
+
+## Index and table of authorities
+
+Select a term and use <kbd>Alt+Q</kbd> to find **Index entries…**. Enter an optional subentry or cross-reference and choose **Mark entry**. Repeat for other occurrences. Choose one to four columns and **Build or update list**. The index groups Arabic and Latin words under their letters.
+
+For a legal citation, choose **Table of authorities…**, select a category such as Cases, Statutes or Treatises, then choose **Mark entry**. Use **Build or update list** to group the authorities and their page numbers. After moving text, use **Update captions, references and lists** to refresh the lists.
+
+## Write or change an equation
+
+Press <kbd>Alt+Q</kbd> and choose **Insert or edit an equation…**. To edit a Word equation, first move to its edge. Type a/b or \frac{a}{b} for a fraction, \sqrt{x} for a root, x_i^2 for scripts or \sum_{i=1}^n x_i for a sum. Try ■(a&b@c&d) for a matrix. The preview and its spoken description change as you type.
+
+Press <kbd>Down</kbd> from the input to browse structures and symbols. Use the arrow keys and <kbd>Enter</kbd> to add one. Choose **Right to left** for Arabic math and try جا(س), جتا(س), ظا(س), لو(س) or نها_{س→0} س. Choose **Display equation** for a separate equation. Press <kbd>Enter</kbd> in the input to apply or <kbd>Esc</kbd> to cancel.

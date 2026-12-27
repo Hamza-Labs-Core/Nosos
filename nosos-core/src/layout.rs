@@ -5,6 +5,8 @@ use std::ops::Range;
 
 mod backdrop;
 mod beside;
+#[path = "layout/typography.rs"]
+mod lettering;
 mod story;
 use beside::{sided, Band};
 pub use story::{story_layout, story_layout_visible, STORY_TOO_TALL};
@@ -61,6 +63,7 @@ pub enum Item {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
+    pub turn: crate::table::Turn,
     /// Reading-order index, count, left edge and width of the body column.
     pub column: (usize, usize, f32, f32),
     pub bounds: Rect,
@@ -68,6 +71,37 @@ pub struct TextLine {
     pub start: usize,
 }
 impl TextLine {
+    pub fn along(&self, x: f32, y: f32) -> f32 {
+        use crate::table::Turn;
+        match self.turn {
+            Turn::Horizontal => x - self.bounds.x,
+            Turn::Down => y - self.bounds.y,
+            Turn::Up => self.bounds.y + self.bounds.h - y,
+        }
+    }
+    pub fn segment(&self, range: Range<f32>) -> Rect {
+        use crate::table::Turn;
+        let b = self.bounds;
+        let length = range.end - range.start;
+        match self.turn {
+            Turn::Horizontal => Rect {
+                x: b.x + range.start,
+                w: length,
+                ..b
+            },
+            Turn::Down => Rect {
+                y: b.y + range.start,
+                h: length,
+                ..b
+            },
+            Turn::Up => Rect {
+                y: b.y + b.h - range.end,
+                h: length,
+                ..b
+            },
+        }
+    }
+
     pub fn column_distance(&self, x: f32) -> f32 {
         let (_, count, left, width) = self.column;
         if count < 2 {
@@ -118,6 +152,24 @@ pub struct Page {
     repeated: Vec<(Rect, Range<usize>)>,
 }
 impl Page {
+    pub(crate) fn formula(eq: &crate::Equation, arabic: bool) -> Self {
+        let mut items = vec![];
+        let scale = (500. / eq.width).min(94. / eq.height).min(1.6);
+        eq.draw(&mut items, 6., 6. + eq.axis * scale, scale, [20, 20, 20]);
+        Self {
+            width: 12. + eq.width * scale,
+            height: 12. + eq.height * scale,
+            items,
+            text: eq.speech(arabic).into(),
+            lines: vec![],
+            floating: vec![],
+            aside: Default::default(),
+            repeated: vec![],
+            truncated: false,
+            truncation: TruncationKind::None,
+            undrawn: false,
+        }
+    }
     /// Paint-only table heading. Ignore pointer input inside this rectangle.
     pub fn repeated_header(&self) -> Option<Rect> {
         self.repeated.first().map(|r| r.0)
@@ -154,7 +206,7 @@ impl Page {
                     affinity: nosos_text::Affinity::Downstream,
                 },
                 |l| {
-                    let mut c = l.line.hit(x - l.bounds.x);
+                    let mut c = l.line.hit(l.along(x, y));
                     c.x += l.bounds.x;
                     c.byte = l.start + c.byte.saturating_sub(l.line.range.start);
                     c
@@ -167,11 +219,7 @@ impl Page {
             let offset =
                 |i: usize| i.saturating_sub(l.start).min(l.line.range.len()) + l.line.range.start;
             for x in l.line.selection(offset(r.start)..offset(r.end)) {
-                out.push(Rect {
-                    x: l.bounds.x + x.start,
-                    w: x.end - x.start,
-                    ..l.bounds
-                })
+                out.push(l.segment(x))
             }
         }
         out
@@ -241,6 +289,7 @@ fn turn_line(
                 *angle = turn;
                 *origin = point(*origin);
             }
+            Item::Path { commands, .. } => lettering::map(commands, point),
             Item::TextLine(a, b, _) => {
                 *a = point(*a);
                 *b = point(*b);
@@ -887,6 +936,7 @@ fn shown(f: &Format, p: &Format) -> Style {
         script: f.script,
         text_scale: f.text_scale,
         kern: f.kern,
+        features: f.features,
         raised: f.raised,
         mark: f.generated_marker,
         fixed_line: matches!(crate::edit::Pitch::of(p), crate::edit::Pitch::Exactly(_)),
@@ -934,6 +984,7 @@ pub(crate) fn signs(r: &Run) -> std::borrow::Cow<'_, str> {
 }
 #[allow(clippy::too_many_arguments)]
 fn lines(
+    doc: &Document,
     p: &Paragraph,
     width: f32,
     rtl: Option<bool>,
@@ -948,6 +999,7 @@ fn lines(
 ) -> Result<Vec<OwnedRow>> {
     let lines = |cut| {
         lines_with(
+            doc,
             p,
             width,
             rtl,
@@ -986,6 +1038,7 @@ enum Cut {
 }
 #[allow(clippy::too_many_arguments)]
 fn lines_with(
+    doc: &Document,
     p: &Paragraph,
     width: f32,
     rtl: Option<bool>,
@@ -1024,7 +1077,12 @@ fn lines_with(
     }
     let column_width = width;
     let width = (width - start - end).max(min);
-    let first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
+    let hyphenate = doc
+        .hyphenation
+        .automatic
+        .unwrap_or(f.hyphenate || f.suppress_auto_hyphens == Some(false))
+        && f.suppress_auto_hyphens != Some(true);
+    let mut first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
     // The source number of the last run, and the run number given to its spans.
     let mut source = (0u32, 0u32);
     // Whether the last letter was a Latin one.
@@ -1077,35 +1135,48 @@ fn lines_with(
             let sz = format.size.unwrap_or(12.);
             let shown = shown(format, &p.format);
             let prefix_end = run_text.len() - 1;
-            let prefix_w = font.try_face().map_or(0., |face| {
-                let scale = sz / face.units_per_em() as f32;
-                run_text[..prefix_end]
-                    .chars()
-                    .map(|ch| {
-                        let size = shown.scale(ch.encode_utf8(&mut [0; 4]));
-                        face.glyph_index(shown.letter(ch))
-                            .and_then(|gid| face.glyph_hor_advance(gid))
-                            .map_or(sz * 0.25, |adv| adv as f32 * scale)
-                            * size
-                    })
-                    .sum::<f32>()
-            });
-            let target = -first;
-            if target > prefix_w + 0.5 {
+            // Measure the actual shaped prefix, including ligatures, fallback
+            // fonts, and horizontal scaling. Move the leading edge inward by
+            // exactly the amount taken from the spacer after the marker.
+            let prefix = Span {
+                range: 0..prefix_end,
+                style: Style {
+                    font,
+                    size: sz,
+                    rtl: format.rtl,
+                    letter_spacing: format.letter_spacing,
+                    language: format.language,
+                    run: source.1,
+                    italic: format.italic,
+                    asked,
+                    ..shown
+                },
+            };
+            let prefix_w = nosos_text::measure(
+                &run_text[..prefix_end],
+                std::slice::from_ref(&prefix),
+                Options {
+                    width: 32000.,
+                    rtl: direction,
+                    eastern_digits: f.eastern,
+                    directed_runs: directed,
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| "paragraph limit")?
+            .width;
+            tracing::trace!(width=prefix_w,alignment=?format.marker_alignment,scale=?format.text_scale,"measured list marker");
+            if -first > prefix_w + 0.5 {
+                let available = (-first - prefix_w - 2.).max(0.);
+                first += match format.marker_alignment {
+                    MarkerAlignment::Start => 0.,
+                    MarkerAlignment::Center => available * 0.5,
+                    MarkerAlignment::End => available,
+                };
+                let target = -first;
                 spans.push(Span {
                     range: offset..offset + prefix_end,
-                    style: Style {
-                        font,
-                        size: sz,
-                        rtl: format.rtl,
-                        object_width: 0.,
-                        letter_spacing: format.letter_spacing,
-                        language: format.language,
-                        run: source.1,
-                        italic: format.italic,
-                        asked,
-                        ..shown
-                    },
+                    ..prefix
                 });
                 runs.push(idx);
                 spans.push(Span {
@@ -1209,7 +1280,16 @@ fn lines_with(
                     letter_spacing: format.letter_spacing,
                     // Each run keeps its own language. The paragraph's is
                     // only the default for runs without one.
-                    language: format.language,
+                    language: if hyphenate && !arabic {
+                        format
+                            .proofing
+                            .as_ref()
+                            .and_then(|p| p.latin.as_deref())
+                            .map(nosos_text::hyphen_language)
+                            .or(format.language)
+                    } else {
+                        format.language
+                    },
                     run: source.1,
                     italic,
                     asked: Some(Font::asked_line(font, bold, italic)),
@@ -1239,7 +1319,15 @@ fn lines_with(
         rtl: direction,
         justify: matches!(&*f.align, "justify" | "both" | "distribute"),
         eastern_digits: f.eastern,
-        hyphenate: f.hyphenate,
+        hyphenate,
+        hyphenation_zone: doc.hyphenation.zone.unwrap_or(0) as f32 / 20.,
+        consecutive_hyphen_limit: doc.hyphenation.limit.unwrap_or(0),
+        auto_space_de: f.auto_space_de.unwrap_or(false),
+        auto_space_dn: f.auto_space_dn.unwrap_or(false),
+        character_spacing: doc.compat.character_spacing.unwrap_or_default(),
+        balance_widths: doc.compat.balance_widths,
+        retain_trailing_spaces: doc.compat.underline_trailing_spaces,
+        expand_shift_return: directed && !doc.compat.do_not_expand_shift_return,
         language: f.language,
         directed_runs: directed,
         limits: nosos_text::Limits {
@@ -1331,6 +1419,34 @@ fn lines_with(
             g.span = g.span.and_then(|i| runs.get(i).copied())
         }
         let mut size = 0f32;
+        let mut above = 0f32;
+        let mut below = 0f32;
+        for g in &line.glyphs {
+            let format = &p.runs[g.span.ok_or("missing span")?].format;
+            if let Some(r) = &format.ruby {
+                above = above.max(r.raise + r.size);
+            }
+            if let Some(mark) = format.emphasis {
+                if mark == crate::typography::Emphasis::UnderDot {
+                    below = below.max(g.size * 0.6);
+                } else {
+                    above = above.max(g.size * 1.35);
+                }
+            }
+            if format.art.is_some() {
+                above = above.max(g.size * 1.7);
+                below = below.max(g.size * 0.6);
+            }
+            if format
+                .effects
+                .as_ref()
+                .is_some_and(|e| e.reflection.is_some())
+            {
+                below = below.max(g.size);
+            }
+        }
+        line.metrics.ascent = line.metrics.ascent.max(above);
+        line.metrics.descent = line.metrics.descent.max(below);
         let mut h = if line.glyphs.is_empty() {
             let empty_size = f.para_mark_size.or(f.size).unwrap_or(12.);
             let empty_font_name = if !f.para_mark_font.is_empty() {
@@ -1550,6 +1666,7 @@ struct CachedPara {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PageStart {
     blank: bool,
+    counter: Option<LineCounter>,
     section_idx: usize,
     block_idx: usize,
     /// `true` when the page starts cleanly at the beginning of `block_idx`
@@ -1566,6 +1683,7 @@ struct PageStart {
 /// Continuation cursor at the lazy frontier of a [`DocumentLayout`].
 #[derive(Clone, Debug)]
 struct Frontier {
+    counter: Option<LineCounter>,
     section_idx: usize,
     block_idx: usize,
     first_page: usize,
@@ -1690,7 +1808,15 @@ struct Layer {
     hit: (usize, usize, Rect, f32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineCounter {
+    section: usize,
+    page: usize,
+    number: u32,
+}
+
 struct Pager<'a> {
+    counter: Option<LineCounter>,
     running_page: Option<PageNumbers>,
     section_totals: &'a [usize],
     story_docs: std::collections::HashMap<usize, (Document, bool)>,
@@ -1825,6 +1951,7 @@ impl<'a> Pager<'a> {
                             && old.suppress_before == ps.suppress_before
                             && old.skip_first_before == ps.skip_first_before
                             && old.first_page == ps.first_page
+                            && old.counter == ps.counter
                     }) {
                         self.pages.pop();
                         self.page_lines.pop();
@@ -1944,6 +2071,7 @@ impl<'a> Pager<'a> {
                 )
             });
         match lines(
+            self.doc,
             p,
             width,
             self.section.rtl,
@@ -2061,6 +2189,8 @@ impl<'a> Pager<'a> {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
+        // How far the vertical alignment moves the end of the body down.
+        let mut lowered = 0.;
         if self.pages.len() > self.resume_page {
             let index = self.page_starts.last().map_or(0, |ps| ps.section_idx);
             let alignment = section_at(self.doc, index).2.vertical;
@@ -2109,6 +2239,7 @@ impl<'a> Pager<'a> {
                     }
                     _ => 0.,
                 };
+                lowered = shift(last);
                 for layer in &mut self.layers {
                     let dy = shift(layer.hit.3);
                     layer.hit.3 += dy;
@@ -2152,7 +2283,10 @@ impl<'a> Pager<'a> {
             }
         }
         for (note, para, x, y) in std::mem::take(&mut self.pending) {
-            let (top, _, width) = self.note_positions[&x.to_bits()];
+            let (mut top, _, width) = self.note_positions[&x.to_bits()];
+            if self.section.notes[0].position == "beneathText" {
+                top = top.min(self.y.max(self.deepest) + lowered + 6.);
+            }
             if y == 0. {
                 let rtl = para
                     .format
@@ -2347,6 +2481,10 @@ impl<'a> Pager<'a> {
                 img.is_none_or(|i| self.picture(w * i.height * w / i.width, i.data.is_some())),
             );
         }
+        let allowance = PAGE_BUDGET
+            .saturating_sub(self.points)
+            .min(DOCUMENT_BUDGET.saturating_sub(self.completed_cost + self.points));
+        let mut remaining = allowance;
         let mut drawable = drawable.into_iter();
         let column = (self.column, self.columns.len(), self.left, self.width);
         let page = self.page();
@@ -2475,17 +2613,33 @@ impl<'a> Pager<'a> {
                     ))
                 }
             }
-            page.items.push(Item::Glyphs {
-                turn: crate::table::Turn::Horizontal,
-                origin: [x, baseline],
-                glyphs: group.to_vec(),
-                color,
-            })
+            if f.effects.is_some() || f.art.is_some() {
+                lettering::paint(
+                    &mut page.items,
+                    group,
+                    f,
+                    [x, baseline],
+                    w,
+                    color,
+                    &mut remaining,
+                )?;
+            } else {
+                page.items.push(Item::Glyphs {
+                    turn: crate::table::Turn::Horizontal,
+                    origin: [x, baseline],
+                    glyphs: group.to_vec(),
+                    color,
+                });
+            }
+            if f.ruby.is_some() || f.emphasis.is_some() {
+                lettering::guides(&mut page.items, group, f, [x, baseline], w, color);
+            }
         }
         for (r, b) in boxes {
             word_box(&mut page.items, r, b)
         }
         page.lines.push(TextLine {
+            turn: crate::table::Turn::Horizontal,
             column,
             bounds: Rect {
                 x,
@@ -2496,6 +2650,7 @@ impl<'a> Pager<'a> {
             line,
             start,
         });
+        self.points += allowance - remaining;
         Ok(())
     }
     /// Fill the cells of a table row, each from where to how wide, for `h`
@@ -2904,6 +3059,7 @@ impl<'a> Pager<'a> {
         self.page_lines.push(vec![]);
         self.page_starts.push(PageStart {
             blank,
+            counter: self.counter,
             section_idx: self.section_idx,
             block_idx: self.block.unwrap_or(self.doc.blocks.len()),
             clean_boundary: self.in_clean_block_start,
@@ -3140,6 +3296,9 @@ impl<'a> Pager<'a> {
         let clipped = self.clipped;
         for g in &row.line.glyphs {
             if let Some(id) = &para.runs[g.span.ok_or("missing span")?].format.note {
+                if id.starts_with("end:") {
+                    continue;
+                }
                 if let Some((id, found)) = self.notes.remove_entry(&**id) {
                     for (i, note) in found.iter().enumerate() {
                         let note = *note;
@@ -3255,6 +3414,70 @@ impl<'a> Pager<'a> {
         }
         Ok(())
     }
+    /// Margin labels are display items only. They don't acquire an editable
+    /// range, enter the page's text, or change the line height.
+    fn number_line(&mut self, p: &Paragraph) -> Result<()> {
+        let Some(spec) = self.section.line_numbers.filter(|s| s.count_by > 0) else {
+            self.counter = None;
+            return Ok(());
+        };
+        if p.format.suppress_line_numbers == Some(true) {
+            return Ok(());
+        }
+        let page = self.pages.len();
+        let section = self.section_idx;
+        let prior = self.counter.filter(|old| match spec.restart {
+            LineRestart::NewPage => old.page == page,
+            LineRestart::NewSection => old.section == section,
+            LineRestart::Continuous => true,
+        });
+        let number = prior.map_or(spec.start, |old| old.number).saturating_add(1);
+        self.counter = Some(LineCounter {
+            page,
+            section,
+            number,
+        });
+        if !number.is_multiple_of(spec.count_by) {
+            return Ok(());
+        }
+        tracing::trace!(section, page, number, "draw margin number");
+        let text = number.to_string();
+        let line = nosos_text::measure(
+            &text,
+            &[Span {
+                range: 0..text.len(),
+                style: Style {
+                    size: 10.,
+                    ..Default::default()
+                },
+            }],
+            Options {
+                eastern_digits: p.format.eastern,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| "no fonts registered")?;
+        let distance = spec.distance.unwrap_or(240) as f32 / 20.;
+        let x = if self.section.rtl.or(self.doc.section.rtl) == Some(true) {
+            self.left + self.width + distance
+        } else {
+            self.left - distance - line.width
+        };
+        self.budget += line.glyphs.len() + 1;
+        self.page_glyphs += line.glyphs.len();
+        if self.over_budget() {
+            return Err("layout limit");
+        }
+        let page = self.page();
+        let baseline = page.lines.last().ok_or("missing span")?.baseline();
+        page.items.push(Item::Glyphs {
+            turn: crate::table::Turn::Horizontal,
+            origin: [x, baseline],
+            glyphs: line.glyphs,
+            color: [0; 3],
+        });
+        Ok(())
+    }
     fn record(&mut self, cell: Option<(usize, usize, usize, Rect)>) {
         if let (Some(block), true) = (self.block, self.editing) {
             let page = self.pages.len() - 1;
@@ -3362,6 +3585,16 @@ impl<'a> Pager<'a> {
         }
         Ok(())
     }
+    /// Word 97 lets text flow under a negative line-relative anchor if
+    /// honoring its wrap would force the anchoring paragraph off the page.
+    fn legacy_wrap(&self, p: &Paragraph, reference: AnchorRef, offset: f32, bottom: f32) -> bool {
+        self.doc.compat.shape_layout_like_ww8
+            && reference == AnchorRef::Line
+            && offset < 0.
+            && self.placed
+            && self.y + min_row(p) <= self.bottom
+            && bottom + min_row(p) > self.bottom
+    }
     fn place_anchored_graphics(&mut self, p: &Paragraph, para_y: f32) -> Result<()> {
         let Some(graphics) = p.format.graphics.as_deref() else {
             return Ok(());
@@ -3380,15 +3613,17 @@ impl<'a> Pager<'a> {
             {
                 let gx = match ref_x {
                     AnchorRef::Page => x,
-                    AnchorRef::Margin | AnchorRef::Paragraph => self.left + x,
+                    AnchorRef::Margin | AnchorRef::Paragraph | AnchorRef::Line => self.left + x,
                 };
                 let gy = match ref_y {
                     AnchorRef::Page => y,
                     AnchorRef::Margin => self.section.margins[0] + y,
-                    AnchorRef::Paragraph => para_y + y,
+                    AnchorRef::Line | AnchorRef::Paragraph => para_y + y,
                 };
                 self.draw_graphic(g, gx, gy, behind)?;
-                if wrap == WrapMode::TopAndBottom {
+                if wrap == WrapMode::TopAndBottom
+                    && !self.legacy_wrap(p, ref_y, y, gy + g.height + wrap_bottom)
+                {
                     self.exclusions
                         .push((gy - wrap_top, gy + g.height + wrap_bottom));
                 }
@@ -3451,12 +3686,77 @@ impl<'a> Pager<'a> {
             }
         })
     }
+    /// A vertical paragraph occupies a band of columns. The same rows that
+    /// map UTF-8 ranges to carets are used, with the inline axis turned.
+    fn vertical(&mut self, p: &Paragraph) -> Result<()> {
+        let turn = self.section.direction;
+        let down = turn == crate::table::Turn::Down;
+        let length = (self.bottom - self.top).max(1.);
+        let mut used = 0.;
+        let mut height = 0f32;
+        let rows = self.flow(p, length, [0.; 2], usize::MAX)?;
+        if let Some(first) = rows.first() {
+            self.room(first.line.width.min(length))?;
+        }
+        for mut row in rows {
+            self.crowded(row.line.glyphs.len())?;
+            let w = row.h;
+            let advance = row.line.width.max(1.);
+            if row.page_break || used + w > self.width || self.y + advance > self.bottom {
+                self.new_page()?;
+                used = 0.;
+                height = 0.;
+            }
+            let left = self.left + if down { self.width - used - w } else { used };
+            let top = self.y;
+            row.dx = 0.;
+            let at = self.page().items.len();
+            self.draw(row, p, left, top)?;
+            self.turn_last(at, turn, [left, top], advance, w, true);
+            self.record(None);
+            self.placed = true;
+            height = height.max(advance);
+            used += w;
+        }
+        self.y += height;
+        Ok(())
+    }
+    fn turn_last(
+        &mut self,
+        at: usize,
+        turn: crate::table::Turn,
+        corner: [f32; 2],
+        advance: f32,
+        height: f32,
+        upright: bool,
+    ) {
+        let page = self.page();
+        turn_line(&mut page.items[at..], turn, corner, advance, height);
+        if upright {
+            lettering::upright(&mut page.items, at, turn);
+        }
+        if let Some(line) = page.lines.last_mut() {
+            line.turn = turn;
+            line.bounds = Rect {
+                x: corner[0],
+                y: corner[1],
+                w: height,
+                h: advance,
+            };
+        }
+    }
     fn paragraph(&mut self, p: &Paragraph, around: Around<'_>) -> Result<()> {
         self.in_clean_block_start = true;
         self.before_applied = false;
         if p.format.page_break && (self.y > self.top || self.column > 0) {
             self.new_page()?;
             self.maybe_stop_at_clean_page()?;
+        }
+        if let Some(frame) = &p.format.text_frame {
+            return self.positioned_text(p, frame);
+        }
+        if self.section.direction != crate::table::Turn::Horizontal && lettering::cjk(p) {
+            return self.vertical(p);
         }
         // Word leaves no space above at the top of a page, except on the first
         // page of the document or of a section.
@@ -3673,6 +3973,9 @@ impl<'a> Pager<'a> {
                 fragment_height = 0.;
             }
             self.draw(row, p, self.left, y)?;
+            if self.block.is_some() && !paired.get(i).copied().unwrap_or(false) {
+                self.number_line(p)?;
+            }
             self.record(None);
             self.placed = true;
             i += 1
@@ -3961,12 +4264,13 @@ impl<'a> Pager<'a> {
             self.cell = None;
             drawn?;
             if turned {
-                turn_line(
-                    &mut self.page().items[start..],
+                self.turn_last(
+                    start,
                     turn,
                     corner,
                     advance,
                     line_height,
+                    lettering::cjk(para),
                 );
             }
             let around = Rect {
@@ -3995,12 +4299,12 @@ impl<'a> Pager<'a> {
                     let gx = match ref_x {
                         AnchorRef::Page => ax,
                         AnchorRef::Margin => self.left + ax,
-                        AnchorRef::Paragraph => x + inset + ax,
+                        AnchorRef::Line | AnchorRef::Paragraph => x + inset + ax,
                     };
                     let anchor_y = match ref_y {
                         AnchorRef::Page => ay,
                         AnchorRef::Margin => self.section.margins[0] + ay,
-                        AnchorRef::Paragraph => top + ay,
+                        AnchorRef::Line | AnchorRef::Paragraph => top + ay,
                     };
                     self.draw_graphic(g, gx, anchor_y, behind)?;
                 }
@@ -4468,6 +4772,7 @@ impl DocumentLayout {
                 Vec::new()
             },
             frontier: Frontier {
+                counter: None,
                 section_idx: 0,
                 block_idx: 0,
                 first_page: 0,
@@ -4482,6 +4787,33 @@ impl DocumentLayout {
         })
     }
 
+    /// Collapse unused paper below text in the editor's continuous view.
+    /// The raster tiles keep bounded sizes even for very long documents.
+    pub fn trim_continuous(&mut self) {
+        for page in &mut self.pages {
+            let bottom = page
+                .lines
+                .iter()
+                .map(|l| l.bounds.y + l.bounds.h)
+                .fold(1f32, f32::max);
+            let bottom = page.items.iter().fold(bottom, |y, item| match item {
+                Item::Rect(r, _)
+                | Item::Image(r, _)
+                | Item::Adjusted(r, ..)
+                | Item::Drawing(r, _)
+                | Item::Placeholder(r) => y.max(r.y + r.h),
+                Item::Line(a, b, _) => y.max(a[1]).max(b[1]),
+                Item::Path { commands, .. } => commands.iter().fold(y, |v, c| match c {
+                    PathCommand::MoveTo(p)
+                    | PathCommand::LineTo(p)
+                    | PathCommand::CubicTo(_, _, p) => v.max(p[1]),
+                    PathCommand::Close => v,
+                }),
+                _ => y,
+            });
+            page.height = page.height.min(bottom.ceil() + 1.);
+        }
+    }
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }
@@ -4639,6 +4971,7 @@ impl DocumentLayout {
 
         let resume_start = old_starts.first().cloned().unwrap_or(PageStart {
             blank: false,
+            counter: None,
             section_idx: 0,
             block_idx: 0,
             clean_boundary: true,
@@ -4649,6 +4982,7 @@ impl DocumentLayout {
             plain_cost: 0,
         });
         self.frontier = Frontier {
+            counter: resume_start.counter,
             section_idx: resume_start.section_idx,
             block_idx: resume_start.block_idx,
             first_page: resume_start.first_page,
@@ -4806,6 +5140,7 @@ impl DocumentLayout {
         self.page_starts.clear();
         self.total_pages = total_pages;
         self.frontier = Frontier {
+            counter: None,
             section_idx: 0,
             block_idx: 0,
             first_page: 0,
@@ -4849,6 +5184,25 @@ impl DocumentLayout {
                 .map_or_else(|| (i + 1).to_string(), str::to_owned);
             notes.entry(key).or_default().push(p);
         }
+        let mut ending = std::collections::BTreeMap::<usize, Vec<&str>>::new();
+        if !doc.endnotes.is_empty() {
+            for ((block, _), p) in crate::edit::links::paragraphs(doc) {
+                let index = doc.sections.partition_point(|(end, _)| *end <= block);
+                let at = if section_at(doc, index).2.notes[1].position == "sectEnd" {
+                    index
+                } else {
+                    doc.sections.len()
+                };
+                for id in p
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.format.note.as_deref())
+                    .filter(|id| id.starts_with("end:"))
+                {
+                    ending.entry(at).or_default().push(id);
+                }
+            }
+        }
         // A footnote can move its reference to the next page. Keep its reservation
         // in the same pass, without copying a growing set of IDs at every boundary.
         let stop_after_page = if notes.is_empty() {
@@ -4866,6 +5220,7 @@ impl DocumentLayout {
         let (_, _, init_sec) = section_at(doc, start_sec_idx);
         let mut pager = Pager {
             body_start: (0, 0),
+            counter: self.frontier.counter,
             running_page: self.running_page,
             section_totals: &self.section_totals,
             story_docs: Default::default(),
@@ -5013,6 +5368,13 @@ impl DocumentLayout {
                     }
                 }
                 pager.block = None;
+                for id in ending.remove(&sec_idx).unwrap_or_default() {
+                    if let Some(group) = pager.notes.remove(id) {
+                        for (i, note) in group.iter().enumerate() {
+                            pager.paragraph(note, around(i, |j| group.get(j).copied()))?;
+                        }
+                    }
+                }
             }
             for group in std::mem::take(&mut pager.notes).into_values() {
                 for (i, note) in group.iter().enumerate() {
@@ -5092,6 +5454,7 @@ impl DocumentLayout {
             Err(STOP_LAZY_PAUSE) => {
                 let ps = paused_at.expect("lazy pause boundary present");
                 self.frontier = Frontier {
+                    counter: ps.counter,
                     section_idx: ps.section_idx,
                     block_idx: ps.block_idx,
                     first_page: ps.first_page,
@@ -5135,6 +5498,7 @@ pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> 
 /// Measure the paragraph with the same fonts, tabs and script shaping as the page.
 pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
     let rows = lines(
+        doc,
         p,
         32000.,
         doc.section.rtl,

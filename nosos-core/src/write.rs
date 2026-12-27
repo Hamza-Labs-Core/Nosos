@@ -233,6 +233,35 @@ pub(crate) fn half_points(points: f32) -> String {
     ((points.clamp(-200., 200.) * 2.).round() as i32).to_string()
 }
 
+/// Flatten a foreign style's inheritance into local properties. No relationship
+/// IDs, embedded objects or references to a foreign base style cross packages.
+pub(crate) fn imported_style(
+    id: &str,
+    name: &str,
+    character: bool,
+    look: &Format,
+) -> Result<String> {
+    let kind = if character { "character" } else { "paragraph" };
+    let mut xml =
+        format!(r#"<w:style w:type="{kind}" w:customStyle="1" w:styleId="{id}"><w:name w:val=""#);
+    escape_xml_attr(name, &mut xml);
+    xml.push_str(r#""/>"#);
+    if !character {
+        let styles = crate::Styles::new_document();
+        let tree = styles.tree()?;
+        let mut sheet = styled::Sheet::new(&styles, &tree);
+        let mut base = look.clone();
+        base.style_id = "".into();
+        base.restyled = true;
+        xml.push_str("<w:pPr>");
+        xml.push_str(&sheet.paragraph(&base, None));
+        xml.push_str("</w:pPr>");
+    }
+    write_run_props(look, None, &mut xml);
+    xml.push_str("</w:style>");
+    Ok(xml)
+}
+
 fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
     let mut inner = String::new();
     if let Some(id) = style {
@@ -374,6 +403,11 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
         }
         inner.push_str("/>");
     }
+    crate::typography::properties(&Format::default(), f, |_, xml| {
+        if let Some(xml) = xml {
+            inner.push_str(&xml);
+        }
+    });
     if !inner.is_empty() {
         out.push_str("<w:rPr>");
         out.push_str(&inner);
@@ -697,6 +731,7 @@ fn write_list_level(ilvl: usize, level: &crate::ListLevel, pictures: &[&str], ou
     let [style, suffix] =
         <[String; 2]>::try_from(rebuilt(&level.before_text, &BEFORE_TEXT)).unwrap_or_default();
     let mut after = rebuilt(&level.after_text, &AFTER_TEXT);
+    crate::numbering::marker_properties(level, &mut after);
     let picture = std::mem::take(&mut after[0]);
     out.push_str(&format!(
         "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"",
@@ -804,10 +839,21 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
     out.push_str(&s.numbering_xml("w").unwrap_or_default());
+    if let Some(numbers) = s.line_numbers {
+        out.push_str(&numbers.xml("w"));
+    }
     if let Some(xml) = s.columns_xml("w") {
         out.push_str(&xml);
     }
     out.push_str(&s.alignment_xml("w").unwrap_or_default());
+    if s.direction != crate::table::Turn::Horizontal {
+        let dir = if s.direction == crate::table::Turn::Up {
+            "btLr"
+        } else {
+            "tbRl"
+        };
+        out.push_str(&format!(r#"<w:textDirection w:val="{dir}"/>"#));
+    }
     if let Some(rtl) = s.rtl {
         out.push_str(if rtl {
             "<w:bidi/>"
@@ -869,6 +915,9 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     if f.page_break {
         ppr.push_str("<w:pageBreakBefore/>");
     }
+    if let Some(frame) = &f.text_frame {
+        ppr.push_str(&frame.xml());
+    }
     if let Some(on) = f.widow_control {
         ppr.push_str(if on {
             "<w:widowControl/>"
@@ -883,12 +932,27 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
             f.level.min(8)
         ));
     }
+    if let Some(on) = f.suppress_line_numbers {
+        ppr.push_str(&format!(
+            r#"<w:suppressLineNumbers w:val="{}"/>"#,
+            u8::from(on)
+        ));
+    }
     if let Some(frame) = &f.frame {
         write_frame(frame, ppr);
     }
     write_tabs(f, ppr);
-    if f.hyphenate {
-        ppr.push_str(r#"<w:suppressAutoHyphens w:val="0"/>"#)
+    for (tag, value) in [
+        (
+            "suppressAutoHyphens",
+            f.suppress_auto_hyphens.or(f.hyphenate.then_some(false)),
+        ),
+        ("autoSpaceDE", f.auto_space_de),
+        ("autoSpaceDN", f.auto_space_dn),
+    ] {
+        if let Some(on) = value {
+            ppr.push_str(&format!(r#"<w:{tag} w:val="{}"/>"#, u8::from(on)));
+        }
     }
     if let Some(bidi) = f.bidi {
         ppr.push_str(if bidi {
@@ -1126,6 +1190,17 @@ fn write_para_xml(
                 format!("rIdPicture{}", at + 1)
             };
             out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
+            out.push_str("</w:r>");
+            if safe_link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
+            continue;
+        }
+        if let Some(warp) = run.format.art {
+            let mut escaped = String::new();
+            escape_xml_text(&run.text, &mut escaped);
+            num.drawings += 1;
+            out.push_str(&crate::typography::drawing(warp, &escaped, num.drawings));
             out.push_str("</w:r>");
             if safe_link.is_some() {
                 out.push_str("</w:hyperlink>");
@@ -1629,14 +1704,18 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         .running
         .keys()
         .all(|part| doc.stories.contains_key(part))
-        && doc
-            .sections
-            .iter()
-            .map(|(_, s)| s)
-            .chain([&doc.section])
-            .any(own)
+        && (doc.compat != Default::default()
+            || doc.hyphenation != Default::default()
+            || doc
+                .sections
+                .iter()
+                .map(|(_, s)| s)
+                .chain([&doc.section])
+                .any(own))
     {
         let mut text = doc.clone();
+        text.compat = Default::default();
+        text.hyphenation = Default::default();
         text.running.clear();
         text.stories.clear();
         for s in text

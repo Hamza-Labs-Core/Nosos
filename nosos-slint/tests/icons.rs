@@ -136,6 +136,22 @@ const EDITOR_EN: &[&str] = &[
     "Insert shape",
     "Insert text box",
     "Draw with ink",
+    "Line numbers and hyphenation",
+    "Save selection as building block…",
+    "Insert building block…",
+    "Cover page…",
+    "Sort paragraphs or rows…",
+    "Table formula…",
+    "Text to table…",
+    "Table to text…",
+    "Drop cap and text frame…",
+    "Envelopes…",
+    "Label sheets…",
+    "Footnotes and endnotes",
+    "Sources and citations",
+    "Index entries",
+    "Table of authorities",
+    "Insert or edit an equation",
     "Page break",
     "Export",
     "Outline",
@@ -183,6 +199,22 @@ const EDITOR_AR: &[&str] = &[
     "إدراج شكل",
     "إدراج مربع نص",
     "الرسم بالحبر",
+    "أرقام الأسطر والوصل التلقائي",
+    "حفظ التحديد ككتلة نصية…",
+    "إدراج كتلة نصية…",
+    "صفحة الغلاف…",
+    "فرز الفقرات أو الصفوف…",
+    "صيغة الجدول…",
+    "تحويل النص إلى جدول…",
+    "تحويل الجدول إلى نص…",
+    "حرف استهلالي وإطار نص…",
+    "المظاريف…",
+    "أوراق الملصقات…",
+    "الحواشي السفلية والختامية",
+    "المصادر والاستشهادات",
+    "مدخلات الفهرس",
+    "جدول المراجع القانونية",
+    "إدراج معادلة أو تحريرها",
     "فاصل صفحة",
     "تصدير",
     "المخطط",
@@ -260,8 +292,18 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             ("Undo", "تراجع"),
             ("Bold", "غامق"),
             ("Save as", "حفظ باسم"),
+            ("Footnotes and endnotes", "الحواشي السفلية والختامية"),
+            ("Sources and citations", "المصادر والاستشهادات"),
+            ("Index entries", "مدخلات الفهرس"),
+            ("Table of authorities", "جدول المراجع القانونية"),
+            ("Insert or edit an equation", "إدراج معادلة أو تحريرها"),
             ("Open a document", "فتح مستند"),
             ("Find in document", "بحث في المستند"),
+            ("Compare documents", "مقارنة مستندين"),
+            ("Combine tracked changes", "دمج التغييرات المتعقّبة"),
+            ("Insert text from file", "إدراج نص من ملف"),
+            ("Save embedded file", "حفظ ملف مضمّن"),
+            ("Save Copy Without Macros", "حفظ نسخة بلا وحدات ماكرو"),
         ] {
             let label = if rtl { ar } else { en };
             assert_eq!(
@@ -629,6 +671,41 @@ fn ribbon_preserves_quick_commands() {
                 "إحصاء الكلمات…",
                 "خصائص المستند…",
                 "إزالة البيانات الشخصية",
+                "أرقام الأسطر والوصل التلقائي…",
+                "إدراج واصلة اختيارية",
+                "حفظ التحديد ككتلة نصية…",
+                "إدراج كتلة نصية…",
+                "صفحة الغلاف…",
+                "فرز الفقرات أو الصفوف…",
+                "صيغة الجدول…",
+                "تحويل النص إلى جدول…",
+                "تحويل الجدول إلى نص…",
+                "حرف استهلالي وإطار نص…",
+                "المظاريف…",
+                "أوراق الملصقات…",
+                "تأثيرات النص وورد آرت وميزات الخط…",
+                "عرض الطباعة",
+                "عرض القراءة",
+                "عرض الويب",
+                "عرض المسودة",
+                "تقسيم أفقي",
+                "مقارنة جنبًا إلى جنب",
+                "تمرير متزامن",
+                "جزء واحد",
+                "قراءة بصوت عالٍ",
+                "إملاء دون اتصال",
+                "أصوات القراءة وسرعتها…",
+                "إيقاف الصوت",
+                "مقارنة مستندين…",
+                "دمج التغييرات المتعقّبة…",
+                "إدراج نص من ملف…",
+                "حفظ ملف مضمّن…",
+                "حفظ نسخة بلا وحدات ماكرو…",
+                "الحواشي السفلية والختامية…",
+                "المصادر والاستشهادات…",
+                "مدخلات الفهرس…",
+                "جدول المراجع القانونية…",
+                "إدراج معادلة أو تحريرها…",
             ]
         );
         let after: Vec<_> = model
@@ -842,6 +919,41 @@ fn ribbon_preserves_quick_commands() {
                 "Word count…",
                 "Document properties…",
                 "Remove personal details",
+                "Line numbers and hyphenation…",
+                "Insert optional hyphen",
+                "Save selection as building block…",
+                "Insert building block…",
+                "Cover page…",
+                "Sort paragraphs or rows…",
+                "Table formula…",
+                "Text to table…",
+                "Table to text…",
+                "Drop cap and text frame…",
+                "Envelopes…",
+                "Label sheets…",
+                "Text effects, WordArt and OpenType…",
+                "Print view",
+                "Reading view",
+                "Web view",
+                "Draft view",
+                "Split horizontally",
+                "Compare side by side",
+                "Sync scrolling",
+                "One pane",
+                "Read aloud",
+                "Dictate offline",
+                "Speech voices and speed…",
+                "Stop speech",
+                "Compare documents…",
+                "Combine tracked changes…",
+                "Insert text from file…",
+                "Save embedded file…",
+                "Save Copy Without Macros…",
+                "Footnotes and endnotes…",
+                "Sources and citations…",
+                "Index entries…",
+                "Table of authorities…",
+                "Insert or edit an equation…",
             ]
         );
     }
@@ -888,6 +1000,20 @@ fn mail_merge_previews_and_exports_only_included_rows() {
     assert!(std::fs::read(dir.join("letter.pdf"))
         .unwrap()
         .starts_with(b"%PDF"));
+    // A label sheet uses exactly the same filtered, included recipients.
+    ui.invoke_dispatch("cancel".into(), "".into());
+    ui.invoke_dispatch("word-tools".into(), "labels".into());
+    let mut form = ui.get_word_form();
+    form.source = 4;
+    form.rtl = true;
+    let sheet = dir.join("labels.docx");
+    form.output = sheet.to_str().unwrap().into();
+    ui.set_word_form(form);
+    ui.invoke_dispatch("word-apply".into(), "".into());
+    let labels = EditSession::open(&std::fs::read(&sheet).unwrap()).unwrap();
+    assert!(labels.table(0).unwrap()[0][0].mirrored);
+    assert!(labels.full_text().contains("Zaid"));
+    assert!(!labels.full_text().contains("Ana"));
     command("email");
     assert_eq!(ui.get_dialog(), "link");
     assert!(ui.get_destination().starts_with("mailto:z@example.org?"));
@@ -917,6 +1043,37 @@ fn rich_text_and_template_choices_have_localized_names_and_keyboard_focus() {
             assert!(ui.get_destination().ends_with(ext));
         }
         ui.invoke_dispatch("cancel".into(), "".into());
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn word_tools_open_by_keyboard_and_escape_restores_editor() {
+    let ui = editor();
+    ui.set_more_open(true);
+    for rtl in [false, true] {
+        ui.set_ui_rtl(rtl);
+        let labels = if rtl { EDITOR_AR } else { EDITOR_EN };
+        let first = EDITOR_EN
+            .iter()
+            .position(|label| *label == "Save selection as building block…")
+            .unwrap();
+        let tools = &labels[first..first + 10];
+        for label in tools {
+            focus(ui.window(), label);
+            for key in [slint::SharedString::from(" "), Key::Escape.into()] {
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text: key.clone() });
+                wait(10);
+                assert_eq!(
+                    ui.get_dialog(),
+                    if key == " " { "word-tools" } else { "" },
+                    "{label}"
+                );
+            }
+        }
     }
     ui.hide().unwrap();
 }

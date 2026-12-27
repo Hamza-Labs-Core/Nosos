@@ -407,7 +407,7 @@ impl Writer {
             let reference = |r| match r {
                 AnchorRef::Page => "page",
                 AnchorRef::Margin => "page-content",
-                AnchorRef::Paragraph => "paragraph",
+                AnchorRef::Line | AnchorRef::Paragraph => "paragraph",
             };
             let (hr, vr) = (reference(fl.horizontal), reference(fl.vertical));
             let hp = attr(fl.align[0].as_deref().unwrap_or("from-left"));

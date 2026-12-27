@@ -20,13 +20,17 @@ use crate::{
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, Sign,
     SymbolFont,
 };
+pub mod automation;
 pub(crate) mod bookmarks;
+pub mod compare;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
+pub(crate) mod glossary;
 pub(crate) mod odt_review;
 pub(crate) mod pages;
 pub(crate) mod revisions;
+pub mod scholar;
 mod styled;
 mod tables;
 use std::{
@@ -258,7 +262,15 @@ fn property_list<'a>(
         .filter(|n| n.is_element())
     {
         children.push((
-            (n.tag_name().namespace() == Some(namespace)).then(|| name(n)),
+            match n.tag_name().namespace() {
+                Some(crate::typography::W14) => Some(if name(n) == "shadow" {
+                    "w14:shadow"
+                } else {
+                    name(n)
+                }),
+                Some(ns) if ns == namespace => Some(name(n)),
+                _ => None,
+            },
             n,
             raw[n.range()].to_owned(),
         ))
@@ -439,6 +451,7 @@ enum Around {
 
 /// Content on its way out, in the order it is written.
 struct Out {
+    art: Option<crate::typography::Warp>,
     around: Vec<Around>,
     /// Close a generated caption bookmark immediately after its SEQ field.
     end_caption: bool,
@@ -594,9 +607,14 @@ fn end_tag(raw: &str) -> String {
 /// Whether two paragraph formats say the same of the paragraph itself.
 pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
     a.frame == b.frame
+        && a.text_frame == b.text_frame
         && a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
+        && a.suppress_line_numbers == b.suppress_line_numbers
+        && a.suppress_auto_hyphens == b.suppress_auto_hyphens
+        && a.auto_space_de == b.auto_space_de
+        && a.auto_space_dn == b.auto_space_dn
         && widows(a) == widows(b)
         && a.page_break == b.page_break
         && (a.list == b.list || is_no_list(&a.list) && is_no_list(&b.list))
@@ -892,6 +910,18 @@ fn align_closely(
     new_at: usize,
     all: &mut [Option<usize>],
 ) -> bool {
+    align_by(old, new, old_at, new_at, all, |a, b| *a == b.token)
+}
+
+/// Bounded Myers alignment shared by package patches and document review.
+fn align_by<A, B>(
+    old: &[A],
+    new: &[B],
+    old_at: usize,
+    new_at: usize,
+    all: &mut [Option<usize>],
+    equal: impl Fn(&A, &B) -> bool,
+) -> bool {
     const MAX_DIFFERENCE: usize = 1500;
     let mut out = vec![None; new.len()];
     let done = |out: Vec<Option<usize>>, all: &mut [Option<usize>]| {
@@ -901,14 +931,14 @@ fn align_closely(
         true
     };
     let mut head = 0;
-    while head < old.len() && head < new.len() && old[head] == new[head].token {
+    while head < old.len() && head < new.len() && equal(&old[head], &new[head]) {
         out[head] = Some(head);
         head += 1
     }
     let mut tail = 0;
     while tail < old.len() - head
         && tail < new.len() - head
-        && old[old.len() - 1 - tail] == new[new.len() - 1 - tail].token
+        && equal(&old[old.len() - 1 - tail], &new[new.len() - 1 - tail])
     {
         out[new.len() - 1 - tail] = Some(old.len() - 1 - tail);
         tail += 1
@@ -934,7 +964,7 @@ fn align_closely(
             } else {
                 frontier[at - 1] + 1
             };
-            while x < n && x - k < m && a[x as usize] == b[(x - k) as usize].token {
+            while x < n && x - k < m && equal(&a[x as usize], &b[(x - k) as usize]) {
                 x += 1
             }
             frontier[at] = x;
@@ -2465,7 +2495,11 @@ impl<'a> Saver<'a> {
         }
         let mut stack: Vec<Around> = vec![];
         for group in content.chunk_by(|a, b| {
-            !a.end_caption && a.around == b.around && a.run.is_some() && a.run == b.run
+            a.art == b.art
+                && !a.end_caption
+                && a.around == b.around
+                && a.run.is_some()
+                && a.run == b.run
         }) {
             let around = &group[0].around;
             let shared = stack.iter().zip(around).take_while(|(a, b)| a == b).count();
@@ -2553,10 +2587,12 @@ impl<'a> Saver<'a> {
                 group[0].item.is_some_and(|first| {
                     let siblings = &items[first].siblings;
                     siblings.len() == group.len()
-                        && siblings
-                            .clone()
-                            .zip(group)
-                            .all(|(i, piece)| piece.item == Some(i) && piece.count == items[i].len)
+                        && siblings.clone().zip(group).all(|(i, piece)| {
+                            piece.item == Some(i)
+                                && piece.count == items[i].len
+                                && (!piece.text
+                                    || piece.art == self.trace.leaves[items[i].leaf].format.art)
+                        })
                 }) && find(*r, "rPr").map_or("", |p| self.slice(p)) == properties.as_str()
             });
             if let Some(run) = whole {
@@ -2566,8 +2602,24 @@ impl<'a> Saver<'a> {
             }
             out.push_str(&run.map_or("<w:r>".into(), |r| start_tag(self.slice(r))));
             out.push_str(properties);
-            for part in group.chunk_by(|a, b| a.text && b.text) {
+            // A ruby base can share the source run with ordinary text.
+            // Preserve the complete subtree even when its neighbour changed.
+            let guided = |piece: &Out| piece.item.is_some_and(|i| name(items[i].node) == "ruby");
+            for part in group.chunk_by(|a, b| a.text && b.text && !guided(a) && !guided(b)) {
                 if part[0].text {
+                    if let Some(i) = part[0]
+                        .item
+                        .filter(|&i| name(items[i].node) == "ruby" && part[0].count == items[i].len)
+                    {
+                        out.push_str(self.slice(items[i].node));
+                        continue;
+                    }
+                    if let Some(warp) = part[0].art {
+                        let text: String = part.iter().map(|p| p.xml.as_str()).collect();
+                        let id = self.drawing_id();
+                        out.push_str(&crate::typography::drawing(warp, &text, id));
+                        continue;
+                    }
                     let deleted = around
                         .iter()
                         .any(|a| matches!(a, Around::Source(i) if wrappers[*i].tag == "del"));
@@ -2818,6 +2870,10 @@ impl<'a> Saver<'a> {
         } else {
             self.image(picture)?
         };
+        let number = self.drawing_id();
+        Ok(crate::drawing::new(picture, &id, number, self.strict))
+    }
+    fn drawing_id(&mut self) -> u32 {
         if self.drawing == 0 {
             self.drawing = self
                 .tree
@@ -2829,7 +2885,7 @@ impl<'a> Saver<'a> {
                 .unwrap_or(0)
         }
         self.drawing += 1;
-        Ok(crate::drawing::new(picture, &id, self.drawing, self.strict))
+        self.drawing
     }
 
     /// The drawing of the source, changed to this picture.
@@ -2951,6 +3007,7 @@ impl<'a> Placing<'_, 'a> {
         let item = &self.items[i];
         let holder = matches!(item.kind, Kind::Holder);
         self.line.push(Out {
+            art: None,
             end_caption: false,
             around: Self::source(&item.path),
             run: item.run.map(|r| {
@@ -3040,7 +3097,8 @@ impl<'a> Placing<'_, 'a> {
             self.around(saver, &item.path, want.link.as_ref())
         };
         let run = item.run.map(|r| (Some(r.range().start), properties));
-        if object || item.len == 1 {
+        let special = have.art.is_some() || want.art.is_some() || have.ruby.is_some();
+        if object || (item.len == 1 && !special) {
             let changed = match (new.token, new.picture) {
                 (Token::Object(id), Some(now)) => {
                     let was = saver.pictures.get(&id).copied().filter(|was| *was != now);
@@ -3062,6 +3120,7 @@ impl<'a> Placing<'_, 'a> {
                 _ => None,
             };
             self.line.push(Out {
+                art: None,
                 end_caption: false,
                 around,
                 run,
@@ -3082,6 +3141,7 @@ impl<'a> Placing<'_, 'a> {
         if let Some(last) = self.line.last_mut() {
             if offset > 0
                 && last.text
+                && last.art == want.art
                 && last.item == Some(i)
                 && last.run == run
                 && last.around == around
@@ -3092,6 +3152,7 @@ impl<'a> Placing<'_, 'a> {
             }
         }
         self.line.push(Out {
+            art: want.art,
             end_caption: false,
             around,
             run,
@@ -3247,13 +3308,19 @@ impl<'a> Placing<'_, 'a> {
             }
         };
         if let Some(last) = self.line.last_mut() {
-            if text && last.text && last.item.is_none() && last.run == run && last.around == around
+            if text
+                && last.text
+                && last.art == new.format.art
+                && last.item.is_none()
+                && last.run == run
+                && last.around == around
             {
                 last.xml.push_str(&xml);
                 return Ok(());
             }
         }
         self.line.push(Out {
+            art: new.format.art,
             end_caption: matches!(new.format.reference, Some(crate::Reference::Sequence(_))),
             around,
             run,
@@ -3292,6 +3359,13 @@ fn cached_field(format: &Format, result: Option<&str>) -> String {
 /// are the paragraph it was in and the one it goes to, if they are not one.
 pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Format)>) -> Vec<Op> {
     let mut ops = vec![];
+    crate::typography::properties(have, want, |tag, xml| {
+        let key = if tag == "shadow" { "w14:shadow" } else { tag };
+        if key == "textFill" {
+            ops.push(Op::Remove("gradFill"));
+        }
+        ops.push(xml.map_or(Op::Remove(key), |xml| Op::Put(key, xml)));
+    });
     // Where the two paragraphs differ, the text says for itself what it is:
     // a style of its own may turn the paragraph's property the other way.
     macro_rules! set {
@@ -3485,6 +3559,31 @@ pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
                 ),
             ));
         }
+    }
+    for (tag, from, to) in [
+        (
+            "suppressLineNumbers",
+            have.suppress_line_numbers,
+            want.suppress_line_numbers,
+        ),
+        (
+            "suppressAutoHyphens",
+            have.suppress_auto_hyphens,
+            want.suppress_auto_hyphens,
+        ),
+        ("autoSpaceDE", have.auto_space_de, want.auto_space_de),
+        ("autoSpaceDN", have.auto_space_dn, want.auto_space_dn),
+    ] {
+        if from != to {
+            ops.push(to.map_or(Op::Remove(tag), |on| Op::toggle(tag, on)));
+        }
+    }
+    if have.text_frame != want.text_frame {
+        ops.push(
+            want.text_frame
+                .as_ref()
+                .map_or(Op::Remove("framePr"), |f| Op::Put("framePr", f.xml())),
+        );
     }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
@@ -3724,7 +3823,7 @@ pub(crate) fn restriction(bytes: &[u8]) -> Option<&'static str> {
 
 /// The settings part of the package (resolved via the main document's
 /// relationships when present, falling back to `word/settings.xml`).
-fn settings(parts: &Parts) -> Option<&[u8]> {
+pub(crate) fn settings(parts: &Parts) -> Option<&[u8]> {
     settings_part(parts).map(|(_, data)| data.as_ref())
 }
 
@@ -3955,6 +4054,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .ok_or("page setup changes cannot be saved into this file yet")?;
     let changed = (dropped > 0 && !doc.running.is_empty())
         || !doc.stories.is_empty()
+        || doc.compat != read.compat
+        || doc.hyphenation != read.hyphenation
         || !pages::same(&doc.section, &read.section)
         || doc
             .sections
@@ -3978,10 +4079,19 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         for (_, paragraphs) in names {
             out.extend(text_of(paragraphs))
         }
+        // The first run of a note is its number, which follows its reference.
+        let body = |p: &Paragraph| {
+            let mut p = p.clone();
+            p.runs.drain(..p.runs.len().min(1));
+            p
+        };
         for p in d.footnotes.iter().filter(|p| !p.format.numbered_note) {
-            out.extend(text_of(std::slice::from_ref(p)));
+            out.extend(text_of(&[body(p)]));
         }
-        for paragraphs in [&d.endnotes, &d.comments, &d.header, &d.footer] {
+        out.push('\u{1}');
+        let endnotes: Vec<_> = d.endnotes.iter().map(body).collect();
+        out.extend(text_of(&endnotes));
+        for paragraphs in [&d.comments, &d.header, &d.footer] {
             out.push('\u{1}');
             out.extend(text_of(paragraphs))
         }
@@ -4585,8 +4695,17 @@ pub(crate) fn template(bytes: &[u8], macros: bool) -> Result<Vec<u8>> {
 /// compressed bytes, names, order and dates.
 pub(crate) fn repack(
     source: &[u8],
+    changed: BTreeMap<String, Vec<u8>>,
+    unsigned: bool,
+) -> Result<Vec<u8>> {
+    repack_filtered(source, changed, unsigned, |_| false)
+}
+
+fn repack_filtered(
+    source: &[u8],
     mut changed: BTreeMap<String, Vec<u8>>,
     unsigned: bool,
+    omit: impl Fn(&str) -> bool,
 ) -> Result<Vec<u8>> {
     use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
     let mut archive = ZipArchive::new(Cursor::new(source)).map_err(|_| "invalid zip")?;
@@ -4619,7 +4738,7 @@ pub(crate) fn repack(
             .by_index_raw(i)
             .map_err(|_| "failed to inspect docx zip entry")?;
         let name = entry.name().map_err(|_| "invalid entry name")?.into_owned();
-        if unsigned && name.to_ascii_lowercase().starts_with(SIGNATURES) {
+        if omit(&name) || unsigned && name.to_ascii_lowercase().starts_with(SIGNATURES) {
             continue;
         }
         let key = match name.len().checked_sub(5) {

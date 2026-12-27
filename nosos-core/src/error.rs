@@ -24,11 +24,19 @@ pub enum ErrorKind {
 
 /// Every error phrase of the engine with its class.
 pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
+    ("invalid embedded file", ErrorKind::Corrupt),
+    ("invalid text file", ErrorKind::Corrupt),
+    ("comparison requires Word documents", ErrorKind::Unsupported),
+    ("comparison limit", ErrorKind::Limit),
     ("invalid legacy Word document", ErrorKind::Corrupt),
     ("legacy Word document limit", ErrorKind::Limit),
     ("unsupported compound document", ErrorKind::Unsupported),
     ("unsupported legacy Word version", ErrorKind::Unsupported),
     ("encrypted legacy Word document", ErrorKind::Unsupported),
+    ("invalid table formula", ErrorKind::Other),
+    ("invalid building block", ErrorKind::Other),
+    ("invalid text frame", ErrorKind::Other),
+    ("invalid stationery dimensions", ErrorKind::Other),
     ("invalid recipient list", ErrorKind::Corrupt),
     ("mail merge limit", ErrorKind::Limit),
     ("unknown merge field", ErrorKind::Other),
@@ -37,6 +45,8 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("invalid form control", ErrorKind::Unsupported),
     ("protected settings require Word", ErrorKind::Unsupported),
     ("invalid document comment", ErrorKind::Other),
+    ("invalid reference or equation", ErrorKind::Other),
+    ("invalid bibliography", ErrorKind::Other),
     // Limit
     ("XML limit", ErrorKind::Limit),
     ("cell text exceeds 128 KiB layout limit", ErrorKind::Limit),
