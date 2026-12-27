@@ -621,3 +621,17 @@ fn word_field_and_missing_fragment_never_request_a_browser() {
     }
     ui.hide().unwrap();
 }
+
+#[test]
+fn nested_table_bookmarks_and_complex_field_fragments() {
+    let bytes = package(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK \l "Deep" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>visit</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:tbl><w:tr><w:tc><w:p/><w:tbl><w:tr><w:tc><w:p><w:r><w:t>قبل</w:t></w:r><w:bookmarkStart w:id="23" w:name="Deep"/><w:r><w:t>نص</w:t></w:r><w:bookmarkEnd w:id="23"/></w:p></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>"#,
+    );
+    let edit = EditSession::open(&bytes).unwrap();
+    assert_eq!(edit.link_at((0, None), 0).unwrap().1.as_ref(), "#Deep");
+    assert_eq!(
+        edit.link_position("deep"),
+        Some(((1, Some((0, 0, 1))), "قبل".len()))
+    );
+    assert_eq!(edit.link_position("_top"), Some(((0, None), 0)));
+}

@@ -700,6 +700,6 @@ fn local_links_have_pdf_destinations() {
     let output = to_pdf(edit.document().clone(), "Links").unwrap();
     let text = String::from_utf8_lossy(&output.pdf);
     assert!(text.contains("/S /GoTo /D ["));
-    assert!(!text.contains("nosos.invalid"));
+    assert!(!text.contains("NOSOS.INVALID"));
     let _ = preview(&output);
 }

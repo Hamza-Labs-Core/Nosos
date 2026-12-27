@@ -53,7 +53,7 @@ pub(super) fn targets(doc: &Document, layout: &DocumentLayout, setup: &Setup) ->
         };
         let y = (h - margin - top * scale).clamp(0., h);
         let marker = format!(
-            "https://nosos.invalid/internal-destination/{:020}",
+            "https://NOSOS.INVALID/internal-destination/{:020}",
             targets.len()
         );
         targets.insert(url.to_string(), Target { marker, sheet, y });
@@ -76,7 +76,7 @@ pub(super) fn resolve(pdf: &mut [u8], targets: &Targets) -> bool {
         dest.fill(b' ');
         dest[..action.len()].copy_from_slice(action.as_bytes());
     }
-    true
+    find(pdf, b"https://NOSOS.INVALID/internal-destination/").is_none()
 }
 
 type Changes = Vec<(std::ops::Range<usize>, String)>;
