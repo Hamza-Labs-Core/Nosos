@@ -783,7 +783,7 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
             out.push(NewToken {
                 token: Token::Object(first.format.object),
                 format: &first.format,
-                field: (first.format.field.is_some() || first.format.reference.is_some())
+                field: (first.format.field.is_some() || first.format.field_code.is_some())
                     .then_some(first.text.as_str()),
                 picture: group.iter().find_map(|r| r.picture.as_ref()),
             });
@@ -2926,7 +2926,7 @@ impl<'a> Placing<'_, 'a> {
             '\u{ad}' => (false, "<w:softHyphen/>".to_owned()),
             '\n' | '\r' => (false, "<w:br/>".to_owned()),
             '\u{c}' => (false, "<w:br w:type=\"page\"/>".to_owned()),
-            _ if new.field.is_some() => (false, page_field(new.format, new.field)),
+            _ if new.field.is_some() => (false, cached_field(new.format, new.field)),
             _ if matches!(new.token, Token::Object(_)) => {
                 let picture = new.picture.ok_or("invalid selection")?;
                 (false, saver.new_drawing(picture)?)
@@ -2957,14 +2957,14 @@ impl<'a> Placing<'_, 'a> {
     }
 }
 
-/// A field that shows the page number or the number of pages.
-fn page_field(format: &Format, result: Option<&str>) -> String {
-    let mut code = String::new();
-    if let Some(reference) = &format.reference {
-        escape_xml_text(&reference.instruction(), &mut code);
+/// A newly inserted Word field and its cached result.
+fn cached_field(format: &Format, result: Option<&str>) -> String {
+    let mut escaped = String::new();
+    if let Some(code) = &format.field_code {
+        escape_xml_text(code, &mut escaped);
     }
     let instruction = match format.field {
-        _ if !code.is_empty() => code.as_str(),
+        None => escaped.as_str(),
         Some(crate::PageField::NumPages) => "NUMPAGES",
         _ => "PAGE",
     };

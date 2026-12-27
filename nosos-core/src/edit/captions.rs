@@ -79,15 +79,17 @@ impl EditSession {
                 picture: None,
             });
         }
+        let reference = if list {
+            Reference::Figures(label.into())
+        } else {
+            Reference::Sequence(label.into())
+        };
         p.runs.push(Run {
             text: "1".into(),
             picture: None,
             format: Format {
-                reference: Some(if list {
-                    Reference::Figures(label.into())
-                } else {
-                    Reference::Sequence(label.into())
-                }),
+                field_code: Some(reference.instruction().into()),
+                reference: Some(reference),
                 object: pictures::next_object(&self.doc),
                 rtl,
                 ..Default::default()
@@ -148,6 +150,13 @@ impl EditSession {
         let mut counters = HashMap::<String, usize>::new();
         let mut lists = HashMap::<String, String>::new();
         let mut targets = HashMap::new();
+        let referenced: std::collections::HashSet<_> = links::paragraphs(&self.doc)
+            .flat_map(|(_, p)| p.runs.iter())
+            .filter_map(|r| match &r.format.reference {
+                Some(Reference::Target(name)) => Some(name.to_lowercase()),
+                _ => None,
+            })
+            .collect();
         let mut notes = HashMap::new();
         let mut marks = HashMap::new();
         for (name, source) in &self.doc.bookmarks {
@@ -200,12 +209,35 @@ impl EditSession {
                         .entry(name.to_lowercase())
                         .or_insert(note.text.clone());
                 }
-                let title = value.get_or_insert_with(|| {
-                    Arc::<str>::from(title.clone().unwrap_or_else(|| visible(current)))
-                });
-                targets
-                    .entry(name.to_lowercase())
-                    .or_insert_with(|| (at, title.clone()));
+                let key = name.to_lowercase();
+                if !referenced.contains(&key) {
+                    continue;
+                }
+                // Word bookmarks may cover only part of a paragraph. Use the
+                // same run boundaries as the selected-field command.
+                let bounds = self.doc.bookmark_runs.get(&key).filter(|_| title.is_none());
+                let text = if let Some(&(start, end)) = bounds {
+                    let mut text = String::new();
+                    for r in current
+                        .runs
+                        .iter()
+                        .filter(|r| r.format.run > start && r.format.run <= end)
+                    {
+                        if text.len() + r.text.len() > 4096 {
+                            text.clear();
+                            break;
+                        }
+                        text.push_str(&r.text);
+                    }
+                    Arc::<str>::from(text)
+                } else {
+                    value
+                        .get_or_insert_with(|| {
+                            Arc::<str>::from(title.clone().unwrap_or_else(|| visible(current)))
+                        })
+                        .clone()
+                };
+                targets.entry(key).or_insert((at, text));
             }
             if let Some(copy) = copy {
                 numbered.insert(at, copy);

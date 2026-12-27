@@ -552,11 +552,26 @@ impl EditSession {
         field: PageField,
         result: &str,
     ) -> Result<DocPos> {
+        self.insert_cached_field(pos, Some(field), None, result)
+    }
+
+    pub(super) fn insert_cached_field(
+        &mut self,
+        pos: DocPos,
+        field: Option<PageField>,
+        code: Option<Arc<str>>,
+        result: &str,
+    ) -> Result<DocPos> {
         self.ensure_editable()?;
         let at = (pos.block, None);
         let pos = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let para =
             replace::paragraph_at(&self.doc, at).ok_or("position is not inside a paragraph")?;
+        if self.text_bytes + result.len() > MAX_DOC_BYTES
+            || paragraph_text_bytes(para) + result.len() > MAX_PARAGRAPH_BYTES
+        {
+            return Err("inserted text exceeds size limit");
+        }
         let (left, right) = split_runs_at(para, pos.offset);
         let control = |r: Option<&Run>| r.map_or(0, |r| r.format.control);
         let inside = control(left.last());
@@ -568,7 +583,9 @@ impl EditSession {
         format.object = pictures::next_object(&self.doc);
         format.run = 0;
         format.control = 0;
-        format.field = Some(field);
+        format.field = field;
+        format.reference = code.as_deref().and_then(crate::Reference::word);
+        format.field_code = code;
         format.field_continuation = false;
         let mut next = para.clone();
         next.runs = left;

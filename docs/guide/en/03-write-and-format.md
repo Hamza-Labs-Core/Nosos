@@ -226,6 +226,16 @@ Press **Shift+F7** or open **Alt+Q** and choose **Check accessibility**. Use the
 
 Each fix refreshes the list. Close it and press **Ctrl+Z** to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
 
+## Insert and update a field
+
+In a paragraph, press **Alt+Q**, choose **Insert field…**, type a code and press **Enter**. Use **DATE** for today, **TIME** for local time, **FILENAME** for the file name, **AUTHOR** for the author or **TITLE** for the title. For a custom property, type `DOCPROPERTY "Case ID"`. Missing properties appear blank.
+
+Select the result or put the caret in it. **F9** updates the selected fields. After Save As, use it to show the new file name. **Shift+F9** opens the first code in a labeled, read-only box. Press **Esc** to return. To change the code, select the whole result and insert a new field. Unrecognized codes keep their saved results.
+
+Arabic and right-to-left text use Arabic month names. Use `DATE \h` for the civil Hijri calendar, which can differ from local moon sightings. **DATE** uses the Gregorian calendar.
+
+Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph, `STYLEREF "Heading 1"` for the closest preceding heading or `IF 3 > 2 "Yes" "No"` to compare two values. Save as DOCX to share the codes and results with Word.
+
 ## Number figures and tables
 
 1. Place the cursor in the picture’s paragraph or a table cell. Press <kbd>Alt+Q</kbd>, search for **Insert figure caption below** or **Insert table caption above**, and press <kbd>Enter</kbd>. Both labels offer both positions. Type a space and a description after the number.

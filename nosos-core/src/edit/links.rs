@@ -28,7 +28,9 @@ pub struct LinkPlace {
 /// The format without its link, and without the look of one.
 pub(super) fn unlinked(mut f: Format, paragraph: &Format) -> Format {
     f.link = None;
-    f.reference = None;
+    if f.reference.take().is_some() {
+        f.field_code = None;
+    }
     // Underlined and in a colour of its own: that is how links look.
     if f.underline && f.color != paragraph.color {
         f.underline = paragraph.underline;
@@ -417,6 +419,11 @@ impl EditSession {
                                 } else {
                                     crate::Reference::Target(name.clone())
                                 });
+                                run.format.field_code = run
+                                    .format
+                                    .reference
+                                    .as_ref()
+                                    .map(|r| r.instruction().into());
                                 run.format.object = object;
                                 object = object.saturating_add(1);
                             }
