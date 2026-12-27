@@ -310,6 +310,38 @@ fn dimension(n: Node<'_>) -> (Option<f32>, Option<f32>) {
         _ => (num(s).filter(|v| *v > 0.).map(|x| x / 20.), None),
     }
 }
+fn revision(n: Node<'_>) -> Arc<review::Info> {
+    use review::Kind;
+    let info = child(n, "change-info");
+    let field = |k| {
+        info.and_then(|i| child(i, k))
+            .and_then(|x| x.text())
+            .unwrap_or("")
+    };
+    Arc::new(review::Info {
+        source: n.range().start,
+        kind: match tag(n) {
+            "ins" | "insertion" => Kind::Insertion,
+            "del" | "deletion" => Kind::Deletion,
+            "moveFrom" => Kind::From,
+            "moveTo" => Kind::To,
+            _ => Kind::Formatting,
+        },
+        author: if info.is_some() {
+            field("creator")
+        } else {
+            attr(n, "author")
+        }
+        .into(),
+        date: if info.is_some() {
+            field("date")
+        } else {
+            attr(n, "date")
+        }
+        .into(),
+    })
+}
+
 fn properties(n: Node<'_>, f: &mut Format, theme: &Theme) {
     apply(n, f, None, theme)
 }
@@ -841,7 +873,8 @@ struct Reader<'a> {
     odt_lists: HashMap<&'a str, Node<'a>>,
 
     revisions: HashMap<&'a str, Node<'a>>,
-    insertions: std::collections::HashSet<String>,
+    insertions: std::collections::BTreeMap<String, Arc<review::Info>>,
+    format_changes: std::collections::BTreeMap<String, Arc<review::Info>>,
     default_style: &'a str,
     /// What tables say of the text in their cells, by the style of the table
     /// and its parts that are for the cell.
@@ -1330,6 +1363,14 @@ impl<'a> Reader<'a> {
                                 f.char_style = style.into()
                             }
                         }
+                        if let Some(change) = child(r, "rPrChange") {
+                            f.format_revision = Some(revision(change));
+                            if let Some(old) = child(change, "rPr") {
+                                let mut prior = base.clone();
+                                properties(old, &mut prior, &self.theme);
+                                f.original_style = Some(Arc::new(prior));
+                            }
+                        }
                         properties(r, &mut f, &self.theme)
                     }
                     if self.main && self.record_trace {
@@ -1338,17 +1379,18 @@ impl<'a> Reader<'a> {
                 }
                 "change-start" => {
                     let id = attr(n, "change-id");
-                    if self
-                        .revisions
-                        .get(id)
-                        .is_some_and(|r| child(*r, "insertion").is_some())
-                    {
-                        self.insertions.insert(id.to_owned());
+                    if let Some(region) = self.revisions.get(id) {
+                        if let Some(change) = child(*region, "insertion") {
+                            self.insertions.insert(id.to_owned(), revision(change));
+                        } else if let Some(change) = child(*region, "format-change") {
+                            self.format_changes.insert(id.to_owned(), revision(change));
+                        }
                     }
                     return Ok(());
                 }
                 "change-end" => {
                     self.insertions.remove(attr(n, "change-id"));
+                    self.format_changes.remove(attr(n, "change-id"));
                     return Ok(());
                 }
                 "AlternateContent" => {
@@ -1373,9 +1415,8 @@ impl<'a> Reader<'a> {
                                 text.push_str(s)
                             }
                         }
+                        f.revision_info = Some(revision(deleted));
                         f.change = Some(Change::Deletion);
-                        f.strike = true;
-                        f.color = Some([180, 40, 40])
                     }
                 }
                 "span" => {
@@ -1436,14 +1477,12 @@ impl<'a> Reader<'a> {
                     '\n'
                 }),
                 "ins" | "moveTo" => {
+                    f.revision_info = Some(revision(n));
                     f.change = Some(Change::Insertion);
-                    f.underline = true;
-                    f.color = Some([0, 115, 78])
                 }
                 "del" | "moveFrom" => {
+                    f.revision_info = Some(revision(n));
                     f.change = Some(Change::Deletion);
-                    f.strike = true;
-                    f.color = Some([180, 40, 40])
                 }
                 "commentReference" | "footnoteReference" | "endnoteReference" => {
                     f.comment_reference = tag(n) == "commentReference";
@@ -1831,10 +1870,14 @@ impl<'a> Reader<'a> {
                 self.object += 1;
                 f.object = self.object
             }
-            if !self.insertions.is_empty() && f.change.is_none() {
-                f.change = Some(Change::Insertion);
-                f.color = Some([0, 115, 78]);
-                f.underline = true;
+            if let Some(info) = self.format_changes.values().next() {
+                f.format_revision = Some(info.clone());
+            }
+            if f.change.is_none() {
+                if let Some(info) = self.insertions.values().next() {
+                    f.revision_info = Some(info.clone());
+                    f.change = Some(Change::Insertion);
+                }
             }
             if self.main && self.record_trace {
                 self.trace.leaves.push(TextLeaf {
@@ -2258,18 +2301,24 @@ impl<'a> Reader<'a> {
             .find(|a| matches!(tag(*a), "del" | "ins" | "moveTo" | "moveFrom"))
         {
             if matches!(tag(a), "del" | "moveFrom") {
+                f.revision_info = Some(revision(a));
                 f.change = Some(Change::Deletion);
-                f.strike = true;
-                f.color = Some([180, 40, 40])
             } else {
+                f.revision_info = Some(revision(a));
                 f.change = Some(Change::Insertion);
-                f.underline = true;
-                f.color = Some([0, 115, 78])
             }
         }
         f.indent_set = [false; 3];
         f.mark = None;
         if let Some(pr) = prop {
+            if let Some(change) = child(pr, "pPrChange") {
+                f.format_revision = Some(revision(change));
+                if let Some(old) = child(change, "pPr") {
+                    let mut prior = f.clone();
+                    properties(old, &mut prior, &self.theme);
+                    f.original_style = Some(Arc::new(prior));
+                }
+            }
             properties(pr, &mut f, &self.theme)
         }
         // An ODF heading says its level, or is of the first one.
@@ -2791,6 +2840,9 @@ impl<'a> Reader<'a> {
                         self.doc.truncated = true
                     }
                 }
+                // Deleted paragraphs are represented by their inline change markers.
+                // The history itself is not an omitted body container.
+                "tracked-changes" if !self.word => (),
                 "index-title" | "index-body" | "list-header" if !self.word => self.body(x)?,
                 "section" if !self.word => {
                     let cols = self
@@ -3357,6 +3409,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         {
             reader.rels.clear();
             reader.insertions.clear();
+            reader.format_changes.clear();
             reader.shapetypes.clear();
             reader.directory = directory(name);
             if let Some(data) = parts.get(&part_rels(name)) {

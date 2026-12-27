@@ -245,6 +245,19 @@ Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph,
 
 Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
 
+## Review tracked changes
+
+Press **Alt+Q**, search for **Review tracked changes…** and press **Enter**. The review window is read-only. Use the arrow keys to choose a view.
+
+- **All changes** uses a colour for each author. Insertions are underlined and deletions are crossed out.
+- **Simple** shows the latest text and highlights changed passages.
+- **Final** shows the latest text without marks.
+- **Original** restores deleted text, hides insertions and uses earlier formatting where recorded.
+
+Hover over a marked passage to see the name and time as recorded in the file. Press **Tab** to reach the list of changes. Each entry includes the change type, author, time and a text sample for screen readers. Use **Previous** and **Next** to visit changes, including formatting and the two ends of a move. The list includes changes hidden by the current view. Choose **All changes** to locate them on the page.
+
+Press **Esc** to return to editing. Choosing a view does not accept or reject changes or alter the saved names and times.
+
 ## Mark every page
 
 Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Watermark text**. Type DRAFT or CONFIDENTIAL, or leave the text empty and enter the full path of a local picture in **Or picture file path**. An asterisk means the picture is already embedded. Replace it with another path to change the picture.
