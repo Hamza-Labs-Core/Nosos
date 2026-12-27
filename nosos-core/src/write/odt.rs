@@ -139,10 +139,37 @@ pub(crate) fn text_properties(
             "super 58%",
         ),
         ("style:text-position", f.script == Script::Below, "sub 58%"),
-        ("style:language-complex", f.rtl, "ar"),
     ] {
         if on {
             write!(s, " {key}=\"{value}\"").unwrap()
+        }
+    }
+    let proof = f.proofing.as_deref();
+    for (prefix, suffix, tag) in [
+        ("fo", "", proof.and_then(|p| p.latin.as_deref())),
+        (
+            "style",
+            "-complex",
+            proof
+                .and_then(|p| p.complex.as_deref())
+                .or(f.language)
+                .or(f.rtl.then_some("ar")),
+        ),
+        (
+            "style",
+            "-asian",
+            proof.and_then(|p| p.east_asia.as_deref()),
+        ),
+    ] {
+        if let Some(tag) = tag {
+            let (language, country) = tag.split_once(['-', '_']).unwrap_or((tag, "none"));
+            write!(
+                s,
+                r#" {prefix}:language{suffix}="{}" {prefix}:country{suffix}="{}""#,
+                attr(language),
+                attr(country)
+            )
+            .unwrap();
         }
     }
     if f.letter_spacing != 0. {
@@ -1743,6 +1770,7 @@ pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
                 .into_bytes(),
         )
     });
+    crate::properties::odt(&mut parts, doc)?;
     parts.insert(MANIFEST.into(), Arc::from(manifest(&parts)?.into_bytes()));
     let bytes = pack(parts)?;
     if crate::parse(&bytes)?.incomplete() {

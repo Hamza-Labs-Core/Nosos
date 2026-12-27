@@ -12,7 +12,7 @@ These things do not work in this version of Nosos.
 
 - **Replace in notes and comments.** The search finds text there. Replace leaves it as it is.
 - **Tracked changes in a file you save as a new Word file.** Nosos cannot write them. Accept or reject them in the original document first.
-- **Spelling in other languages, and grammar.** Nosos checks the spelling of Arabic and English only. It marks the page on screen, not the headers and notes around it.
+- **Other proofing languages.** Spelling, basic grammar and the small offline thesaurus cover English and Arabic. Other language tags are kept in the document.
 - **Editing linked charts.** Keep their original workbook and use Word to change its data.
 
 ## Tables and objects

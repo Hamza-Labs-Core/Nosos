@@ -6,14 +6,16 @@
 //! typing does not wait. The word lists are read on a thread of their own.
 use super::*;
 use crate::{
-    settings::{keep_words, WORDS_DENIED, WORDS_FULL, WORDS_IN_USE, WORDS_NOT_KEPT},
+    settings::{
+        dictionary_word as plain, keep_both, WORDS_DENIED, WORDS_FULL, WORDS_IN_USE, WORDS_NOT_KEPT,
+    },
     SpellMark, SpellingState,
 };
 use nosos_core::{
     edit::{ParagraphAt, TextMatch},
     Change, SymbolFont,
 };
-use nosos_spell::{letters, words, Language, Tags};
+use nosos_spell::{proofing_words, Language, Tags};
 use std::{
     collections::HashSet,
     sync::Mutex,
@@ -141,6 +143,8 @@ impl Search {
 #[derive(Default)]
 pub(super) struct Spelling {
     off: Option<bool>,
+    local: Option<std::path::PathBuf>,
+    shared: Option<std::path::PathBuf>,
     /// The user's own dictionary, once it was read.
     own: Option<HashSet<String>>,
     /// Words to add to it, or to take out where the second is false, that
@@ -165,14 +169,6 @@ pub(super) struct Spelling {
     pub typing: bool,
 }
 
-/// A word as the user's dictionary keeps it: vowel marks make no difference.
-fn plain(word: &str) -> String {
-    letters(word)
-        .chars()
-        .filter(|c| !matches!(c, '\u{64b}'..='\u{652}' | '\u{670}' | '\u{640}'))
-        .map(|c| if c == '\u{2019}' { '\'' } else { c })
-        .collect()
-}
 fn has(words: &HashSet<String>, word: &str) -> bool {
     !words.is_empty() && {
         let word = plain(word);
@@ -191,6 +187,14 @@ fn paragraph_at(doc: &Document, at: ParagraphAt) -> Option<&Paragraph> {
 /// The words of a paragraph that can be checked, with their languages.
 /// `within` is the part that is wanted; words at its ends are taken whole.
 fn checked(para: &Paragraph, within: Range<usize>) -> Vec<(Range<usize>, String, Language)> {
+    tagged(para, within, false)
+}
+
+pub(super) fn tagged(
+    para: &Paragraph,
+    within: Range<usize>,
+    include_short: bool,
+) -> Vec<(Range<usize>, String, Language)> {
     let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
     let mut from = within.start.min(text.len());
     let mut to = within.end.min(text.len());
@@ -210,7 +214,8 @@ fn checked(para: &Paragraph, within: Range<usize>) -> Vec<(Range<usize>, String,
     let mut run = runs.next();
     let mut end = run.map_or(0, |r| r.text.len());
     let mut out = vec![];
-    for word in words(&text[from..to.max(from)]) {
+    let part = &text[from..to.max(from)];
+    for word in proofing_words(part, include_short) {
         let range = from + word.range.start..from + word.range.end;
         while end <= range.start {
             run = runs.next();
@@ -265,6 +270,15 @@ fn wave(width: f32) -> String {
 }
 
 impl EditorController {
+    /// Only the desktop application opts into the user's dictionary.
+    /// Embedders and headless test windows start with an in-memory list.
+    #[must_use]
+    pub fn with_user_dictionary(mut self) -> Self {
+        self.spelling.local = self.settings.clone();
+        self.spelling.shared = crate::settings::shared_dictionary();
+        self
+    }
+
     /// Check spelling or not, whatever the user chose.
     #[must_use]
     pub fn with_spelling(mut self, on: bool) -> Self {
@@ -283,10 +297,13 @@ impl EditorController {
         !*off
     }
     fn own_words(&mut self) -> &mut HashSet<String> {
-        let settings = self.settings.as_deref();
-        self.spelling
-            .own
-            .get_or_insert_with(|| settings.map_or_else(HashSet::new, crate::settings::words))
+        let local = self.spelling.local.as_deref();
+        let shared = self.spelling.shared.as_deref();
+        self.spelling.own.get_or_insert_with(|| {
+            local.map_or_else(HashSet::new, |folder| {
+                crate::settings::both_words(folder, shared)
+            })
+        })
     }
 
     /// Whether the word is spelled right, or is to be left alone.
@@ -667,8 +684,13 @@ impl EditorController {
         if self.spelling.waiting.is_empty() {
             return Ok(());
         }
-        let kept = match self.settings.as_deref() {
-            Some(folder) => keep_words(folder, &self.spelling.waiting, patience),
+        let kept = match self.spelling.local.as_deref() {
+            Some(folder) => keep_both(
+                folder,
+                self.spelling.shared.as_deref(),
+                &self.spelling.waiting,
+                patience,
+            ),
             None => Err(WORDS_NOT_KEPT),
         };
         match kept {
@@ -682,7 +704,7 @@ impl EditorController {
         self.spelling.waiting.clear();
         self.spelling.told = false;
         self.spelling.denied = 0;
-        let kept = kept.map_err(|_| WORDS_NOT_KEPT)?;
+        let kept = kept.map_err(|e| if e == WORDS_DENIED { WORDS_NOT_KEPT } else { e })?;
         // Another window may have added words since.
         self.spelling.own = Some(kept.words);
         if kept.full {
@@ -720,6 +742,8 @@ impl EditorController {
     pub(super) fn spelling_goes_on(&mut self, next: Spelling) -> Spelling {
         let now = std::mem::take(&mut self.spelling);
         Spelling {
+            local: now.local,
+            shared: now.shared,
             own: now.own,
             waiting: now.waiting,
             told: now.told,
@@ -856,6 +880,7 @@ mod tests {
             proofing: Some(Arc::new(Proofing {
                 latin: latin.map(Into::into),
                 complex: None,
+                east_asia: None,
                 off,
             })),
             ..Default::default()
@@ -891,6 +916,7 @@ mod tests {
         let edit = EditSession::open(&bytes).unwrap();
         let mut controller = EditorController::new(edit, None).unwrap();
         controller.settings = Some(folder.to_owned());
+        controller.spelling.local = Some(folder.to_owned());
         let controller = controller.attach(&ui);
         ui.show().unwrap();
         ui.invoke_focus_editor();
@@ -1148,7 +1174,7 @@ mod tests {
                         let word = format!("word{window}x{i}");
                         // A slow disk is not what this is about.
                         let patience = Duration::from_secs(60);
-                        keep_words(folder, &[(word, true)], patience).unwrap();
+                        crate::settings::keep_words(folder, &[(word, true)], patience).unwrap();
                     }
                 });
             }

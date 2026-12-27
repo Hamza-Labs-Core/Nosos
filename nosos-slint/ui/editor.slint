@@ -17,6 +17,7 @@ import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
+import { CountValues, Languages, Metadata, WritingDialog } from "writing.slint";
 import { TypingForm, TypingPair, TypingDialog } from "typing.slint";
 import { ScaleStrip, TabsDialog, RulerState } from "ruler.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
@@ -371,6 +372,14 @@ export component DocumentEditor inherits Rectangle {
     // The header or footer that is open, and the page setup in its dialog.
     in property <MarginState> margin;
     in-out property <PageForm> page-form <=> page-dialog.form;
+    in-out property <Languages> languages;
+    in-out property <Metadata> metadata;
+    in property <CountValues> totals;
+    in property <CountValues> selected-counts;
+    in property <string> review-word;
+    in property <string> review-rule;
+    in property <[string]> suggestions;
+    in-out property <int> suggestion-index;
     in-out property <TypingForm> typing-form <=> typing-dialog.form;
     in-out property <[TypingPair]> typing-pairs <=> typing-dialog.pairs;
     in-out property <RulerState> ruler;
@@ -682,7 +691,7 @@ export component DocumentEditor inherits Rectangle {
         // What moves the caret shows it, also when it is there already.
         if name == "link" || name == "bookmark-go" || name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
-            || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
+            || name == "next" || name == "previous" || name == "grammar" || name == "thesaurus" || name == "suggestion-use" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
             || name == "art-next" || name == "chapter-drop" || name == "chapter-raise" || name == "chapter-lower" { root.reveal(); }
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
@@ -981,6 +990,12 @@ export component DocumentEditor inherits Rectangle {
         { id: 228, ar: "إيقاف الرسم", en: "Stop drawing" },
         { id: 229, ar: "تحديد الرسم التالي", en: "Select next drawing" },
         { id: 230, ar: "تحديد ضربة الحبر التالية", en: "Select next ink stroke" },
+        { id: 231, ar: "لغة النص…", en: "Text language…" },
+        { id: 232, ar: "تدقيق القواعد…", en: "Check grammar…" },
+        { id: 233, ar: "قاموس المرادفات…", en: "Thesaurus and synonyms…" },
+        { id: 234, ar: "إحصاء الكلمات…", en: "Word count…" },
+        { id: 235, ar: "خصائص المستند…", en: "Document properties…" },
+        { id: 236, ar: "إزالة البيانات الشخصية", en: "Remove personal details" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1215,6 +1230,12 @@ export component DocumentEditor inherits Rectangle {
         { id: "pen-stop", value: "" },
         { id: "art-next", value: "" },
         { id: "art-next", value: "ink" },
+        { id: "text-language", value: "" },
+        { id: "grammar", value: "" },
+        { id: "thesaurus", value: "" },
+        { id: "word-count", value: "" },
+        { id: "properties", value: "" },
+        { id: "remove-personal", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -2759,7 +2780,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2957,6 +2978,28 @@ export component DocumentEditor inherits Rectangle {
             turn(wide) => { root.command("page-turn", wide ? "wide" : "tall"); }
             save => { root.dispatch("page-setup-save",""); }
             cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    private property <bool> writing-open: root.dialog == "text-language" || root.dialog == "properties"
+        || root.dialog == "grammar" || root.dialog == "thesaurus" || root.dialog == "word-count";
+    if root.writing-open: Rectangle {
+        y: 40px; height: root.height - 40px; background: Tokens.scrim;
+        TouchArea {}
+        WritingDialog {
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            width: min(parent.width - 16px, 540px);
+            height: min(parent.height - 12px, root.dialog == "properties" ? 610px : root.dialog == "text-language" ? 410px : root.dialog == "word-count" ? 328px : 274px);
+            mode: root.dialog; ar: root.ar; locked: root.state.read-only || root.update-installing;
+            notice: root.notice;
+            languages <=> root.languages;
+            metadata <=> root.metadata;
+            totals: root.totals;
+            selected-counts: root.selected-counts;
+            review-word: root.review-word;
+            review-rule: root.review-rule;
+            suggestions: root.suggestions;
+            suggestion-index <=> root.suggestion-index;
+            finish(cmd) => { root.dispatch(cmd,""); }
         }
     }
     Rectangle {

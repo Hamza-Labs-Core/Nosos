@@ -12,6 +12,7 @@ bundled-fonts=["nosos-text/bundled-fonts"]
 
 [dependencies]
 nosos-text.workspace=true
+tracing={version="0.1",default-features=false,features=["std"]}
 roxmltree="0.21"
 zip={version="9.9",default-features=false,features=["deflate-flate2-zlib-rs"]}
 

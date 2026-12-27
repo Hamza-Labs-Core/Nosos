@@ -41,7 +41,7 @@ fn edge<'a>(borders: Node<'a>, side: &str) -> Option<Node<'a>> {
 }
 /// The languages that change shaping or justification. Tags differ in case
 /// and separator between producers ("ur-PK", "UR_pk").
-fn language(tag: &str) -> Option<&'static str> {
+pub(crate) fn language(tag: &str) -> Option<&'static str> {
     let code = tag.split(['-', '_']).next().unwrap_or_default();
     ["fa", "ur", "ar"]
         .into_iter()
@@ -523,6 +523,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 if let Some(latin) = tag_of(v) {
                     proofing(f).latin = Some(latin)
                 }
+                if let Some(east) = tag_of(attr(prop, "eastAsia")) {
+                    proofing(f).east_asia = Some(east);
+                }
                 if let Some(complex) = tag_of(attr(prop, "bidi")) {
                     proofing(f).complex = Some(complex)
                 }
@@ -749,6 +752,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 };
                 if let Some(latin) = named("language", "country") {
                     proofing(f).latin = Some(latin)
+                }
+                if let Some(east) = named("language-asian", "country-asian") {
+                    proofing(f).east_asia = Some(east);
                 }
                 if let Some(complex) = named("language-complex", "country-complex") {
                     proofing(f).complex = Some(complex)
@@ -4257,45 +4263,11 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
     if matches!(path, "word/document.xml" | "content.xml") {
-        for name in [
-            "docProps/core.xml",
-            "docProps/app.xml",
-            "docProps/custom.xml",
-            "meta.xml",
-        ] {
-            let Some(data) = parts.get(name) else {
-                continue;
-            };
-            if data.len() > 1024 * 1024 {
-                continue;
-            }
-            let Ok(props) = xml(data) else { continue };
-            for node in props.descendants().filter(|n| n.is_element()) {
-                let key = match tag(node) {
-                    "property" | "user-defined" => attr(node, "name"),
-                    "creator" | "initial-creator" => "author",
-                    "description" => "comments",
-                    "lastModifiedBy" => "lastsavedby",
-                    other => other,
-                };
-                let value = if tag(node) == "property" {
-                    node.first_element_child().and_then(|v| v.text())
-                } else {
-                    node.text()
-                };
-                if let Some(value) = value.filter(|v| !v.trim().is_empty() && v.len() <= 4096) {
-                    reader
-                        .doc
-                        .field_properties
-                        .insert(key.to_lowercase(), value.to_owned());
-                    if key != tag(node) && !matches!(tag(node), "property" | "user-defined") {
-                        reader
-                            .doc
-                            .field_properties
-                            .insert(tag(node).to_lowercase(), value.to_owned());
-                    }
-                }
-            }
+        match crate::properties::read(&parts, word, &mut reader.doc.field_properties) {
+            Ok(p) => reader.doc.properties = p,
+            // Keep editing the document possible, but do not claim that a
+            // package we could not inspect was scrubbed successfully.
+            Err(_) => reader.doc.properties_unreadable = true,
         }
     }
     if word && path == "word/document.xml" && crate::write::legacy_nosos(&parts) {

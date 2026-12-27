@@ -14,6 +14,8 @@ mod captions;
 pub(crate) mod references;
 pub(crate) use captions::note_index;
 mod cells;
+mod counts;
+pub use counts::Counts;
 pub(crate) mod links;
 pub(crate) mod lists;
 mod paste;
@@ -117,6 +119,8 @@ const DEFAULT_SIZE: f32 = 12.;
 /// Partial inline character-formatting update applied across a selection range.
 #[derive(Clone, Debug, Default)]
 pub struct RunFormatPatch {
+    /// Only specified script tags are replaced. Other scripts keep their languages.
+    pub proofing: Option<crate::Proofing>,
     pub border: Option<Option<Border>>,
     pub shade: Option<Option<Color>>,
     pub bold: Option<bool>,
@@ -159,7 +163,8 @@ pub struct RunFormatPatch {
 
 impl RunFormatPatch {
     pub fn is_empty(&self) -> bool {
-        self.border.is_none()
+        self.proofing.is_none()
+            && self.border.is_none()
             && self.shade.is_none()
             && self.bold.is_none()
             && self.italic.is_none()
@@ -190,6 +195,20 @@ impl RunFormatPatch {
     }
 
     pub fn apply_to(&self, f: &mut Format) {
+        if let Some(update) = &self.proofing {
+            let proof = Arc::make_mut(f.proofing.get_or_insert_default());
+            if let Some(tag) = &update.latin {
+                proof.latin = Some(tag.clone());
+            }
+            if let Some(tag) = &update.east_asia {
+                proof.east_asia = Some(tag.clone());
+            }
+            if let Some(tag) = &update.complex {
+                proof.complex = Some(tag.clone());
+                f.language = crate::parse::language(tag);
+            }
+            proof.off = update.off;
+        }
         if let Some(b) = self.bold {
             f.bold = b;
             f.cs_bold = Some(b);
@@ -529,6 +548,7 @@ type MarkerDelta = (usize, Option<(usize, usize, usize)>, String);
 #[derive(Clone, Debug)]
 enum UndoPayload {
     Design(Box<Document>),
+    Properties(Box<crate::properties::Snapshot>),
     Blocks {
         start: usize,
         old_blocks: Vec<Block>,
@@ -564,7 +584,8 @@ impl UndoPayload {
             UndoPayload::Blocks { markers, .. } | UndoPayload::Cells { markers, .. } => {
                 Some(markers)
             }
-            UndoPayload::Design(_)
+            UndoPayload::Properties(_)
+            | UndoPayload::Design(_)
             | UndoPayload::Paragraphs { .. }
             | UndoPayload::Pages(_)
             | UndoPayload::Group(_) => None,
@@ -618,6 +639,7 @@ impl UndoPayload {
             UndoPayload::Design(doc) => approx_document_bytes(doc)
                 .saturating_add(doc.origin.as_ref().map_or(0, |origin| origin.bytes().len()))
                 .min(MAX_HISTORY_BYTES / 2),
+            UndoPayload::Properties(state) => state.bytes(),
             UndoPayload::Pages(pages) => pages.approx_bytes(),
             UndoPayload::Group(group) => group
                 .iter()
@@ -751,6 +773,57 @@ impl EditSession {
             return Err("unsupported document design");
         }
         self.commit_package(next)
+    }
+
+    /// A single undo step, independent of the author's tracked-change name.
+    pub fn set_properties(&mut self, properties: crate::properties::Properties) -> Result<()> {
+        self.ensure_editable()?;
+        if self.doc.properties_unreadable {
+            return Err("invalid XML");
+        }
+        if self.doc.properties == properties {
+            return Ok(());
+        }
+        self.break_typing_coalesce();
+        let mut next = crate::properties::Snapshot {
+            properties,
+            fields: self.doc.field_properties.clone(),
+            edited: true,
+        };
+        for key in self.doc.properties.custom.keys() {
+            next.fields.remove(&key.to_lowercase());
+        }
+        for key in [
+            "title",
+            "subject",
+            "keywords",
+            "keyword",
+            "comments",
+            "description",
+            "author",
+            "creator",
+            "initial-creator",
+            "lastmodifiedby",
+            "lastsavedby",
+            "manager",
+            "company",
+            "revision",
+            "totaltime",
+            "editing-cycles",
+            "editing-duration",
+        ] {
+            next.fields.remove(key);
+        }
+        next.properties.index(&mut next.fields);
+        next.swap(&mut self.doc);
+        self.record_change(UndoPayload::Properties(Box::new(next)), true);
+        Ok(())
+    }
+
+    pub fn remove_personal_details(&mut self) -> Result<()> {
+        let mut next = self.doc.properties.clone();
+        next.remove_personal_details();
+        self.set_properties(next)
     }
 
     pub fn controls(&self) -> Result<Vec<crate::controls::Control>> {
@@ -2548,6 +2621,9 @@ impl EditSession {
                 e.apply_run_format(range, patch)
             });
         }
+        if patch.proofing.is_some() {
+            tracing::debug!("apply text language");
+        }
         if patch.link.is_some() {
             self.check_linked_fields(start, end)?
         }
@@ -3269,7 +3345,10 @@ fn approx_block_bytes(b: &Block) -> usize {
 fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
     Some(match payload {
         // Every page can look different after it.
-        UndoPayload::Design(_) | UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
+        UndoPayload::Design(_)
+        | UndoPayload::Properties(_)
+        | UndoPayload::Pages(_)
+        | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Cells { block, markers, .. } => {
             let mut start = *block;
@@ -3321,6 +3400,10 @@ fn apply_undo_payload(
     payload: UndoPayload,
 ) -> (UndoPayload, Option<EditChange>) {
     match payload {
+        UndoPayload::Properties(mut previous) => {
+            previous.swap(doc);
+            (UndoPayload::Properties(previous), None)
+        }
         UndoPayload::Design(mut previous) => {
             std::mem::swap(doc, &mut *previous);
             *text_bytes = document_text_bytes(doc);

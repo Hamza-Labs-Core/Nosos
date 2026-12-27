@@ -623,6 +623,12 @@ fn ribbon_preserves_quick_commands() {
                 "إيقاف الرسم",
                 "تحديد الرسم التالي",
                 "تحديد ضربة الحبر التالية",
+                "لغة النص…",
+                "تدقيق القواعد…",
+                "قاموس المرادفات…",
+                "إحصاء الكلمات…",
+                "خصائص المستند…",
+                "إزالة البيانات الشخصية",
             ]
         );
         let after: Vec<_> = model
@@ -830,6 +836,12 @@ fn ribbon_preserves_quick_commands() {
                 "Stop drawing",
                 "Select next drawing",
                 "Select next ink stroke",
+                "Text language…",
+                "Check grammar…",
+                "Thesaurus and synonyms…",
+                "Word count…",
+                "Document properties…",
+                "Remove personal details",
             ]
         );
     }

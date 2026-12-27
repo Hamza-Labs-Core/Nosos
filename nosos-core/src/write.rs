@@ -362,9 +362,10 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
     }
     let latin = proof.and_then(|p| p.latin.as_deref());
     let complex = proof.and_then(|p| p.complex.as_deref()).or(f.language);
-    if latin.or(complex).is_some() {
+    let east = proof.and_then(|p| p.east_asia.as_deref());
+    if latin.or(complex).or(east).is_some() {
         inner.push_str("<w:lang");
-        for (name, lang) in [("val", latin), ("bidi", complex)] {
+        for (name, lang) in [("val", latin), ("bidi", complex), ("eastAsia", east)] {
             if let Some(lang) = lang {
                 inner.push_str(&format!(" w:{name}=\""));
                 escape_xml_attr(lang, &mut inner);
@@ -1590,6 +1591,7 @@ fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     let bytes = crate::patch::pages::decorate(serialize(doc)?, doc)?;
     let bytes = crate::patch::pages::footnotes(bytes, doc)?;
+    let bytes = crate::properties::docx(bytes, doc)?;
     let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
     if doc.blocks.iter().any(|b| match b {
         crate::Block::Paragraph(p) => marked(p),
