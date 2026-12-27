@@ -62,6 +62,7 @@ mod paragraphs;
 mod pictures;
 mod replace;
 mod review;
+mod research;
 mod security;
 mod selection;
 mod spelling;
@@ -788,6 +789,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "This form field is inside a link, which the file writes around the whole field. Select all of the field to change its link.",
         ),
         "comment added"=>("أُضيف تعليق للمستند. احفظ وأعد الفتح لقراءته.","Document comment added. Save and reopen to read it."),
+        "invalid reference or equation"=>("تحقق من المعادلة أو الحقل ومن موضع المؤشر في مستند Word.","Check the expression, entry and insertion point in the Word document."),
+        "invalid bibliography"=>("تحقق من مسار الملف والعناوين ومعرّفات المصادر الفريدة.","Check the file path, titles and unique source tags."),
         "invalid document comment"=>("أدخل تعليقًا قصيرًا.","Enter a short comment."),
         "wrong password" => ("كلمة المرور غير صحيحة. حاول مجددًا.","Incorrect password. Try again."),
         "password required" => ("أدخل كلمة مرور من ١ إلى ٢٥٥ وحدة UTF-16.","Enter a password of 1–255 UTF-16 units."),
@@ -1678,6 +1681,10 @@ impl EditorController {
                             "blocked editor command while update installation is in progress"
                         );
                     }
+                    return;
+                }
+                if cmd == "math-preview" {
+                    research::preview(&ui, arg == "gallery");
                     return;
                 }
                 if cmd == "review" {
@@ -4387,6 +4394,11 @@ impl EditorController {
             }
             "accessibility" => {}
             "access-go" | "access-fix" => self.access_action(ui, cmd == "access-fix")?,
+            "research" | "research-action" => {
+                let result = self.research_command(ui, cmd == "research", arg);
+                tracing::info!(action = arg, success = result.is_ok(), "Word reference or equation command");
+                result?;
+            }
             "controls" | "control-select" | "control-save" | "control-insert" => {
                 self.form_control(ui, cmd)?
             }
@@ -4574,7 +4586,14 @@ impl EditorController {
                 }
                 let ar = ui.get_ui_rtl();
                 if cmd == "references-update" {
-                    self.edit.update_references()?;
+                    if self.edit.document().origin.is_some() && !self.in_margin() {
+                        self.edit.edit_together(|e| {
+                            e.update_references()?;
+                            e.refresh_listings()
+                        })?;
+                    } else {
+                        self.edit.update_references()?;
+                    }
                     if let Ok(text) = self.text() {
                         let mut offset = pos.offset.min(text.len());
                         while !text.is_char_boundary(offset) {

@@ -14,6 +14,7 @@ pub struct Equation {
     rules: Vec<([f32; 2], [f32; 2])>,
     words: [String; 2],
     pub(crate) odf: Option<String>,
+    pub(crate) input: Option<(String, bool, bool)>,
 }
 
 impl Equation {
@@ -50,6 +51,13 @@ impl Equation {
         let mut b = ctx.build(n);
         if b.width <= 0. || b.cost() == 0 {
             return None;
+        }
+        if odf.is_none() && matches!(n.tag_name().name(), "oMath" | "oMathPara") {
+            b.input = Some((
+                crate::scholar::math::linear(n),
+                rtl,
+                n.has_tag_name("oMathPara"),
+            ));
         }
         b.odf = odf;
         b.words[0].insert_str(0, "Equation ");

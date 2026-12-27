@@ -25,6 +25,7 @@ pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
 pub(crate) mod pages;
+pub mod scholar;
 mod styled;
 mod tables;
 use std::{

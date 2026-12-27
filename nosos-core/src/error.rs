@@ -37,6 +37,8 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("invalid form control", ErrorKind::Unsupported),
     ("protected settings require Word", ErrorKind::Unsupported),
     ("invalid document comment", ErrorKind::Other),
+    ("invalid reference or equation", ErrorKind::Other),
+    ("invalid bibliography", ErrorKind::Other),
     // Limit
     ("XML limit", ErrorKind::Limit),
     ("cell text exceeds 128 KiB layout limit", ErrorKind::Limit),

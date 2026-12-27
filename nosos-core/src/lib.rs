@@ -14,7 +14,7 @@ mod numbering;
 mod package;
 mod parse;
 mod patch;
-pub use patch::controls;
+pub use patch::{controls, scholar};
 pub mod plain;
 pub mod review;
 pub mod rtf;
@@ -95,7 +95,7 @@ pub struct BookmarkBoundary {
 #[derive(Clone, Debug, Default)]
 pub struct Format {
     pub anchors: Option<Arc<Vec<BookmarkBoundary>>>,
-    /// Read-only formula occupying a single object replacement character.
+    /// An editable formula occupying a single object replacement character.
     pub equation: Option<Arc<Equation>>,
     /// The sign that [`Sign::shown`] is in this text. Any other character in
     /// it is what it is.
@@ -630,6 +630,7 @@ pub enum Block {
 }
 #[derive(Clone, Debug)]
 pub struct Section {
+    pub notes: [scholar::NoteOptions; 2],
     pub first: bool,
     pub even: bool,
     pub headers: [Option<String>; 3],
@@ -687,6 +688,7 @@ impl Section {
 impl Default for Section {
     fn default() -> Self {
         Self {
+            notes: scholar::default_notes(),
             first: false,
             even: false,
             headers: Default::default(),

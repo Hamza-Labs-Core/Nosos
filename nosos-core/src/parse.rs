@@ -299,7 +299,7 @@ impl crate::ListStyle {
     }
 }
 
-fn number(n: usize, kind: &str) -> String {
+pub(crate) fn number(n: usize, kind: &str) -> String {
     let alphabet = match kind {
         "lowerLetter" | "upperLetter" => "abcdefghijklmnopqrstuvwxyz",
         "arabicAbjad" => "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
@@ -2719,6 +2719,7 @@ impl<'a> Reader<'a> {
     fn section(&mut self, n: Node<'_>) -> Section {
         let old = std::mem::take(&mut self.doc.section);
         self.doc.section.even = old.even;
+        self.doc.section.notes = crate::scholar::read_notes(n, old.notes.clone());
         self.metadata_section(n);
         let mut section = std::mem::replace(&mut self.doc.section, old);
         if let Some(m) = child(n, "pgMar") {
@@ -3696,14 +3697,14 @@ pub(crate) fn part_rels(path: &str) -> String {
     }
 }
 /// One argument of a field instruction.
-enum Token {
+pub(crate) enum Token {
     Switch(char),
     Text(String),
 }
 /// Split a field instruction the way Word does: arguments are separated by
 /// spaces unless quoted, a backslash escapes a backslash or a quote, and a
 /// backslash followed by one other character is a switch.
-fn field_tokens(instruction: &str) -> Vec<Token> {
+pub(crate) fn field_tokens(instruction: &str) -> Vec<Token> {
     let mut out = vec![];
     let mut chars = instruction.chars().peekable();
     while let Some(&c) = chars.peek() {
@@ -4059,6 +4060,10 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             .iter()
             .map(|tree| tree.root_element())
             .find(|root| tag(*root) == "settings");
+        if let Some(s) = settings {
+            reader.doc.section.notes =
+                crate::scholar::read_notes(s, crate::scholar::default_notes());
+        }
         let part = primary
             .iter()
             .flat_map(|rels| rels.descendants())
@@ -4165,6 +4170,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         } else {
             let mut last = Section {
                 even: reader.doc.section.even,
+                notes: reader.doc.section.notes.clone(),
                 ..Default::default()
             };
             reader.inherit(&mut last);
@@ -4390,6 +4396,9 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     let mut seen = std::collections::HashSet::new();
     reader.doc.external.retain(|url| seen.insert(url.clone()));
     reader.doc.undrawn = reader.undrawn;
+    if word {
+        crate::scholar::renumber(&mut reader.doc, &mut reader.trace);
+    }
     Ok((reader.doc, reader.trace))
 }
 

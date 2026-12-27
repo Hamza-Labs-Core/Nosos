@@ -711,7 +711,7 @@ impl EditSession {
         self.commit_package(Self::from_document(next))
     }
 
-    fn commit_package(&mut self, next: Self) -> Result<()> {
+    pub(crate) fn commit_package(&mut self, next: Self) -> Result<()> {
         next.ensure_editable()?;
         self.break_typing_coalesce();
         self.word_count = next.word_count;

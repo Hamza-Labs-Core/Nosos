@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Button, CheckBox, ComboBox, LineEdit, SpinBox } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+
+export struct ResearchForm {
+    mode: string, choice: int, note-kind: int, number-style: int, start: int, restart: int, place: int,
+    tag: string, author: string, title: string, year: string, publisher: string,
+    journal: string, source-kind: int, style: int, bib-file: string,
+    subentry: string, cross: string, columns: int, category: int,
+    formula: string, rtl: bool, display: bool, gallery: int,
+}
+
+component Label inherits Text {
+    color: Tokens.ink-body; font-size: 13px; vertical-alignment: center;
+    horizontal-alignment: Tokens.rtl ? right : left;
+}
+
+// The native text controls and the gallery share one keyboard route. Arrow
+// keys select a structure, Enter inserts it and returns focus to the formula.
+component MathInput inherits VerticalLayout {
+    in-out property <ResearchForm> form;
+    in property <image> preview;
+    in property <string> description;
+    callback run(string);
+    private property <bool> ar: Tokens.rtl;
+    private property <[string]> samples: ["a⁄b", "√x", "x²", "xᵢ", "∑", "∫", "▦", "π", "∞", "±", "≤", "≥", "جا", "جتا", "ظا", "لو", "نها", "س"];
+    private property <[string]> labels: root.ar
+        ? ["كسر", "جذر تربيعي", "أس", "مؤشر سفلي", "مجموع", "تكامل", "مصفوفة", "باي", "ما لا نهاية", "زائد أو ناقص", "أصغر أو يساوي", "أكبر أو يساوي", "جيب", "جيب التمام", "ظل", "لوغاريتم", "نهاية", "سين"]
+        : ["Fraction", "Square root", "Power", "Subscript", "Sum", "Integral", "Matrix", "Pi", "Infinity", "Plus or minus", "Less than or equal", "Greater than or equal", "Arabic sine", "Arabic cosine", "Arabic tangent", "Arabic logarithm", "Arabic limit", "Arabic x"];
+    function add(index: int) {
+        root.form.gallery = index;
+        root.run("gallery");
+        input.focus();
+        input.set-selection-offsets(100000,100000);
+    }
+    spacing: 7px;
+    Label { text: root.ar ? "اكتب بصيغة LaTeX أو UnicodeMath ثم اضغط ↓ لاختيار بنية" : "Type LaTeX or UnicodeMath. Press ↓ to browse structures."; }
+    Rectangle {
+        height: 40px; background: Tokens.base; border-color: input.has-focus ? Tokens.focus : Tokens.border-control;
+        border-width: 1px; border-radius: 6px;
+        input := TextInput {
+            x: 8px; width: parent.width - 16px; text <=> root.form.formula; single-line: true;
+            accessible-role: text-input; accessible-label: root.ar ? "نص المعادلة" : "Equation input";
+            color: Tokens.ink; font-size: 16px; vertical-alignment: center;
+            horizontal-alignment: root.form.rtl ? right : left;
+            init => { self.focus(); self.select-all(); }
+            edited => { root.run("preview"); }
+            accepted => { root.run("apply-equation"); }
+            key-pressed(e) => {
+                if e.text == Key.DownArrow { gallery.focus(); return accept; }
+                return reject;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        CheckBox { text: root.ar ? "من اليمين إلى اليسار" : "Right to left"; checked <=> root.form.rtl; toggled => { root.run("preview"); } }
+        CheckBox { text: root.ar ? "معادلة مستقلة" : "Display equation"; checked <=> root.form.display; }
+    }
+    Rectangle {
+        height: 112px; background: white; border-radius: 6px;
+        Image { x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+            source: root.preview; image-fit: contain; accessible-role: image; accessible-label: root.description; }
+    }
+    Label { text: root.description; overflow: elide; }
+    gallery := FocusScope {
+        height: 120px;
+        accessible-role: list; accessible-label: root.ar ? "البنى والرموز الرياضية" : "Structures and symbols";
+        accessible-value: root.labels[root.form.gallery];
+        key-pressed(e) => {
+            let pick = root.form.gallery;
+            if e.text == Key.UpArrow && pick < 6 { input.focus(); return accept; }
+            if e.text == Key.Return || e.text == " " { root.add(pick); return accept; }
+            let next = root.ar ? Key.LeftArrow : Key.RightArrow;
+            let prev = root.ar ? Key.RightArrow : Key.LeftArrow;
+            if e.text == next || e.text == prev || e.text == Key.DownArrow || e.text == Key.UpArrow {
+                root.form.gallery = clamp(pick + (e.text == next ? 1 : e.text == prev ? -1 : e.text == Key.DownArrow ? 6 : -6), 0, root.samples.length - 1);
+                return accept;
+            }
+            return reject;
+        }
+        for sample[i] in root.samples: Rectangle {
+            x: (root.ar ? 5 - mod(i,6) : mod(i,6)) * parent.width / 6; y: floor(i / 6) * 40px;
+            width: parent.width / 6 - 4px; height: 36px; border-radius: 6px;
+            border-color: Tokens.focus; border-width: gallery.has-focus && root.form.gallery == i ? 2px : 0px;
+            background: root.form.gallery == i || tap.has-hover ? Tokens.accent-soft : Tokens.base;
+            accessible-role: list-item; accessible-label: root.labels[i]; accessible-item-index: i;
+            accessible-item-selectable: true; accessible-item-selected: root.form.gallery == i;
+            accessible-action-default => { root.add(i); }
+            Text { text: sample; color: Tokens.ink; font-size: 18px; vertical-alignment: center; horizontal-alignment: center; }
+            tap := TouchArea { clicked => { root.add(i); } }
+        }
+    }
+    Label { text: root.labels[root.form.gallery]; }
+    Button { primary: true; text: root.ar ? "تطبيق المعادلة" : "Apply equation"; clicked => { root.run("apply-equation"); } }
+}
+
+export component ResearchDialog inherits FocusScope {
+    in property <string> mode;
+    in-out property <ResearchForm> form;
+    in property <[string]> choices;
+    in property <image> preview;
+    in property <string> description;
+    in property <string> notice;
+    callback run(string);
+    private property <bool> ar: Tokens.rtl;
+    private property <bool> endnotes: root.form.note-kind == 1;
+    private property <bool> legal: root.mode == "authorities";
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape { root.run("cancel"); return accept; }
+        return reject;
+    }
+    Rectangle {
+        background: Tokens.scrim;
+        TouchArea { clicked => { root.run("cancel"); } }
+        Rectangle {
+            width: min(600px, parent.width - 20px);
+            height: min(parent.height - 10px, root.mode == "equation" ? 546px : root.mode == "sources" ? 496px : 400px);
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            background: Tokens.popover; border-radius: 10px;
+            accessible-role: groupbox; accessible-label: heading.text;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px; spacing: 8px;
+                heading := Label {
+                    font-weight: 600; color: Tokens.ink; font-size: 15px;
+                    text: root.mode == "equation" ? (root.ar ? "إدراج معادلة أو تحريرها" : "Insert or edit an equation")
+                        : root.mode == "notes" ? (root.ar ? "الحواشي السفلية والختامية" : "Footnotes and endnotes")
+                        : root.mode == "sources" ? (root.ar ? "إدارة المصادر والاستشهادات" : "Sources and citations")
+                        : root.legal ? (root.ar ? "جدول المراجع القانونية" : "Table of authorities") : (root.ar ? "فهرس الموضوعات" : "Index");
+                }
+                if root.mode == "equation": MathInput {
+                    form <=> root.form; preview: root.preview; description: root.description;
+                    run(action) => { root.run(action); }
+                }
+                if root.mode == "notes": VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ComboBox { accessible-label: root.ar ? "نوع الحاشية" : "Note type"; init => { self.focus(); }
+                            model: root.ar ? ["حاشية سفلية", "حاشية ختامية"] : ["Footnote", "Endnote"];
+                            current-index <=> root.form.note-kind; selected(v) => { root.run("note-type"); } }
+                        ComboBox { accessible-label: root.ar ? "موضع الحاشية" : "Placement"; current-index <=> root.form.place;
+                            model: root.endnotes ? (root.ar ? ["نهاية المستند", "نهاية المقطع"] : ["End of document", "End of section"])
+                                : (root.ar ? ["أسفل الصفحة", "تحت النص"] : ["Bottom of page", "Beneath text"]); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ComboBox { accessible-label: root.ar ? "نسق الأرقام" : "Number format"; current-index <=> root.form.number-style;
+                            model: ["1, 2, 3", "i, ii, iii", "I, II, III", "a, b, c", "A, B, C", "* † ‡ §", "١، ٢، ٣", "أ، ب، ج", "أ، ب، ت"]; }
+                        Label { text: root.ar ? "البدء من" : "Start at"; }
+                        SpinBox { minimum: 1; maximum: 32767; value <=> root.form.start; accessible-label: root.ar ? "البدء من" : "Start at"; }
+                        ComboBox { accessible-label: root.ar ? "إعادة الترقيم" : "Restart numbering"; current-index <=> root.form.restart;
+                            model: root.ar ? ["مستمر", "كل مقطع", "كل صفحة"] : ["Continuous", "Each section", "Each page"]; }
+                    }
+                    Button { text: root.ar ? "تطبيق على المستند" : "Apply to document"; clicked => { root.run("note-format"); } }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { text <=> root.form.title; placeholder-text: root.ar ? "نص الحاشية الجديدة" : "New note text"; accessible-label: self.placeholder-text; }
+                        Button { text: root.ar ? "إدراج" : "Insert note"; clicked => { root.run("note-insert"); } }
+                    }
+                    ComboBox { accessible-label: root.ar ? "الحاشية المطلوب تحويلها" : "Note to convert";
+                        model: root.choices; current-index <=> root.form.choice; enabled: root.choices.length > 0; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { enabled: root.choices.length > 0; text: root.endnotes ? (root.ar ? "تحويل إلى سفلية" : "Convert to footnote") : (root.ar ? "تحويل إلى ختامية" : "Convert to endnote"); clicked => { root.run("note-one"); } }
+                        Button { enabled: root.choices.length > 0; text: root.ar ? "تحويل الكل" : "Convert all"; clicked => { root.run("note-all"); } }
+                    }
+                }
+                if root.mode == "sources": VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ComboBox { init => { self.focus(); } model: root.choices; current-index <=> root.form.choice;
+                            accessible-label: root.ar ? "المصادر" : "Sources"; selected(v) => { root.run("source-select"); } }
+                        ComboBox { model: ["APA", "MLA", "Chicago", "IEEE"]; current-index <=> root.form.style; accessible-label: root.ar ? "نمط الاستشهاد" : "Citation style"; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { text <=> root.form.tag; enabled: root.form.choice == 0; placeholder-text: root.ar ? "معرّف المصدر" : "Source tag"; accessible-label: self.placeholder-text; }
+                        ComboBox { accessible-label: root.ar ? "نوع المصدر" : "Source type"; current-index <=> root.form.source-kind;
+                            model: root.ar ? ["كتاب", "مقالة", "تقرير", "موقع", "آخر"] : ["Book", "Journal article", "Report", "Website", "Other"]; }
+                        LineEdit { text <=> root.form.year; placeholder-text: root.ar ? "السنة" : "Year"; accessible-label: self.placeholder-text; }
+                    }
+                    LineEdit { text <=> root.form.author; placeholder-text: root.ar ? "المؤلف (اللقب، الاسم)" : "Author (Last, First and Last, First)"; accessible-label: self.placeholder-text; }
+                    LineEdit { text <=> root.form.title; placeholder-text: root.ar ? "العنوان" : "Title"; accessible-label: self.placeholder-text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { text <=> root.form.publisher; placeholder-text: root.ar ? "الناشر" : "Publisher"; accessible-label: self.placeholder-text; }
+                        LineEdit { text <=> root.form.journal; placeholder-text: root.ar ? "المجلة" : "Journal"; accessible-label: self.placeholder-text; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: root.ar ? "حفظ المصدر" : "Save source"; clicked => { root.run("source-save"); } }
+                        Button { enabled: root.form.choice > 0; text: root.ar ? "حذف المصدر" : "Delete source"; clicked => { root.run("source-delete"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { text <=> root.form.bib-file; placeholder-text: root.ar ? "مسار ملف ‎.bib" : "Path to a .bib file"; accessible-label: self.placeholder-text; }
+                        Button { text: root.ar ? "استيراد BibTeX" : "Import BibTeX"; clicked => { root.run("source-import"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { enabled: root.form.choice > 0; text: root.ar ? "إدراج استشهاد" : "Insert citation"; clicked => { root.run("cite"); } }
+                        Button { text: root.ar ? "إنشاء المراجع أو تحديثها" : "Build or update bibliography"; clicked => { root.run("bibliography"); } }
+                    }
+                }
+                if root.mode == "index" || root.legal: VerticalLayout {
+                    spacing: 8px;
+                    LineEdit { init => { self.focus(); } text <=> root.form.title; accessible-label: self.placeholder-text;
+                        placeholder-text: root.legal ? (root.ar ? "المرجع القانوني" : "Legal citation") : (root.ar ? "المدخل الرئيسي" : "Main entry"); }
+                    if !root.legal: LineEdit { text <=> root.form.subentry; placeholder-text: root.ar ? "مدخل فرعي اختياري" : "Subentry (optional)"; accessible-label: self.placeholder-text; }
+                    if !root.legal: LineEdit { text <=> root.form.cross; placeholder-text: root.ar ? "إحالة مثل انظر الكتاب" : "Cross-reference, e.g. See Book"; accessible-label: self.placeholder-text; }
+                    if root.legal: ComboBox { accessible-label: root.ar ? "الفئة" : "Category"; current-index <=> root.form.category;
+                        model: root.ar ? ["القضايا", "التشريعات", "مراجع أخرى", "القواعد", "المؤلفات القانونية", "اللوائح", "النصوص الدستورية"] : ["Cases", "Statutes", "Other authorities", "Rules", "Treatises", "Regulations", "Constitutional provisions"]; }
+                    Button { text: root.ar ? "وضع علامة" : "Mark entry"; clicked => { root.run(root.legal ? "mark-ta" : "mark-xe"); } }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if !root.legal: Label { text: root.ar ? "الأعمدة" : "Columns"; }
+                        if !root.legal: SpinBox { accessible-label: root.ar ? "الأعمدة" : "Columns"; minimum: 1; maximum: 4; value <=> root.form.columns; }
+                        Button { text: root.ar ? "إنشاء الجدول أو تحديثه" : "Build or update list"; clicked => { root.run(root.legal ? "toa" : "build-index"); } }
+                    }
+                }
+                Label { text: root.notice; overflow: elide; color: Tokens.accent-ink; }
+                Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.run("cancel"); } }
+            }
+        }
+    }
+}
