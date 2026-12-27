@@ -92,8 +92,18 @@ pub struct Page {
     /// The items that draw the header (first) and the footer: those behind
     /// the text, and the others.
     aside: [[Range<usize>; 2]; 2],
+    // Only a table continued from the previous page can have a copy here.
+    repeated: Option<(Rect, Range<usize>)>,
 }
 impl Page {
+    /// Paint-only table heading. Ignore pointer input inside this rectangle.
+    pub fn repeated_header(&self) -> Option<Rect> {
+        self.repeated.as_ref().map(|r| r.0)
+    }
+    /// These items have no corresponding editable text lines.
+    pub fn repeated_items(&self) -> Range<usize> {
+        self.repeated.as_ref().map_or(0..0, |r| r.1.clone())
+    }
     pub fn hit(&self, x: f32, y: f32) -> nosos_text::Caret {
         // The row comes first: a point below the last line belongs to that
         // line, however short it is, and a point past a line's end to that
@@ -1626,6 +1636,10 @@ impl<'a> Pager<'a> {
         }
         if !self.behind.is_empty() {
             let moved = self.behind.len();
+            if let Some((_, range)) = &mut self.page().repeated {
+                range.start += moved;
+                range.end += moved;
+            }
             for [_, front] in &mut self.page().aside {
                 *front = front.start + moved..front.end + moved
             }
@@ -2054,6 +2068,7 @@ impl<'a> Pager<'a> {
             lines: vec![],
             text: String::new(),
             aside: Default::default(),
+            repeated: None,
         });
         self.page_lines.push(vec![]);
         self.page_starts.push(PageStart {
@@ -3070,6 +3085,13 @@ impl<'a> Pager<'a> {
         self.before_applied = false;
         self.skip_next_before = false;
         self.below_bands();
+        let heads = crate::table::header_rows(rows);
+        let mut header = Vec::<Item>::new();
+        let mut header_top = None;
+        let mut header_height = 0.;
+        let mut header_glyphs = 0;
+        let mut header_points = 0;
+        let mut table_page = self.pages.len();
         for (ri, cells) in rows.iter().enumerate() {
             let Some(first) = cells.first() else { continue };
             self.budget += cells.len() * 4;
@@ -3201,6 +3223,40 @@ impl<'a> Pager<'a> {
                         self.reserve_notes(row, &part.cell.paragraphs[*paragraph])?
                     }
                 }
+                // Decide only after forced breaks, exclusions and footnotes.
+                // Never start another page to make a copy fit. The next
+                // fragment must still be able to consume its first line.
+                if table_page != self.pages.len() && ri >= heads && !header.is_empty() {
+                    let bottom = self.y + header_height;
+                    let required = bottom + need + if single { under } else { 0. };
+                    if required <= self.bottom
+                        && self.page_glyphs + header_glyphs + glyphs <= PAGE_GLYPHS
+                        && !self
+                            .exclusions
+                            .iter()
+                            .any(|&(a, b)| self.y < b && required > a)
+                    {
+                        let bounds = Rect {
+                            x: self.left,
+                            y: self.y,
+                            w: self.width,
+                            h: header_height,
+                        };
+                        let page = self.page();
+                        let start = page.items.len();
+                        page.items.extend(header.iter().cloned().map(|mut item| {
+                            story::lower(&mut item, bounds.y - header_top.unwrap_or(bounds.y));
+                            item
+                        }));
+                        page.repeated = Some((bounds, start..page.items.len()));
+                        self.y = bottom;
+                        self.page_glyphs += header_glyphs;
+                        self.budget += header.len() + header_glyphs;
+                        self.points += header_points;
+                    }
+                }
+                table_page = self.pages.len();
+                let items_start = self.page().items.len();
                 let y = self.y;
                 // Fill the cells evenly, each with its own rows, for as long
                 // as they fit.
@@ -3335,6 +3391,25 @@ impl<'a> Pager<'a> {
                         )?;
                         top_edge = below;
                     }
+                }
+                // Keep the actual paint order, including merged edges, inner
+                // tables and rotated glyph origins. No body lines are copied.
+                if ri < heads && heads < rows.len() {
+                    if header_height + h < self.section.height {
+                        let offset = *header_top.get_or_insert(y) + header_height - y;
+                        for mut item in self.page().items[items_start..].iter().cloned() {
+                            match &item {
+                                Item::Glyphs { glyphs, .. } => header_glyphs += glyphs.len(),
+                                Item::Path { commands, .. } => header_points += commands.len(),
+                                _ => {}
+                            }
+                            story::lower(&mut item, offset);
+                            header.push(item);
+                        }
+                    } else {
+                        header.clear();
+                    }
+                    header_height += h;
                 }
                 first_part = false;
                 self.placed = true;

@@ -1484,8 +1484,8 @@ impl<'a> Saver<'a> {
         let table = table.ok_or("the document uses markup that cannot be edited safely")?;
         for (before, after) in read.iter().zip(new) {
             if let (Some(a), Some(b)) = (before.first(), after.first()) {
-                if b.header_row && !a.header_row {
-                    self.mark_header(a)?;
+                if b.header_row != a.header_row {
+                    self.mark_header(a, b.header_row)?;
                 }
             }
         }
