@@ -691,6 +691,7 @@ fn ribbon_preserves_quick_commands() {
                 "Object: Bring forward",
                 "Object: Send backward",
                 "Object: Send to back",
+                "Select Similar Formatting",
                 "Insert the number of pages in this section",
                 "Section break and page numbering…",
             ]

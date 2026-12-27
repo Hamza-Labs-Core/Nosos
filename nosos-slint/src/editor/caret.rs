@@ -466,9 +466,11 @@ impl EditorController {
         let chosen = Some(chosen)
             .filter(|anchor| !extend && *anchor != self.cursor.range.focus)
             .and_then(|at| {
-                let row =
-                    self.layout
-                        .find_line_for_cursor(at.block, self.cursor.cell, at.offset)?;
+                let row = self.layout.find_line_for_cursor(
+                    at.block,
+                    self.cursor.start_cell(),
+                    at.offset,
+                )?;
                 Some(rows.spot(row, at.offset))
             });
         let (to, left_down) = match (cmd, chosen) {
