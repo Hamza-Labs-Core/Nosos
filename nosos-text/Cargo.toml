@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos-text"
-version = "0.1.70"
+version = "0.1.71"
 edition="2021"
 rust-version="1.95"
 
@@ -17,7 +17,7 @@ unicode-bidi="0.3"
 unicode-linebreak="0.1"
 unicode-segmentation="1"
 unicode-joining-type="1"
-hyphenation={version="0.8",features=["embed_all"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fontdb={version="0.24",default-features=false,features=["fs","memmap"]}
+hyphenation={version="0.8",features=["embed_all"]}

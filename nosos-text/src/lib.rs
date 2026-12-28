@@ -48,6 +48,7 @@ pub enum Affinity {
     #[default]
     Downstream,
 }
+#[cfg(not(target_arch = "wasm32"))]
 use hyphenation::{Hyphenator, Language, Load, Standard};
 pub use rustybuzz::ttf_parser;
 use rustybuzz::{Direction, Face, ShapePlan, UnicodeBuffer};
@@ -1229,6 +1230,7 @@ fn ltr_runs(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
     out
 }
 /// Normalize a proofing tag without keeping document strings in the registry.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn hyphen_language(tag: &str) -> &'static str {
     let code = tag.to_ascii_lowercase().replace('_', "-");
     let primary = code.split('-').next().unwrap_or_default();
@@ -1243,11 +1245,93 @@ pub fn hyphen_language(tag: &str) -> &'static str {
     }
 }
 
+/// Normalize a proofing tag on wasm32 without embedding desktop hyphenation corpora.
+#[cfg(target_arch = "wasm32")]
+pub fn hyphen_language(tag: &str) -> &'static str {
+    let code = tag.to_ascii_lowercase().replace('_', "-");
+    let primary = code.split('-').next().unwrap_or_default();
+    match code.as_str() {
+        "en-gb" => "en-gb",
+        _ => match primary {
+            "en" => "en-us",
+            "de" => "de-1996",
+            "el" => "el-monoton",
+            "af" => "af",
+            "be" => "be",
+            "bg" => "bg",
+            "bn" => "bn",
+            "ca" => "ca",
+            "cop" => "cop",
+            "cs" => "cs",
+            "cu" => "cu",
+            "cy" => "cy",
+            "da" => "da",
+            "es" => "es",
+            "et" => "et",
+            "eu" => "eu",
+            "fi" => "fi",
+            "fr" => "fr",
+            "fur" => "fur",
+            "ga" => "ga",
+            "gl" => "gl",
+            "grc" => "grc",
+            "gu" => "gu",
+            "hi" => "hi",
+            "hr" => "hr",
+            "hsb" => "hsb",
+            "hu" => "hu",
+            "hy" => "hy",
+            "ia" => "ia",
+            "id" => "id",
+            "is" => "is",
+            "it" => "it",
+            "ka" => "ka",
+            "kn" => "kn",
+            "la" => "la",
+            "lt" => "lt",
+            "lv" => "lv",
+            "ml" => "ml",
+            "mn" => "mn",
+            "mr" => "mr",
+            "mul" => "mul",
+            "nb" => "nb",
+            "nl" => "nl",
+            "nn" => "nn",
+            "oc" => "oc",
+            "or" => "or",
+            "pa" => "pa",
+            "pl" => "pl",
+            "pms" => "pms",
+            "pt" => "pt",
+            "rm" => "rm",
+            "ro" => "ro",
+            "ru" => "ru",
+            "sa" => "sa",
+            "sh" => "sh",
+            "sk" => "sk",
+            "sl" => "sl",
+            "sv" => "sv",
+            "ta" => "ta",
+            "te" => "te",
+            "th" => "th",
+            "tk" => "tk",
+            "tr" => "tr",
+            "uk" => "uk",
+            "zh" => "zh",
+            _ => "und",
+        },
+    }
+}
+
 fn arabic_letter(c: char) -> bool {
     matches!(c as u32, 0x600..=0x6ff | 0x750..=0x77f | 0x870..=0x8ff | 0xfb50..=0xfdff |
         0xfe70..=0xfeff | 0x10ec0..=0x10eff | 0x1ee00..=0x1eeff)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn dictionary_breaks(_p: &Paragraph<'_>, _breaks: &mut [u8]) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn dictionary_breaks(p: &Paragraph<'_>, breaks: &mut [u8]) {
     // The finite set of embedded dictionaries is loaded only as encountered.
     thread_local! {
