@@ -79,7 +79,7 @@ Press <kbd>Ctrl+Z</kbd> once to undo.
 3. Press <kbd>Enter</kbd>, or click the font.
 
 - **All text**, **Latin** and **Arabic** set which part of the text takes the font. In a text with both, each can have its own font and its own size. For **Arabic**, the list has only fonts with Arabic letters.
-- When a file names a font this computer does not have, a mark stands before its name in the font box, and the text is shown in another font. The file keeps the name, so the text looks right on a computer that has the font.
+- When a file names a font this computer does not have, a mark stands before its name in the font box, and the text is shown in another font. The file keeps the name, so the text looks right on a computer that has the font. The same is done with a font file that is too large to use (over 96 MB), and the panel says so.
 - You can also type the name of a font this computer does not have, and press <kbd>Enter</kbd>.
 - If you install the font Tashkeel Kitab, it draws vowel marks by itself. They are suggestions and can be wrong. They are not part of the text, so another font shows the text without them.
 

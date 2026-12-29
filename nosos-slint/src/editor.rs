@@ -5641,6 +5641,7 @@ impl EditorController {
         let arabic = self.in_arabic(&run);
         let (font, size) = Self::font_of(&run, arabic);
         let shown = nosos_text::Font::stand_in(&font, arabic);
+        state.font_large = shown.is_some() && nosos_text::Font::too_large(&font);
         state.font_shown = shown.unwrap_or_default().into();
         state.font = font.as_str().into();
         state.size = size;

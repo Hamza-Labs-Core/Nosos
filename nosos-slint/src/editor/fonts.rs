@@ -56,6 +56,7 @@ impl slint::Model for Rows {
             },
             recent: *recent,
             missing: *missing,
+            large: Font::too_large(&font.name),
         };
         self.drawn.borrow_mut().insert(row, shown.clone());
         Some(shown)
@@ -104,6 +105,31 @@ fn marks_note(arabic: bool) -> &'static str {
     } else {
         "Tashkeel Kitab draws vowel marks that are only suggestions. They can be wrong, and they are not part of the text."
     }
+}
+
+/// Say that text in these fonts is shown in another one, and why.
+fn other_font(missing: &[&str], large: &[&str], arabic: bool) -> String {
+    let mut said = String::new();
+    for (fonts, why) in [
+        (missing, ["Not on this computer", "ليس في هذا الجهاز"]),
+        (large, ["Too large to use here", "أكبر من أن يُستخدم هنا"]),
+    ] {
+        if fonts.is_empty() {
+            continue;
+        }
+        let shown = &fonts[..fonts.len().min(3)];
+        let names = shown.join(if arabic { "، " } else { ", " });
+        let more = if fonts.len() > 3 { "…" } else { "" };
+        said += &format!("{}: {names}{more}. ", why[usize::from(arabic)]);
+    }
+    if !said.is_empty() {
+        said += if arabic {
+            "يظهر النص بخط آخر، ويبقى اسم الخط في الملف."
+        } else {
+            "The text is shown in another font, and the file keeps the name."
+        };
+    }
+    said
 }
 
 /// The name of a font as the computer writes it, however it was typed.
@@ -326,30 +352,15 @@ impl EditorController {
         )
     }
 
-    /// Which fonts of the document this computer does not have, in words.
+    /// Which fonts of the document this computer does not have, or cannot use as
+    /// they are too large, in words.
     pub(super) fn missing_fonts(&self, arabic: bool) -> String {
         let named = self.body().document().fonts();
-        let mut missing: Vec<&str> = named
-            .iter()
-            .map(|name| &**name)
+        let named = named.iter().map(|name| &**name);
+        let (large, missing): (Vec<&str>, Vec<&str>) = named
             .filter(|name| Font::stand_in(name, false).is_some())
-            .collect();
-        if missing.is_empty() {
-            return String::new();
-        }
-        let more = missing.len() > 3;
-        missing.truncate(3);
-        let mut names = missing.join(if arabic { "، " } else { ", " });
-        if more {
-            names.push('…')
-        }
-        if arabic {
-            format!("ليس في هذا الجهاز: {names}. يظهر النص بخط آخر، ويبقى اسم الخط في الملف.")
-        } else {
-            format!(
-                "Not on this computer: {names}. The text is shown in another font, and the file keeps the name."
-            )
-        }
+            .partition(|name| Font::too_large(name));
+        other_font(&missing, &large, arabic)
     }
 
     /// Whether pieces of the selected text differ in how high they stand, in
@@ -441,6 +452,23 @@ mod tests {
         }
         assert!(marks_note(true).contains("ليس جزءًا من النص"));
         assert!(marks_note(false).contains("not part of the text"));
+    }
+
+    #[test]
+    fn it_is_said_why_text_is_in_another_font() {
+        assert_eq!(other_font(&[], &[], false), "");
+        assert_eq!(
+            other_font(&["A", "B", "C", "D"], &[], false),
+            "Not on this computer: A, B, C…. The text is shown in another font, and the file keeps the name."
+        );
+        assert_eq!(
+            other_font(&["A"], &["B", "C"], false),
+            "Not on this computer: A. Too large to use here: B, C. The text is shown in another font, and the file keeps the name."
+        );
+        assert_eq!(
+            other_font(&[], &["A", "B"], true),
+            "أكبر من أن يُستخدم هنا: A، B. يظهر النص بخط آخر، ويبقى اسم الخط في الملف."
+        );
     }
 
     #[test]

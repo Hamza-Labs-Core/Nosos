@@ -48,8 +48,9 @@ export struct EditorState {
     align: string, list: string, list-level: int, selection-has-list: bool, heading: int, font: string, size: float, spacing: float, ink: string,
     // What is selected has more than one font, or more than one size.
     font-mixed: bool, size-mixed: bool,
-    // The font shown in place of `font` when this computer does not have it.
-    font-shown: string,
+    // The font shown in place of `font` when this computer does not have it, or
+    // when it is too large to be used.
+    font-shown: string, font-large: bool,
     // The style of what is selected, or nothing when it has several.
     style-name: string,
     // The line spacing is in points, not a number of lines.
@@ -566,10 +567,12 @@ export component DocumentEditor inherits Rectangle {
     pure function direction-label(i: int) -> string {
         return root.ar ? ["من اليمين إلى اليسار","من اليسار إلى اليمين"][i] : ["Right to left","Left to right"][i];
     }
-    // What is said after the name of a font this computer does not have.
+    // What is said after the name of a font whose text is shown in another one.
     pure function font-alert() -> string {
-        return root.state.font-shown == "" || root.state.font-mixed ? ""
-            : (root.ar ? "، ليس في هذا الجهاز، ويظهر النص بخط " : ", not on this computer, shown in ") + root.state.font-shown;
+        if root.state.font-shown == "" || root.state.font-mixed { return ""; }
+        return (root.state.font-large
+            ? (root.ar ? "، أكبر من أن يُستخدم هنا، ويظهر النص بخط " : ", too large to use here, shown in ")
+            : (root.ar ? "، ليس في هذا الجهاز، ويظهر النص بخط " : ", not on this computer, shown in ")) + root.state.font-shown;
     }
     pure function position-label(points: float) -> string {
         if points == 0 { return root.ar ? "على السطر" : "On the line"; }
