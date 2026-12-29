@@ -519,7 +519,9 @@ fn a11_hostile_parse_time_bounded() {
         );
     }
     eprintln!("{r} in {whole:?}");
-    assert!(whole.as_secs_f32() < 5.);
+    // The bound is for a release build. A debug build is many times slower.
+    let most = if cfg!(debug_assertions) { 150. } else { 5. };
+    assert!(whole.as_secs_f32() < most, "{whole:?}");
 }
 
 // A12: Word Online / SharePoint main part named word/document2.xml (declared via _rels/.rels)
