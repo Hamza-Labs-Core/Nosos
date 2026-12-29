@@ -3,6 +3,7 @@
 //! layout of the editor shows there what the file says, so that the places in
 //! the text stay those of the file. On paper they have to be right.
 use super::*;
+use nosos_core::Paragraph;
 use std::ops::Range;
 
 /// Text of a paragraph that is replaced, and how long the new text is.
