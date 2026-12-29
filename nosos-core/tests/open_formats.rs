@@ -587,13 +587,16 @@ fn hostile_flat_files_are_refused() {
     let broken = flat(TEXT).replace("iVBORw0", "!!!!");
     for (source, kind) in [
         (sheet, ErrorKind::Unsupported),
-        (bomb, ErrorKind::Corrupt),
+        (bomb.clone(), ErrorKind::Unsupported),
         (broken, ErrorKind::Corrupt),
         ("<office:document".to_owned(), ErrorKind::Corrupt),
     ] {
         let error = parse_as(source.as_bytes(), "fodt").unwrap_err();
         assert_eq!(error_kind(error), kind, "{error}");
     }
+    // Its entities are not looked at: the declaration alone is refused.
+    let error = parse_as(bomb.as_bytes(), "fodt").unwrap_err();
+    assert_eq!(error, "DTD disabled");
 }
 
 #[test]
