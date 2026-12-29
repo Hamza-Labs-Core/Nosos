@@ -20,6 +20,8 @@ pub struct MarkLook {
     pub cs_italic: Option<bool>,
     /// The fonts, by script: `ascii`, `hAnsi` and `cs`.
     pub fonts: [Option<Arc<str>>; 3],
+    /// What the character style of the mark (`w:rStyle`) says, under the rest.
+    pub style: Option<Arc<MarkLook>>,
 }
 
 impl MarkLook {
@@ -28,7 +30,53 @@ impl MarkLook {
         (self != Self::default()).then(|| Arc::new(self))
     }
 
+    /// What a style turned one format into.
+    pub(crate) fn between(old: &Format, new: &Format) -> Self {
+        let mut names = fonts(new).into_iter().zip(fonts(old));
+        Self {
+            color: (ink(old) != ink(new)).then(|| ink(new)),
+            size: new.size.filter(|_| old.size != new.size),
+            cs_size: new.cs_size.filter(|_| old.cs_size != new.cs_size),
+            bold: (old.bold != new.bold).then_some(new.bold),
+            cs_bold: new.cs_bold.filter(|_| old.cs_bold != new.cs_bold),
+            italic: (old.italic != new.italic).then_some(new.italic),
+            cs_italic: new.cs_italic.filter(|_| old.cs_italic != new.cs_italic),
+            fonts: [(); 3].map(|()| {
+                let (new, old) = names.next()?;
+                (new != old && !new.is_empty()).then(|| new.clone())
+            }),
+            style: None,
+        }
+    }
+
+    /// The same look without a style: what the style says is said here.
+    pub(crate) fn flat(&self) -> Self {
+        let Some(style) = &self.style else {
+            return self.clone();
+        };
+        let mut fonts = self.fonts.clone();
+        for (own, under) in fonts.iter_mut().zip(&style.fonts) {
+            if own.is_none() {
+                own.clone_from(under)
+            }
+        }
+        Self {
+            color: self.color.clone().or_else(|| style.color.clone()),
+            size: self.size.or(style.size),
+            cs_size: self.cs_size.or(style.cs_size),
+            bold: self.bold.or(style.bold),
+            cs_bold: self.cs_bold.or(style.cs_bold),
+            italic: self.italic.or(style.italic),
+            cs_italic: self.cs_italic.or(style.cs_italic),
+            fonts,
+            style: None,
+        }
+    }
+
     pub(crate) fn apply_to(&self, f: &mut Format) {
+        if let Some(style) = &self.style {
+            style.apply_to(f)
+        }
         if let Some((color, name)) = &self.color {
             f.color = *color;
             let named = color.zip(name.clone());
@@ -56,8 +104,8 @@ impl MarkLook {
         }
     }
 
-    /// The elements that say it, without the fonts, in schema order, each with
-    /// its attributes or nothing where it is not said.
+    /// The elements that say it, without the fonts and the style, in schema
+    /// order, each with its attributes or nothing where it is not said.
     pub(crate) fn elements(&self) -> [(&'static str, Option<String>); 7] {
         let val = |value: &dyn std::fmt::Display| format!(" w:val=\"{value}\"");
         let toggle = |on: Option<bool>| on.map(|on| val(&u8::from(on)));
@@ -83,10 +131,11 @@ impl MarkLook {
 
     /// The properties of the paragraph mark in a new file.
     pub(crate) fn xml(&self) -> String {
+        let look = self.flat();
         let mut out = String::from("<w:rPr>");
-        if self.fonts.iter().any(Option::is_some) {
+        if look.fonts.iter().any(Option::is_some) {
             out.push_str("<w:rFonts");
-            for (key, font) in ["ascii", "hAnsi", "cs"].into_iter().zip(&self.fonts) {
+            for (key, font) in ["ascii", "hAnsi", "cs"].into_iter().zip(&look.fonts) {
                 if let Some(font) = font {
                     out.push_str(&format!(" w:{key}=\""));
                     crate::write::escape_xml_attr(font, &mut out);
@@ -95,9 +144,9 @@ impl MarkLook {
             }
             out.push_str("/>")
         }
-        for (tag, value) in self.elements() {
+        for (tag, value) in look.elements() {
             // A new file has no theme: a color is written as it is for text.
-            let plain = match self.color {
+            let plain = match look.color {
                 Some((Some([r, g, b]), _)) if tag == "color" => {
                     Some(format!(" w:val=\"{r:02X}{g:02X}{b:02X}\""))
                 }
@@ -140,7 +189,7 @@ pub(crate) fn mark_format(paragraph: &Format, level: Option<&ListLevel>) -> Form
             cs_bold: level.cs_bold,
             italic: level.italic,
             cs_italic: level.cs_italic,
-            fonts: Default::default(),
+            ..Default::default()
         };
         own.apply_to(&mut f)
     }
@@ -196,14 +245,23 @@ pub(crate) fn dress(
         if on_mark {
             all.extend(own)
         }
-        let base = &para.format;
-        let now = mark_format(base, level.filter(|_| on_mark));
+        let now = mark_format(&para.format, level.filter(|_| on_mark));
+        // What the mark has where it says nothing itself.
+        let mut base = para.format.clone();
+        if let Some(style) = &look.style {
+            style.apply_to(&mut base)
+        }
+        let base = &base;
+        // Text that is as its paragraph leaves the mark in its style, until
+        // it is given another look.
+        let plain = &para.format;
         // The value all of the text has, where the paragraph has another.
         macro_rules! shared {
             ($part:expr, $field:ident, $value:expr) => {{
                 let value = $value;
                 let first = value(all[0]);
-                let other = first != value(&now);
+                let styled = only.is_none() && look.$field.is_none() && first == value(plain);
+                let other = first != value(&now) && !styled;
                 if changes($part) && other && all.iter().all(|f| value(f) == first) {
                     look.$field = if first == value(base) { None } else { first }
                 }
@@ -227,7 +285,8 @@ pub(crate) fn dress(
                 let first = fonts(all[0])[i];
                 // Signs stay in their font, whatever the text is in.
                 let signs = own.as_ref().is_some_and(|f| SymbolFont::named(f).is_some());
-                let same = signs || first == fonts(&now)[i];
+                let styled = only.is_none() && own.is_none() && first == fonts(plain)[i];
+                let same = signs || styled || first == fonts(&now)[i];
                 if !same && all.iter().all(|f| fonts(f)[i] == first) {
                     let other = !first.is_empty() && first != fonts(base)[i];
                     *own = other.then(|| first.clone())

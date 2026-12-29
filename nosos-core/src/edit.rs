@@ -3952,7 +3952,11 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         let linked = |r: &Run| r.format.link.is_some() && !r.format.generated_marker;
         if let Some(mark) = &paragraph.mark {
             if !left.iter().chain(right).any(linked) {
-                let mut look = (**mark).clone();
+                // Its style is that of the number of an item alone.
+                let mut look = mark::MarkLook {
+                    style: None,
+                    ..(**mark).clone()
+                };
                 // A mark in a font of signs says nothing about letters.
                 for font in &mut look.fonts {
                     font.take_if(|name| SymbolFont::named(name).is_some());
