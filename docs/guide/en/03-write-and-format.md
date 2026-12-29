@@ -60,6 +60,18 @@ Select text and open **Inspector**, or press <kbd>Alt+Q</kbd> to search the comm
 
 Select text or place the caret in a word. Press <kbd>Shift+F3</kbd> to cycle through word capitals, uppercase and lowercase when Find is closed. In **Change case**, choose **Sentence case**, **lowercase**, **UPPERCASE**, **Capitalize Each Word** or **tOGGLE cASE**. Arabic stays unchanged. Press <kbd>Ctrl+Z</kbd> once to undo the change.
 
+## Clean up text and vowel marks
+
+Select text, or place the caret in a paragraph to clean up all of it. Open **More** and choose **Clean up text and vowel marks**, or find the same commands with <kbd>Alt+Q</kbd>. Fonts, colors and links stay as they are.
+
+- **Tashkeel: mark common words** adds the certain marks to a short list of common Arabic words, such as في and إلى. A word that has a mark already stays as you wrote it. Words that are not in the list stay bare. Check the result before you rely on it.
+- **Tashkeel: remove vowel marks** takes out all Arabic vowel marks.
+- **Clean up text: remove kashida (tatweel)** takes out the lines that stretch a word.
+- **Clean up text: remove extra spaces** leaves one space between words and none at the ends of a line.
+- **Clean up text: fix Arabic punctuation** changes , ; and ? after an Arabic word to ، ؛ and ؟.
+
+Press <kbd>Ctrl+Z</kbd> once to undo.
+
 ## Choose a font
 
 1. Click the font box, or press <kbd>Ctrl+D</kbd>. The list has every font of the computer, each name written in its own font. The ones you chose last are on top.
@@ -69,6 +81,7 @@ Select text or place the caret in a word. Press <kbd>Shift+F3</kbd> to cycle thr
 - **All text**, **Latin** and **Arabic** set which part of the text takes the font. In a text with both, each can have its own font and its own size. For **Arabic**, the list has only fonts with Arabic letters.
 - When a file names a font this computer does not have, a mark stands before its name in the font box, and the text is shown in another font. The file keeps the name, so the text looks right on a computer that has the font.
 - You can also type the name of a font this computer does not have, and press <kbd>Enter</kbd>.
+- If you install the font Tashkeel Kitab, it draws vowel marks by itself. They are suggestions and can be wrong. They are not part of the text, so another font shows the text without them.
 
 ## Choose a size
 
@@ -467,6 +480,18 @@ Select the text or cells to keep. Press <kbd>Alt+Q</kbd>, choose **Save selectio
 In the document or a copy opened from that template, place the caret and choose **Insert building block**. Pick a name from the gallery or type it exactly, then press <kbd>Enter</kbd>. The inserted copy is editable.
 
 Choose **Cover page** and select Report, Academic, Banner, Brief, Thesis or Portfolio. Switch **Right to left** on for an Arabic cover. The cover uses the document title, subtitle or subject, author and date. When a property is missing, edit the text on the new first page.
+
+## Repeat steps with a quick macro
+
+A quick macro keeps steps you use often under a name, and plays all of them at once.
+
+1. Press <kbd>Alt+Q</kbd>, choose **Quick macros…** and then **Record new macro**.
+2. Format text, choose a style, use **Replace all** or clean up text. Nosos records these steps. It tells you when a change is not recorded, such as typing. <kbd>Ctrl+Z</kbd> takes the last step out again.
+3. Choose **Stop recording** in the status bar. Read the steps, type a name and choose **Save macro**.
+
+To use it, select text or place the caret in a paragraph. Open **Quick macros…**, choose the macro and then **Play**. With nothing selected, it works on the paragraph with the caret. **Replace all** always works on the whole document. Press <kbd>Ctrl+Z</kbd> once to undo all of it. If one step cannot be done, the document stays as it was.
+
+You can rename or delete a macro in the same window. Quick macros stay on this computer and are not saved in the document. They cannot open files, use the internet or run programs.
 
 ## Sort lists or tables and calculate totals
 

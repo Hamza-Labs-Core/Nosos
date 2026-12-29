@@ -352,20 +352,7 @@ impl EditorController {
                     "clear-paragraphs" => Clear::Paragraphs,
                     _ => Clear::All,
                 };
-                let range = self.cursor.range;
-                if layer != Clear::Paragraphs {
-                    self.typing = None;
-                }
-                if layer == Clear::Characters
-                    && range.is_collapsed()
-                    && !self.has_cells()
-                    && !self.multiple()
-                {
-                    let p = self.paragraph()?.clone();
-                    self.typing = Some(self.edit.typed_in_style(&p, range.focus.offset, "")?);
-                } else {
-                    self.format_selection(range, |edit, r| edit.clear_direct(r, layer))?;
-                }
+                self.clear_layer(layer)?;
                 match layer {
                     Clear::Characters => ("Character formatting cleared.", "مُسح تنسيق الأحرف."),
                     Clear::Paragraphs => ("Paragraph formatting cleared.", "مُسح تنسيق الفقرات."),
@@ -446,7 +433,7 @@ impl EditorController {
 
     /// Give the paragraphs of the selection a style, or its text, or with
     /// nothing selected what is typed next.
-    fn take_style(&mut self, key: &str) -> Result<()> {
+    pub(super) fn take_style(&mut self, key: &str) -> Result<()> {
         let range = self.cursor.range;
         if self.multiple() {
             return self.apply_pieces(|edit, r| edit.apply_style(r, key));
@@ -472,9 +459,27 @@ impl EditorController {
         })
     }
 
-    fn clear_formatting(&mut self) -> Result<()> {
+    pub(super) fn clear_formatting(&mut self) -> Result<()> {
         self.typing = None;
         self.format_selection(self.cursor.range, |edit, r| edit.clear_formatting(r))
+    }
+
+    /// Take away what text, or paragraphs, say beside their style.
+    pub(super) fn clear_layer(&mut self, layer: Clear) -> Result<()> {
+        let range = self.cursor.range;
+        if layer != Clear::Paragraphs {
+            self.typing = None;
+        }
+        if layer == Clear::Characters
+            && range.is_collapsed()
+            && !self.has_cells()
+            && !self.multiple()
+        {
+            let p = self.paragraph()?.clone();
+            self.typing = Some(self.edit.typed_in_style(&p, range.focus.offset, "")?);
+            return Ok(());
+        }
+        self.format_selection(range, |edit, r| edit.clear_direct(r, layer))
     }
 
     fn format_selection(

@@ -13,6 +13,7 @@ import {
     Field, PrintState,
 } from "@maktab-kit/kit.slint";
 import { WordForm, WordTools } from "word-tools.slint";
+import { MacroForm, MacroTools } from "macros.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
 import { ArtForm, ArtDialog } from "artwork.slint";
@@ -375,6 +376,9 @@ export component DocumentEditor inherits Rectangle {
     in-out property <string> access-description;
     in-out property <[bool]> access-pictures;
     in-out property <WordForm> word-form;
+    in-out property <MacroForm> macro-form;
+    // Formatting and text clean-up go in a quick macro.
+    in property <bool> macro-recording;
     in-out property <string> field-instruction;
     private property <bool> note-open: root.dialog == "footnote" || root.dialog == "footnote-edit";
     in-out property <string> merge-source;
@@ -1119,6 +1123,12 @@ export component DocumentEditor inherits Rectangle {
         { id: 269, ar: "مدخلات الفهرس…", en: "Index entries…" },
         { id: 270, ar: "جدول المراجع القانونية…", en: "Table of authorities…" },
         { id: 271, ar: "إدراج معادلة أو تحريرها…", en: "Insert or edit an equation…" },
+        { id: 272, ar: "التشكيل: تشكيل الكلمات الشائعة", en: "Tashkeel: mark common words" },
+        { id: 273, ar: "التشكيل: إزالة التشكيل", en: "Tashkeel: remove vowel marks" },
+        { id: 274, ar: "تنظيف النص: إزالة الكشيدة", en: "Clean up text: remove kashida (tatweel)" },
+        { id: 275, ar: "تنظيف النص: إزالة المسافات الزائدة", en: "Clean up text: remove extra spaces" },
+        { id: 276, ar: "تنظيف النص: تصحيح علامات الترقيم العربية", en: "Clean up text: fix Arabic punctuation" },
+        { id: 277, ar: "وحدات الماكرو السريعة…", en: "Quick macros…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1394,6 +1404,12 @@ export component DocumentEditor inherits Rectangle {
         { id: "research", value: "index" },
         { id: "research", value: "authorities" },
         { id: "research", value: "equation" },
+        { id: "text-tool", value: "tashkeel-add" },
+        { id: "text-tool", value: "tashkeel-remove" },
+        { id: "text-tool", value: "tatweel-remove" },
+        { id: "text-tool", value: "spaces" },
+        { id: "text-tool", value: "punctuation" },
+        { id: "macros", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1852,6 +1868,38 @@ export component DocumentEditor inherits Rectangle {
                     icon: item.icon; text: root.ar ? item.ar : item.en;
                     accessible-label: self.text;
                     clicked => { root.dispatch("research",item.mode); }
+                }
+                IconButton {
+                    x: root.at(861px,self.width); y: 5px;
+                    enabled: !root.update-installing && !root.state.read-only;
+                    icon: NososIcons.clean-text; directional: true;
+                    text: root.ar ? "تنظيف النص والتشكيل" : "Clean up text and vowel marks";
+                    accessible-label: self.text;
+                    clicked => { if root.flush-composition() { text-menu.show(); } }
+                }
+                // A narrow window has it in the list of commands.
+                if root.width >= 936px: IconButton {
+                    x: root.at(895px,self.width); y: 5px;
+                    enabled: !root.update-installing;
+                    icon: NososIcons.macros; directional: true;
+                    text: root.ar ? "وحدات الماكرو السريعة" : "Quick macros";
+                    accessible-label: self.text;
+                    clicked => { root.dispatch("macros",""); }
+                }
+                text-menu := PopupWindow {
+                    x: root.at(607px,self.width); y: 38px;
+                    width: 286px; height: 156px;
+                    Rectangle {
+                        background: Tokens.popover; border-color: root.p.inner; border-width: 1px; border-radius: 8px;
+                        for index[i] in [272,273,274,275,276]: Action {
+                            p: root.p; x: 3px; y: 3px + i * 30px; width: parent.width - 6px; height: 30px;
+                            label: root.ar ? root.commands[index].ar : root.commands[index].en;
+                            clicked => {
+                                text-menu.close();
+                                root.dispatch(root.actions[index].id,root.actions[index].value);
+                            }
+                        }
+                    }
                 }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.border-card; }
@@ -2835,7 +2883,8 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(item.id,""); }
             }
             Text {
-                x: root.at(476px,self.width); width: min(305px, max(0px, root.width - 831px)); overflow: elide;
+                private property <length> aside: root.macro-recording ? 30px : 0px;
+                x: root.at(476px + self.aside,self.width); width: min(305px, max(0px, root.width - 831px - self.aside)); overflow: elide;
                 text: root.state.font + "  ·  " + root.state.size + " pt  ·  " + (root.state.rtl ? "RTL" : "LTR");
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? right : left;
@@ -2880,6 +2929,15 @@ export component DocumentEditor inherits Rectangle {
                 accessible-value: root.tracking ? (root.ar ? "التعقّب مفعّل" : "Tracking on")
                     : (root.ar ? "التعقّب متوقف" : "Tracking off");
                 clicked => { root.dispatch("track-changes",""); }
+            }
+            // While a macro is recorded: its steps, to save them or let them go.
+            if root.macro-recording: IconButton {
+                x: root.at(root.width >= 830px ? 470px : 410px,self.width); y: 2px;
+                icon: NososIcons.stop-recording; checked: true;
+                enabled: !root.update-installing;
+                text: root.ar ? "إيقاف التسجيل" : "Stop recording";
+                accessible-live-region: polite;
+                clicked => { root.dispatch("macros",""); }
             }
             // The file is not saved over, and why.
             if root.state.protection != "": IconButton {
@@ -3212,6 +3270,14 @@ export component DocumentEditor inherits Rectangle {
         apply => { root.dispatch("word-apply", ""); }
         cancel => { root.dispatch("cancel", ""); }
     }
+    if root.dialog == "macros": MacroTools {
+        y: 40px; width: parent.width; height: root.height - 40px;
+        form <=> root.macro-form; ar: root.ar; notice: root.notice;
+        enabled: !root.update-installing;
+        picked => { root.command("macro-show", ""); }
+        run(action) => { root.dispatch(action, ""); }
+        cancel => { root.dispatch("cancel", ""); }
+    }
     if root.dialog == "file-tools": FileTools {
         y: 40px; height: root.height - 40px; width: root.width;
         busy: root.update-installing; ar: root.ar; task: root.file-task;
@@ -3226,7 +3292,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools" && root.dialog != "speech" && root.dialog != "type-panel" && root.dialog != "view-panel" && root.dialog != "file-tools" && root.dialog != "research"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools" && root.dialog != "macros" && root.dialog != "speech" && root.dialog != "type-panel" && root.dialog != "view-panel" && root.dialog != "file-tools" && root.dialog != "research"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";

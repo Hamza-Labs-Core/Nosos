@@ -56,6 +56,7 @@ mod forms;
 mod inks;
 mod leaving;
 mod links;
+mod macros;
 mod merge;
 mod navigation;
 mod pages;
@@ -74,6 +75,7 @@ mod styles;
 mod symbols;
 mod tables;
 mod templates;
+mod text_tools;
 mod views;
 mod word_tools;
 mod writing;
@@ -251,6 +253,7 @@ pub struct EditorController {
     cursor: Cursor,
     typing: Option<Format>,
     painter: styles::Painter,
+    macros: macros::Recorder,
     history: HashMap<u64, selection::Snapshot>,
     pieces: selection::Pieces,
     gesture: selection::Gesture,
@@ -695,6 +698,47 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا النمط ليس في المستند.",
             "This style is not in the document.",
         ),
+        macros::NAME_NEEDED => (
+            "اكتب اسمًا للماكرو، لا يزيد على 60 حرفًا.",
+            "Type a name for the macro, of 60 letters at most.",
+        ),
+        macros::NAME_TAKEN => (
+            "يوجد ماكرو بهذا الاسم. اختر اسمًا آخر.",
+            "A macro has this name already. Choose another one.",
+        ),
+        macros::NOTHING_RECORDED => (
+            "لم تُسجَّل أي خطوة بعد. عد إلى المستند ونسّق نصًا أو نظّفه.",
+            "No step is recorded yet. Go back to the document and format or clean up some text.",
+        ),
+        macros::NOT_CHOSEN => ("اختر ماكرو من القائمة.", "Choose a macro in the list."),
+        macros::TOO_MANY => (
+            "عندك 100 ماكرو، وهذا أقصى عدد. احذف واحدًا لا تحتاج إليه.",
+            "You have 100 macros, which is the most. Delete one you do not need.",
+        ),
+        macros::CLOSE_MARGIN => (
+            "أغلق الرأس أو التذييل أولًا: هذا الماكرو يستبدل نصًا في المستند كله.",
+            "Close the header or footer first: this macro replaces text in the whole document.",
+        ),
+        macros::STYLE_MISSING => (
+            "في الماكرو نمط لا يوجد في هذا المستند. لم يتغير المستند.",
+            "The macro uses a style that this document does not have. The document is unchanged.",
+        ),
+        macros::RECORDING => (
+            "أوقف التسجيل أولًا.",
+            "Stop recording first.",
+        ),
+        macros::NOT_READ => (
+            "حُفظت وحدات الماكرو بإصدار أحدث من نصوص. حدّث التطبيق لاستخدامها.",
+            "The macros were kept by a newer version of Nosos. Update the app to use them.",
+        ),
+        crate::settings::MACROS_NOT_READ => (
+            "تعذرت قراءة وحدات الماكرو على هذا الجهاز.",
+            "The macros on this device could not be read.",
+        ),
+        crate::settings::MACROS_NOT_KEPT => (
+            "تعذر حفظ وحدات الماكرو على هذا الجهاز. حاول مرة أخرى.",
+            "The macros could not be kept on this device. Try again.",
+        ),
         inks::BAD_INK => (
             "اكتب رمز اللون بستة رموز، مثل ‎#2F5496.",
             "Type the code of a color with six digits, such as #2F5496.",
@@ -1012,6 +1056,7 @@ impl EditorController {
             cursor: Cursor::default(),
             typing: None,
             painter: Default::default(),
+            macros: Default::default(),
             history: HashMap::new(),
             pieces: Default::default(),
             gesture: Default::default(),
@@ -1904,6 +1949,7 @@ impl EditorController {
                     }
                     return;
                 }
+                let before = editor.before_step();
                 let apart = editor
                     .page_command(&ui, &cmd, &arg)
                     .or_else(|| editor.flow_command(&cmd, &arg))
@@ -1912,6 +1958,9 @@ impl EditorController {
                     Some(result) => result.err(),
                     None => editor.typed_command(&ui, &cmd, &arg).err(),
                 };
+                if let Some(before) = before.filter(|_| error.is_none()) {
+                    editor.record(&ui, &cmd, &arg, before);
+                }
                 // The next match is looked for once the page is laid out anew.
                 let error = error.or_else(|| {
                     if cmd != "replace" {
@@ -2533,6 +2582,7 @@ impl EditorController {
             copy_failure: self.copy_failure,
             settings: self.settings.take(),
             corrections: std::mem::take(&mut self.corrections),
+            macros: self.macros.go_on(),
             copy_folder: self.copy_folder.take(),
             timer: self.timer.take(),
             updater: self.updater.take(),
@@ -4581,29 +4631,10 @@ impl EditorController {
                 ui.set_show_formatting(show);
             }
             "show-hidden" => self.toggle_hidden()?,
-            "change-case" => {
-                use nosos_core::edit::ChangeCase;
-                let mode = match arg {
-                    "cycle" | "" => ChangeCase::Cycle,
-                    "sentence" => ChangeCase::Sentence,
-                    "lower" => ChangeCase::Lower,
-                    "upper" => ChangeCase::Upper,
-                    "words" => ChangeCase::Words,
-                    "toggle" => ChangeCase::Toggle,
-                    _ => return Err("unknown command"),
-                };
-                if self.multiple() {
-                    self.change_selected_case(mode)?;
-                } else if self.has_cells() {
-                    self.in_chosen_cells(|cell, all| {
-                        cell.change_case(all, None, mode).map(|_| ())
-                    })?;
-                } else {
-                    self.cursor.range = self.edit.change_case(range, self.cursor.cell, mode)?;
-                }
-                self.typing = None;
-            }
-
+            "change-case" => self.turn_case(arg)?,
+            "text-tool" => self.text_command(ui, arg)?,
+            "macros" | "macro-show" | "macro-record" | "macro-save" | "macro-discard"
+            | "macro-run" | "macro-rename" | "macro-delete" => self.macro_command(ui, cmd)?,
             "refresh" => {
                 if ui.get_dialog().is_empty() {
                     self.security.pending = None;
@@ -5282,6 +5313,7 @@ impl EditorController {
         if !self.show_hidden && ui.get_show_formatting() {
             ui.set_show_formatting(false);
         }
+        ui.set_macro_recording(self.macros.recording());
         state.painting = self.painter.active();
         state.paint_locked = self.painter.locked();
         state.dirty = self.dirty();

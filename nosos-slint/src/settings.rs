@@ -520,6 +520,60 @@ pub(crate) fn keep_symbols(folder: &Path, all: &[char]) {
     }
 }
 
+/// The quick macros of the user.
+const MACROS: &str = "macros.txt";
+/// One window after the other changes them.
+const MACROS_LOCK: &str = "macros.lock";
+const LONGEST_MACROS: u64 = 1024 * 1024;
+/// How long a window waits for another one, or for another program.
+const MACROS_WAIT: Duration = Duration::from_millis(500);
+pub(crate) const MACROS_NOT_READ: &str = "the macros cannot be read";
+pub(crate) const MACROS_NOT_KEPT: &str = "the macros cannot be kept";
+
+/// The file of the macros. It is empty before the first one.
+pub(crate) fn macros(folder: &Path) -> Result<String> {
+    macros_until(folder, Instant::now() + MACROS_WAIT)
+}
+fn macros_until(folder: &Path, until: Instant) -> Result<String> {
+    let path = folder.join(MACROS);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink() || m.len() > LONGEST_MACROS) {
+        return Err(MACROS_NOT_READ);
+    }
+    match again(until, || fs::read_to_string(&path)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.map_err(|_| MACROS_NOT_READ),
+    }
+}
+
+/// Change the macros as they are now, also by another window. When this
+/// fails, the file is as it was.
+pub(crate) fn change_macros<T>(
+    folder: &Path,
+    change: impl FnOnce(&str) -> Result<(String, T)>,
+) -> Result<T> {
+    let until = Instant::now() + MACROS_WAIT;
+    fs::create_dir_all(folder).map_err(|_| MACROS_NOT_KEPT)?;
+    let _turn = match turn(&folder.join(MACROS_LOCK), until) {
+        Err(WORDS_IN_USE) => return Err(MACROS_NOT_KEPT),
+        // Some drives have no locks. The file is still replaced in one go.
+        Err(_) => {
+            tracing::debug!("the macros are changed without a lock");
+            None
+        }
+        Ok(file) => Some(file),
+    };
+    let (text, done) = change(&macros_until(folder, until)?)?;
+    if text.len() as u64 > LONGEST_MACROS {
+        return Err(MACROS_NOT_KEPT);
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    replace_file(text.as_bytes(), &folder.join(MACROS), left).map_err(|error| {
+        tracing::warn!(kind = ?error.kind(), "the macros were not kept");
+        MACROS_NOT_KEPT
+    })?;
+    Ok(done)
+}
+
 /// The fonts chosen last, and the colours, one on each line.
 const FONTS: &str = "fonts.txt";
 const INKS: &str = "colors.txt";
@@ -643,6 +697,33 @@ mod tests {
             HashSet::from(["Across".into(), "Other".into()])
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn macros_are_changed_one_window_after_the_other() {
+        let folder = std::env::temp_dir().join(format!("nosos-turns-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(macros(&folder), Ok(String::new()));
+        let add = |word: &str| change_macros(&folder, |now| Ok((format!("{now}{word}\n"), ())));
+        add("one").unwrap();
+        add("two").unwrap();
+        assert_eq!(macros(&folder).unwrap(), "one\ntwo\n");
+        // One that is given up leaves the file as it was.
+        let given_up = change_macros::<()>(&folder, |_| Err("no"));
+        assert_eq!(given_up, Err("no"));
+        // So does one that comes while another window is at it.
+        let held = turn(&folder.join(MACROS_LOCK), Instant::now()).unwrap();
+        assert_eq!(add("three"), Err(MACROS_NOT_KEPT));
+        drop(held);
+        assert_eq!(macros(&folder).unwrap(), "one\ntwo\n");
+        // What is no text, or too long, is not read and not written over.
+        for bytes in [vec![0xff, 0xfe], vec![b'a'; LONGEST_MACROS as usize + 1]] {
+            fs::write(folder.join(MACROS), &bytes).unwrap();
+            assert_eq!(macros(&folder), Err(MACROS_NOT_READ));
+            assert_eq!(add("four"), Err(MACROS_NOT_READ));
+            assert_eq!(fs::read(folder.join(MACROS)).unwrap(), bytes);
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -152,6 +152,8 @@ const EDITOR_EN: &[&str] = &[
     "Index entries",
     "Table of authorities",
     "Insert or edit an equation",
+    "Clean up text and vowel marks",
+    "Quick macros",
     "Page break",
     "Export",
     "Outline",
@@ -214,6 +216,8 @@ const EDITOR_AR: &[&str] = &[
     "مدخلات الفهرس",
     "جدول المراجع القانونية",
     "إدراج معادلة أو تحريرها",
+    "تنظيف النص والتشكيل",
+    "وحدات الماكرو السريعة",
     "فاصل صفحة",
     "تصدير",
     "المخطط",
@@ -705,6 +709,12 @@ fn ribbon_preserves_quick_commands() {
                 "مدخلات الفهرس…",
                 "جدول المراجع القانونية…",
                 "إدراج معادلة أو تحريرها…",
+                "التشكيل: تشكيل الكلمات الشائعة",
+                "التشكيل: إزالة التشكيل",
+                "تنظيف النص: إزالة الكشيدة",
+                "تنظيف النص: إزالة المسافات الزائدة",
+                "تنظيف النص: تصحيح علامات الترقيم العربية",
+                "وحدات الماكرو السريعة…",
             ]
         );
         let after: Vec<_> = model
@@ -953,6 +963,12 @@ fn ribbon_preserves_quick_commands() {
                 "Index entries…",
                 "Table of authorities…",
                 "Insert or edit an equation…",
+                "Tashkeel: mark common words",
+                "Tashkeel: remove vowel marks",
+                "Clean up text: remove kashida (tatweel)",
+                "Clean up text: remove extra spaces",
+                "Clean up text: fix Arabic punctuation",
+                "Quick macros…",
             ]
         );
     }
