@@ -60,18 +60,6 @@ Select text and open **Inspector**, or press <kbd>Alt+Q</kbd> to search the comm
 
 Select text or place the caret in a word. Press <kbd>Shift+F3</kbd> to cycle through word capitals, uppercase and lowercase when Find is closed. In **Change case**, choose **Sentence case**, **lowercase**, **UPPERCASE**, **Capitalize Each Word** or **tOGGLE cASE**. Arabic stays unchanged. Press <kbd>Ctrl+Z</kbd> once to undo the change.
 
-## Clean up text and vowel marks
-
-Select text, or place the caret in a paragraph to clean up all of it. Open **More** and choose **Clean up text and vowel marks**, or find the same commands with <kbd>Alt+Q</kbd>. Fonts, colors and links stay as they are.
-
-- **Tashkeel: mark common words** adds the certain marks to a short list of common Arabic words, such as في and إلى. A word that has a mark already stays as you wrote it. Words that are not in the list stay bare. Check the result before you rely on it.
-- **Tashkeel: remove vowel marks** takes out all Arabic vowel marks.
-- **Clean up text: remove kashida (tatweel)** takes out the lines that stretch a word.
-- **Clean up text: remove extra spaces** leaves one space between words and none at the ends of a line.
-- **Clean up text: fix Arabic punctuation** changes , ; and ? after an Arabic word to ، ؛ and ؟.
-
-Press <kbd>Ctrl+Z</kbd> once to undo.
-
 ## Choose a font
 
 1. Click the font box, or press <kbd>Ctrl+D</kbd>. The list has every font of the computer, each name written in its own font. The ones you chose last are on top.
@@ -324,17 +312,6 @@ A line under the ribbon tells you when an edit is not made:
 
 See [What is not supported yet](10-not-supported-yet.md).
 
-## Check accessibility before sharing
-
-Press <kbd>Shift+F7</kbd> or open <kbd>Alt+Q</kbd> and choose **Check accessibility**. Use the arrow keys to choose a problem. Press <kbd>Tab</kbd> to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press <kbd>Shift+F7</kbd> to check again. <kbd>Esc</kbd> closes the dialog.
-
-- For a picture, type what the reader needs to know in **Picture description** before applying the fix. To read or change it later, select the picture and choose **Picture: description…** in the command field.
-- Mark the first row as a header only if it names the columns. Save as **DOCX** to keep the header and picture descriptions in Word.
-- For a skipped heading level, check the suggested level against the outline. For weak contrast, the fix chooses black or white against the text background.
-- For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
-
-Each fix refreshes the list. Close it and press <kbd>Ctrl+Z</kbd> to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
-
 ## Insert and update a field
 
 In a paragraph, press <kbd>Alt+Q</kbd>, choose **Insert field…**, type a code and press <kbd>Enter</kbd>. Use **DATE** for today, **TIME** for local time, **FILENAME** for the file name, **AUTHOR** for the author or **TITLE** for the title. For a custom property, type `DOCPROPERTY "Case ID"`. Missing properties appear blank.
@@ -374,6 +351,17 @@ Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>
 Hover over a marked passage to see the name and time as recorded in the file. Press <kbd>Tab</kbd> to reach the list of changes. Each entry includes the change type, author, time and a text sample for screen readers. Use **Previous** and **Next** to visit changes, including formatting and the two ends of a move. The list includes changes hidden by the current view. Choose **All changes** to locate them on the page.
 
 Press <kbd>Esc</kbd> to return to editing. Choosing a view does not accept or reject changes or alter the saved names and times.
+
+## Check accessibility before sharing
+
+Press <kbd>Shift+F7</kbd> or open <kbd>Alt+Q</kbd> and choose **Check accessibility**. Use the arrow keys to choose a problem. Press <kbd>Tab</kbd> to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press <kbd>Shift+F7</kbd> to check again. <kbd>Esc</kbd> closes the dialog.
+
+- For a picture, type what the reader needs to know in **Picture description** before applying the fix. To read or change it later, select the picture and choose **Picture: description…** in the command field.
+- Mark the first row as a header only if it names the columns. Save as **DOCX** to keep the header and picture descriptions in Word.
+- For a skipped heading level, check the suggested level against the outline. For weak contrast, the fix chooses black or white against the text background.
+- For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
+
+Each fix refreshes the list. Close it and press <kbd>Ctrl+Z</kbd> to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
 
 ## Mark every page
 
@@ -468,6 +456,18 @@ Press <kbd>Alt+Q</kbd>, type a command name and press <kbd>Enter</kbd>. Use <kbd
 - Select text and choose **Text language**. Enter en-GB or en-US for Latin text, ar-EG or ar-SA for Arabic and ja-JP for Japanese. Leave a field blank to keep the existing tags, including mixed languages. With no selection the tags apply to the next text you type. Save in DOCX or ODT to keep them.
 - Choose **Check grammar** to review repeated words, spacing, common English agreement errors and Arabic hamza and punctuation. Choose **Next** to skip or **Replace** to accept. Run the command again to continue.
 - Place the caret in a word such as quick or سريع and choose **Thesaurus and synonyms**. Select a suggestion with the arrow keys and choose **Replace**. Both tools use built-in English and Arabic rules and words offline. Press <kbd>Ctrl+Z</kbd> to undo a replacement.
+
+## Clean up text and vowel marks
+
+Select text, or place the caret in a paragraph to clean up all of it. Open **More** and choose **Clean up text and vowel marks**, or find the same commands with <kbd>Alt+Q</kbd>. Fonts, colors and links stay as they are.
+
+- **Tashkeel: mark common words** adds the certain marks to a short list of common Arabic words, such as في and إلى. A word that has a mark already stays as you wrote it. Words that are not in the list stay bare. Check the result before you rely on it.
+- **Tashkeel: remove vowel marks** takes out all Arabic vowel marks.
+- **Clean up text: remove kashida (tatweel)** takes out the lines that stretch a word.
+- **Clean up text: remove extra spaces** leaves one space between words and none at the ends of a line.
+- **Clean up text: fix Arabic punctuation** changes `,` `;` and `?` after an Arabic word to `،` `؛` and `؟`.
+
+Press <kbd>Ctrl+Z</kbd> once to undo.
 
 ## Count text
 
