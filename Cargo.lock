@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "nosos"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "i-slint-backend-testing",
  "libc",
@@ -3506,7 +3506,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-core"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "base64 0.22.1",
  "calamine",
@@ -3524,7 +3524,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-render"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3537,7 +3537,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-slint"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3567,7 +3567,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-spell"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "flate2",
  "icu_normalizer",
@@ -3576,7 +3576,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-text"
-version = "0.1.72"
+version = "0.1.73"
 dependencies = [
  "fontdb",
  "hyphenation",
