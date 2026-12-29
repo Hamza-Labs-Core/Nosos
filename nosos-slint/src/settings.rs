@@ -2,7 +2,7 @@
 //! What the user chose, kept between starts.
 use nosos_core::{
     write::{replace_file, write_bytes_atomic},
-    Color, Result,
+    Color, DocumentFormat, Result,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -14,6 +14,8 @@ use std::{
 
 /// The file the author name is kept in.
 const AUTHOR: &str = "author.txt";
+/// The file the format of new documents is kept in, as the ending of its files.
+const FORMAT: &str = "default-format.txt";
 /// The file the choice of the page is kept in: the number of the shade, less
 /// than zero while the page is white.
 const PAGE: &str = "page-view";
@@ -114,6 +116,36 @@ pub(crate) fn set_author(folder: &Path, name: &str) -> Result<String> {
         .map_err(|_| AUTHOR_NOT_KEPT)?;
     nosos_core::edit::set_author(&name);
     Ok(name)
+}
+
+/// The formats a new document can start as, in the order Settings shows them.
+pub(crate) const NEW_FORMATS: [DocumentFormat; 3] = [
+    DocumentFormat::Word,
+    DocumentFormat::OpenDocument,
+    DocumentFormat::Markdown,
+];
+
+/// The format new documents are saved in unless another is chosen: that of
+/// Word until the user chooses one.
+pub fn default_format(folder: &Path) -> DocumentFormat {
+    let kept = fs::read_to_string(folder.join(FORMAT)).unwrap_or_default();
+    DocumentFormat::from_extension(kept.trim())
+        .filter(|format| NEW_FORMATS.contains(format))
+        .unwrap_or_default()
+}
+
+/// Keep `format` as that of new documents.
+pub fn set_default_format(folder: &Path, format: DocumentFormat) -> Result<()> {
+    const NOT_KEPT: &str = "the format of new documents cannot be kept";
+    fs::create_dir_all(folder).map_err(|_| NOT_KEPT)?;
+    let done = write_bytes_atomic(
+        format.extension().as_bytes(),
+        &folder.join(FORMAT),
+        None,
+        true,
+    );
+    tracing::info!(success = done.is_ok(), ?format, "format of new documents");
+    done.map_err(|_| NOT_KEPT)
 }
 
 /// The file of the words the user added to the dictionary, one on each line.

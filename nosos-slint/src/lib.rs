@@ -23,7 +23,7 @@ pub mod update;
 pub use editor::{Desktop, EditorController};
 use nosos_core::{Page, Rect, Result};
 pub use recovery::{recovered, recovery_folder, Recovered};
-pub use settings::{author, move_page_view, settings_folder};
+pub use settings::{author, default_format, move_page_view, set_default_format, settings_folder};
 pub use shared::start_settings;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{cell::RefCell, collections::VecDeque, ops::Range};

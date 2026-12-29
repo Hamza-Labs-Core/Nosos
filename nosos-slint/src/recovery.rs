@@ -323,8 +323,10 @@ impl Recovery {
         let odt = path.map_or_else(
             || doc.odt_origin.is_some(),
             |p| {
-                p.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("odt"))
+                let ext = p.extension().unwrap_or_default();
+                ["odt", "fodt", "ott"]
+                    .iter()
+                    .any(|own| ext.eq_ignore_ascii_case(own))
             },
         );
         let path = path.map_or_else(String::new, |p| p.to_string_lossy().into_owned());

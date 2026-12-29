@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MPL-2.0
+// The Settings window all Maktab apps share, with what only Nosos has.
+import { SettingsWindow as SharedSettings, SettingsSection, SettingsRow, SettingsChoice, Tokens } from "@maktab-kit/kit.slint";
+
+export component SettingsWindow inherits SharedSettings {
+    /// The format of new documents: 0 Word, 1 OpenDocument, 2 Markdown.
+    in property <int> new-format;
+    /// The last choice of it could not be kept.
+    in property <bool> new-format-lost;
+    callback choose-new-format(int);
+    SettingsSection {
+        title: Tokens.rtl ? "نصوص" : "Nosos";
+        SettingsRow {
+            label: Tokens.rtl ? "صيغة المستندات الجديدة" : "Format of new documents";
+            hint: root.new-format-lost
+                ? (Tokens.rtl ? "تعذّر حفظ هذا الاختيار." : "This choice could not be saved.")
+                : (Tokens.rtl ? "تُحفظ بصيغة ‎.docx أو ‎.odt أو ‎.md" : "Saved as .docx, .odt or .md");
+            SettingsChoice {
+                label: Tokens.rtl ? "صيغة المستندات الجديدة" : "Format of new documents";
+                options: ["Word", "OpenDocument", "Markdown"];
+                current: root.new-format;
+                chosen(i) => { root.choose-new-format(i); }
+            }
+        }
+    }
+}

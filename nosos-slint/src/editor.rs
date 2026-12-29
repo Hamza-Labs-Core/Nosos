@@ -12,11 +12,11 @@ use nosos_core::{
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{
-        export_text, same_file_identity, write_bytes_atomic, write_docx, write_new_file, write_odt,
+        export_text, same_file_identity, write_as, write_bytes_atomic, write_docx, write_new_file,
         ExportFormat,
     },
-    Block, BodyLine, Document, DocumentLayout, Format, Item, Page, Paragraph, Result, Script,
-    TextLine, MAX_PAGES,
+    Block, BodyLine, Document, DocumentFormat, DocumentLayout, Format, Item, Page, Paragraph,
+    Result, Script, TextLine, MAX_PAGES,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
@@ -101,13 +101,15 @@ enum Protection {
     Copy,
 }
 impl Protection {
-    fn of(path: &Path, copy: bool, odt: bool, rtf: bool) -> Option<Self> {
-        let extensions: &[&str] = if rtf {
-            &["rtf"]
-        } else if odt {
-            &["odt"]
-        } else {
-            &["docx", "docm"]
+    fn of(path: &Path, copy: bool, format: DocumentFormat) -> Option<Self> {
+        let extensions: &[&str] = match format {
+            DocumentFormat::Word => &["docx", "docm"],
+            // One is the other but for the type it names, which a save sets.
+            DocumentFormat::OpenDocument | DocumentFormat::OpenDocumentTemplate => &["odt", "ott"],
+            DocumentFormat::FlatOpenDocument => &["fodt"],
+            DocumentFormat::RichText => &["rtf"],
+            DocumentFormat::Markdown => &["md", "markdown"],
+            DocumentFormat::PlainText => &["txt"],
         };
         if !has_extension(path, extensions) {
             Some(Self::Format)
@@ -128,6 +130,36 @@ impl Protection {
         }
     }
 }
+/// The endings of the files that can be opened. Those after the first can be
+/// saved as well.
+pub(crate) const OPENS: [&str; 12] = [
+    "doc", "docx", "docm", "odt", "fodt", "ott", "md", "markdown", "txt", "rtf", "dotx", "dotm",
+];
+/// The endings of files that hold text without the look of the document.
+const TEXTS: [&str; 3] = ["md", "markdown", "txt"];
+/// What is asked for in place of a name that ends in something else.
+const CHOOSE: &str =
+    "choose .docx, .docm, .odt, .fodt, .ott, .md, .txt, .rtf, .dotx, .dotm or .html";
+const SAVE_AS: &str = "save as .docx, .docm, .odt, .fodt, .ott, .md, .txt, .rtf, .dotx or .dotm";
+/// A document went on as a Markdown or a plain text file.
+const NOW_MARKDOWN: &str = "saved as Markdown";
+const NOW_TEXT: &str = "saved as plain text";
+
+/// The format of the files with the ending of `path`. Without one that is
+/// known, and for the relatives of `.docx`, that of Word.
+fn format_of(path: &Path) -> DocumentFormat {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(DocumentFormat::from_extension)
+        .unwrap_or_default()
+}
+
+/// Whether a file with this name is the document itself from then on. An
+/// export (`aside`) of its text is only a copy.
+fn saves(path: &Path, aside: bool) -> bool {
+    has_extension(path, &OPENS[1..]) && !(aside && has_extension(path, &TEXTS))
+}
+
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -269,6 +301,9 @@ pub struct EditorController {
     /// The download mark of the file it was opened from, for its copies. It
     /// stays after Save as: the new file has the same one.
     mark: Mark,
+    /// It began here, not in a file: its first save is in the format the user
+    /// chose for new documents.
+    fresh: bool,
     /// Restored work that was not saved yet. Its file may have lost the mark.
     restored: bool,
     /// It was saved since it was opened or restored. Then its file knows better
@@ -645,6 +680,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         COPY_SAVED => (
             "حُفظت النسخة. ما زالت تغييراتك في هذه النافذة غير محفوظة في ملف المستند نفسه.",
             "The copy is saved. In this window your changes are still not saved in the document's own file.",
+        ),
+        NOW_MARKDOWN => (
+            "حُفظ المستند بصيغة Markdown مع عناوينه وقوائمه وجداوله وروابطه وصوره. لا يحفظ هذا الملف تخطيط الصفحة ولا الترويسات ولا الألوان ولا الخطوط. للإبقاء عليها، احفظ نسخة ‎.odt أو ‎.docx.",
+            "Saved as Markdown, with its headings, lists, tables, links and pictures. The file doesn't keep page layout, headers, colors or fonts. Save an .odt or .docx copy to keep them.",
+        ),
+        NOW_TEXT => (
+            "حُفظ النص وحده. لا يحفظ هذا الملف التنسيق ولا الصور ولا الجداول. للإبقاء عليها، احفظ نسخة ‎.odt أو ‎.docx.",
+            "Only the text was saved. The file doesn't keep formatting, pictures or tables. Save an .odt or .docx copy to keep them.",
         ),
         NOT_LAID_OUT => (
             "هذا المستند أطول من أن يُعرض كاملًا، لذلك فُتح للقراءة فقط. لم يتغيّر ملفك.",
@@ -1038,7 +1081,10 @@ impl EditorController {
             None
         };
         let mark = source.as_deref().map(Mark::of).unwrap_or_default();
+        let doc = edit.document();
+        let fresh = source.is_none() && doc.origin.is_none() && doc.odt_origin.is_none();
         let mut editor = Self {
+            fresh,
             automation: false,
             show_hidden: false,
             edit,
@@ -1152,6 +1198,15 @@ impl EditorController {
             tracing::info!("New document created from Word template");
             return Ok(editor);
         }
+        if !legacy && has_extension(&path, &["ott"]) && edit.document().format.is_open_document() {
+            let mut edit = edit;
+            edit.set_format(DocumentFormat::OpenDocument);
+            edit.mark_unsaved();
+            let mut editor = Self::new(edit, None)?;
+            editor.mark = Mark::of(&path);
+            tracing::info!("New document created from OpenDocument template");
+            return Ok(editor);
+        }
         if bytes.starts_with(b"{\\rtf") {
             tracing::info!("RTF document imported");
         }
@@ -1161,12 +1216,7 @@ impl EditorController {
             tracing::info!("Imported legacy Word document as a copy");
             Some(Protection::Legacy)
         } else {
-            Protection::of(
-                &path,
-                copy,
-                editor.edit.document().odt_origin.is_some(),
-                bytes.starts_with(b"{\\rtf"),
-            )
+            Protection::of(&path, copy, editor.edit.document().format)
         };
         editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
         if editor.protection.is_none() {
@@ -1298,6 +1348,18 @@ impl EditorController {
         self
     }
 
+    /// Keep the choices of the user in `folder`.
+    #[doc(hidden)]
+    pub fn with_settings(mut self, folder: &Path) -> Self {
+        self.settings = Some(folder.to_owned());
+        self
+    }
+
+    /// The folder the choices of the user are kept in.
+    pub(crate) fn settings_kept_in(&self) -> Option<&Path> {
+        self.settings.as_deref()
+    }
+
     /// Keep the list of recent files in `folder`, the app's own data folder.
     pub fn with_recent(mut self, folder: &Path) -> Self {
         self.recent_folder = Some(folder.to_owned());
@@ -1363,6 +1425,12 @@ impl EditorController {
             ("encrypted legacy Word document", false) => return "This Word file is encrypted. Save an unencrypted copy in Word and open that copy. The original is unchanged.".into(),
             ("unsupported legacy Word version" | "unsupported compound document", true) => return "يفتح نصوص ملفات ‎.doc من Word 97 إلى 2003. احفظ نسخة بصيغة ‎.docx ثم افتحها.".into(),
             ("unsupported legacy Word version" | "unsupported compound document", false) => return "Nosos reads Word 97–2003 .doc files. Save a .docx copy and open that copy.".into(),
+            ("invalid text file", true) => return format!(
+                "تعذّر فتح «\u{2068}{name}\u{2069}» لأن نصه ليس بترميز UTF-8 أو UTF-16. احفظه بترميز UTF-8 ثم افتحه. لم يتغيّر الملف."
+            ),
+            ("invalid text file", false) => return format!(
+                "“\u{2068}{name}\u{2069}” is not UTF-8 or UTF-16 text. Save it as UTF-8, then open it again. The file hasn't been changed."
+            ),
             _ => (),
         }
         match (nosos_core::error_kind(error), arabic) {
@@ -1596,6 +1664,14 @@ impl EditorController {
         const ERROR: &str = "the recovered copy cannot be opened";
         let bytes = self.offers[0].read().ok_or(ERROR)?;
         let mut edit = EditSession::open(&bytes).map_err(|_| ERROR)?;
+        // The copy is a package. The file it belongs to is still what it was.
+        if let Some(path) = self.offers[0].path.as_deref() {
+            let format = format_of(path);
+            let own = !format.is_open_document() || edit.document().odt_origin.is_some();
+            if format != DocumentFormat::Word && own {
+                edit.set_format(format)
+            }
+        }
         edit.ensure_editable().map_err(|_| ERROR)?;
         let layout = init_layout(edit.document()).map_err(|_| ERROR)?;
         if layout.layout_stopped() {
@@ -1627,13 +1703,9 @@ impl EditorController {
         self.mark = found.mark();
         self.restored = true;
         self.in_file = false;
+        self.fresh = self.source.is_none();
         self.protection = self.source.as_deref().and_then(|path| {
-            Protection::of(
-                path,
-                found.stamp.is_none(),
-                self.edit.document().odt_origin.is_some(),
-                has_extension(path, &["rtf"]),
-            )
+            Protection::of(path, found.stamp.is_none(), self.edit.document().format)
         });
         let lost = found.lost.clone();
         self.recovery = Some(found.adopt());
@@ -2636,13 +2708,19 @@ impl EditorController {
             kinds: vec![
                 (
                     say("المستندات", "Documents"),
-                    ["doc", "docx", "docm", "odt", "rtf", "dotx", "dotm"]
-                        .map(str::to_owned)
-                        .to_vec(),
+                    OPENS.map(str::to_owned).to_vec(),
                 ),
                 (
                     say("مستند Word 97–2003 ‏(.doc)", "Word 97–2003 document (.doc)"),
                     vec!["doc".to_owned()],
+                ),
+                (
+                    say("نص OpenDocument", "OpenDocument Text"),
+                    ["odt", "fodt", "ott"].map(str::to_owned).to_vec(),
+                ),
+                (
+                    say("Markdown ونص عادي", "Markdown and plain text"),
+                    TEXTS.map(str::to_owned).to_vec(),
                 ),
                 (say("كل الملفات", "All files"), vec!["*".to_owned()]),
             ],
@@ -4012,15 +4090,22 @@ impl EditorController {
         self.clipboard.as_mut().ok_or("clipboard unavailable")
     }
 
-    fn save(&mut self, path: &Path) -> Result<()> {
-        self.write_to(path, None)
+    /// Save the document as the file at `path`, or only a copy of its text
+    /// (`aside`) if the file holds no more.
+    fn save(&mut self, path: &Path, aside: bool) -> Result<()> {
+        self.write_to(path, None, aside)
     }
 
     /// Save or export to `path`. A text export takes the place of a file that
     /// is there only when it was `chosen`: in the system's window, which has
     /// asked, with what the file held then, if it was there. A document never
     /// does here.
-    fn write_to(&mut self, path: &Path, chosen: Option<(Option<FileStamp>, bool)>) -> Result<()> {
+    fn write_to(
+        &mut self,
+        path: &Path,
+        chosen: Option<(Option<FileStamp>, bool)>,
+        aside: bool,
+    ) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
                 "refusing to save or export document inside managed installation directory"
@@ -4030,38 +4115,33 @@ impl EditorController {
         self.security.destination(path)?;
         let source = self.source.clone();
         let source = source.as_deref();
-        let kind = match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "docx" | "docm" | "odt" | "rtf" | "dotx" | "dotm" => {
-                let bytes = self.written(path)?;
-                write_bytes_atomic(&bytes, path, source, false)?;
-                self.mark.settle(path, &bytes);
-                self.took(path, &bytes);
-                return Ok(());
-            }
-            "txt" => ExportFormat::PlainText,
-            "md" => ExportFormat::Markdown,
-            "html" => ExportFormat::Html,
-            _ => return Err("choose .docx, .docm, .dotx, .dotm, .rtf, .odt, .md, .html or .txt"),
+        if saves(path, aside) {
+            let bytes = self.written(path)?;
+            write_bytes_atomic(&bytes, path, source, false)?;
+            self.mark.settle(path, &bytes);
+            self.took(path, &bytes);
+            return Ok(());
+        }
+        let doc = self.edit.document();
+        let text = if has_extension(path, &["html"]) {
+            export_text(doc, ExportFormat::Html)?.into_bytes()
+        } else if has_extension(path, &TEXTS) {
+            write_as(doc, format_of(path))?
+        } else {
+            return Err(CHOOSE);
         };
-        let text = export_text(self.edit.document(), kind)?;
         let (stamp, arabic) = match chosen {
-            None => return write_bytes_atomic(text.as_bytes(), path, source, false),
+            None => return write_bytes_atomic(&text, path, source, false),
             // No file was there, and one that is there by now stays.
-            Some((None, _)) => return write_new_file(text.as_bytes(), path),
+            Some((None, _)) => return write_new_file(&text, path),
             Some((Some(stamp), arabic)) => (stamp, arabic),
         };
         if source.is_some_and(|source| same_file_identity(source, path)) {
             return Err("refusing to overwrite protected input document");
         }
-        let done = saving::save(path, text.as_bytes(), stamp, arabic);
+        let done = saving::save(path, &text, stamp, arabic);
         // Text has nothing that Word would keep from running.
-        Mark::default().settle_replaced(path, text.as_bytes(), &done);
+        Mark::default().settle_replaced(path, &text, &done);
         let Err(refused) = done else {
             return Ok(());
         };
@@ -4073,10 +4153,24 @@ impl EditorController {
     /// The document was written to the file at `path`, as `bytes`. From here on
     /// that is the file being edited.
     fn took(&mut self, path: &Path, bytes: &[u8]) {
+        let (before, format) = (self.edit.document().format, format_of(path));
+        self.edit.set_format(format);
         self.saved = Some(path.to_owned());
         self.protection = None;
         self.recent.saved(path);
         self.in_place(bytes);
+        // What is on screen has more to it than the file, which is no news to
+        // those who chose it for all new documents.
+        let settings = self.settings.as_deref().filter(|_| self.fresh);
+        let usual = settings.is_some_and(|f| crate::settings::default_format(f) == format);
+        if self.hint.is_none() && !usual {
+            self.hint = match format {
+                DocumentFormat::Markdown if !before.is_text() => Some(NOW_MARKDOWN),
+                DocumentFormat::PlainText if before != format => Some(NOW_TEXT),
+                _ => None,
+            }
+        }
+        self.fresh = false;
     }
 
     /// Asks where to save or export with the system's own window, instead of the dialog
@@ -4086,6 +4180,7 @@ impl EditorController {
         let say = |ar: &str, en: &str| if arabic { ar } else { en }.to_owned();
         let suggested = PathBuf::from(ui.get_destination().as_str());
         let dialog = ui.get_dialog();
+        let aside = dialog == "export";
         ui.set_dialog("".into());
         let extension = shared.borrow().extension();
         let word = if shared.borrow().edit.document().has_macros() {
@@ -4102,8 +4197,21 @@ impl EditorController {
                 ),
                 "odt",
             ),
+            ("Markdown".to_owned(), "md"),
+            (say("نص عادي", "Plain text"), "txt"),
+            (
+                say(
+                    "نص OpenDocument في ملف XML واحد (.fodt)",
+                    "Flat OpenDocument Text, one XML file (.fodt)",
+                ),
+                "fodt",
+            ),
+            (
+                say("قالب OpenDocument ‏(.ott)", "OpenDocument template (.ott)"),
+                "ott",
+            ),
+            (say("نص منسق (.rtf)", "Rich Text Format (.rtf)"), "rtf"),
         ];
-        kinds.push((say("نص منسق (.rtf)", "Rich Text Format (.rtf)"), "rtf"));
         if word == "docx" {
             kinds.push((say("قالب Word (.dotx)", "Word template (.dotx)"), "dotx"));
         }
@@ -4115,14 +4223,11 @@ impl EditorController {
             "dotm",
         ));
         if let Some(index) = kinds.iter().position(|(_, ext)| *ext == extension) {
-            kinds.swap(0, index)
+            let own = kinds.remove(index);
+            kinds.insert(0, own)
         }
-        let title = if dialog == "export" {
-            kinds.extend([
-                ("Markdown".to_owned(), "md"),
-                (say("صفحة ويب", "Web page"), "html"),
-                (say("نص عادي", "Plain text"), "txt"),
-            ]);
+        let title = if aside {
+            kinds.push((say("صفحة ويب", "Web page"), "html"));
             say("تصدير", "Export")
         } else {
             say("حفظ باسم", "Save as")
@@ -4158,7 +4263,7 @@ impl EditorController {
                     let saved = editor.close_margin().and_then(|()| {
                         editor.transact(|e| {
                             e.unwritten = None;
-                            let saved = e.save_chosen(&ui, path);
+                            let saved = e.save_chosen(&ui, path, aside);
                             saved.map_err(|error| e.offer_copy(&ui, error))
                         })
                     });
@@ -4183,7 +4288,7 @@ impl EditorController {
 
     /// Save to the place the user chose in the system's window. It has asked
     /// before a file that is there is replaced.
-    fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+    fn save_chosen(&mut self, ui: &EditorWindow, path: &Path, aside: bool) -> Result<()> {
         if self.legacy_source
             && self
                 .source
@@ -4192,9 +4297,9 @@ impl EditorController {
         {
             return Err("refusing to overwrite protected input document");
         }
-        if !has_extension(path, &["docx", "docm", "odt", "rtf", "dotx", "dotm"]) {
+        if !saves(path, aside) {
             let seen = saving::seen(path)?;
-            return self.write_to(path, Some((seen, ui.get_ui_rtl())));
+            return self.write_to(path, Some((seen, ui.get_ui_rtl())), aside);
         }
         let own = self
             .place()
@@ -4207,7 +4312,7 @@ impl EditorController {
         };
         let Some(stamp) = stamp.filter(|_| !self.is_in_managed_install_dir(path)) else {
             // A new file, or one that is never saved over.
-            return self.save(path);
+            return self.save(path, aside);
         };
         let bytes = self.written(path)?;
         let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
@@ -4254,12 +4359,10 @@ impl EditorController {
                 "Word template serialization completed"
             );
             result
-        } else if has_extension(path, &["odt"]) {
-            let result = write_odt(doc);
-            tracing::info!(
-                success = result.is_ok(),
-                "OpenDocument serialization completed"
-            );
+        } else if format_of(path) != DocumentFormat::Word {
+            let format = format_of(path);
+            let result = write_as(doc, format);
+            tracing::info!(success = result.is_ok(), ?format, "serialization completed");
             result
         } else {
             if doc.has_macros() != has_extension(path, &["docm"]) {
@@ -4413,15 +4516,23 @@ impl EditorController {
                 }
             }
         }
-        if self.saved.as_deref().map_or_else(
-            || self.edit.document().odt_origin.is_some(),
-            |p| has_extension(p, &["odt"]),
-        ) {
-            return "odt";
-        }
-        match self.edit.document().has_macros() {
-            true => "docm",
-            false => "docx",
+        let doc = self.edit.document();
+        let word = if doc.has_macros() { "docm" } else { "docx" };
+        let format = match doc.format {
+            DocumentFormat::Word if self.fresh && !doc.has_macros() => {
+                let folder = self.settings.as_deref();
+                folder.map_or(DocumentFormat::Word, crate::settings::default_format)
+            }
+            format => format,
+        };
+        // A password and limits on editing are only for Word files.
+        let allowed = self
+            .security
+            .destination(&Path::new("a").with_extension(format.extension()));
+        match format {
+            DocumentFormat::Word => word,
+            _ if allowed.is_err() => word,
+            format => format.extension(),
         }
     }
 
@@ -5208,13 +5319,8 @@ impl EditorController {
                 self.note_form(ui);
             }
             "extension" => {
-                if !matches!(
-                    arg,
-                    "docx" | "docm" | "odt" | "rtf" | "dotx" | "dotm" | "html" | "md" | "txt"
-                ) {
-                    return Err(
-                        "choose .docx, .docm, .dotx, .dotm, .rtf, .odt, .md, .html or .txt",
-                    );
+                if arg != "html" && !OPENS[1..].contains(&arg) {
+                    return Err(CHOOSE);
                 }
                 let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
                 ui.set_destination(path.to_string_lossy().as_ref().into());
@@ -5230,13 +5336,12 @@ impl EditorController {
             "write" if ui.get_dialog() == "save-copy" => self.save_copy(ui, Path::new(arg))?,
             "write" => {
                 let path = Path::new(arg);
-                if ui.get_dialog() == "save"
-                    && !has_extension(path, &["docx", "docm", "odt", "rtf", "dotx", "dotm"])
-                {
-                    return Err("save as .docx, .docm, .dotx, .dotm, .rtf or .odt");
+                let aside = ui.get_dialog() != "save";
+                if !aside && !saves(path, aside) {
+                    return Err(SAVE_AS);
                 }
                 self.unwritten = None;
-                self.save(path).map_err(|e| self.offer_copy(ui, e))?;
+                self.save(path, aside).map_err(|e| self.offer_copy(ui, e))?;
                 ui.set_dialog("".into());
                 if self.closing && !self.dirty() {
                     ui.hide().map_err(|_| "could not close editor")?;
@@ -5469,11 +5574,11 @@ impl EditorController {
             m if ar && m.contains("lossy docx") => {
                 "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
             }
-            "choose .docx, .docm, .dotx, .dotm, .rtf, .odt, .md, .html or .txt" if ar => {
-                "اختر صيغة .docx أو .docm أو .dotx أو .dotm أو .rtf أو .odt أو .md أو .html أو .txt"
+            CHOOSE if ar => {
+                "اختر صيغة .docx أو .docm أو .odt أو .fodt أو .ott أو .md أو .txt أو .rtf أو .dotx أو .dotm أو .html"
             }
-            "save as .docx, .docm, .dotx, .dotm, .rtf or .odt" if ar => {
-                "اختر اسم ملف ينتهي بـ .docx أو .docm أو .dotx أو .dotm أو .rtf أو .odt"
+            SAVE_AS if ar => {
+                "اختر اسم ملف ينتهي بـ .docx أو .docm أو .odt أو .fodt أو .ott أو .md أو .txt أو .rtf أو .dotx أو .dotm"
             }
             "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
             "inline pictures cannot be replaced as plain text" if ar => {

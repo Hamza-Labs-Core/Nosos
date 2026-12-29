@@ -3,12 +3,13 @@
 // behaviour, suite switcher, command field) is the shared Maktab kit; the
 // documents are drawn by the app.
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles, CaretKeys, PrintState, PrintRow, PrintRowKind, PrintPanel, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, FileNames, UnsavedAnswer, UnsavedOccasion, UnsavedDialog } from "@maktab-kit/kit.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles, CaretKeys, PrintState, PrintRow, PrintRowKind, PrintPanel, MaktabSettings, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, FileNames, UnsavedAnswer, UnsavedOccasion, UnsavedDialog } from "@maktab-kit/kit.slint";
 import { DocumentEditor, EditorState, OutlineItem } from "editor.slint";
 import { FlowCanvas, PageTile, PageSpot, FormattingMark, PaperMark } from "flow.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
 // exporting it has the build check it.
 export { DocumentViewer } from "viewer.slint";
+import { SettingsWindow } from "settings.slint";
 import { LinkRow } from "link-dialog.slint";
 import { ArtForm } from "artwork.slint";
 import { PictureState } from "picture.slint";
