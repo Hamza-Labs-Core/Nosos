@@ -5,10 +5,11 @@ use nosos_core::{
     Color, Result,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// The file the author name is kept in.
@@ -119,10 +120,17 @@ pub(crate) fn set_author(folder: &Path, name: &str) -> Result<String> {
 const WORDS: &str = "words.txt";
 /// The file a window holds while it changes them.
 const WORDS_LOCK: &str = "words.lock";
+/// The file of the changes made last, each with its time: a window whose turn
+/// comes late leaves out what another one has changed since.
+const WORDS_CHANGED: &str = "words-changed.txt";
+/// The most changes it keeps, for how long, and the longest file that is read.
+const MOST_CHANGES: usize = 1000;
+const CHANGES_LAST: u64 = 7 * 24 * 60 * 60 * 1000;
+const LONGEST_CHANGES: u64 = 1024 * 1024;
 /// The file that is there when spelling is not checked.
 const SPELLING_OFF: &str = "spelling-off.txt";
-/// The most words kept, and the longest file that is read.
-const MOST_WORDS: usize = 50_000;
+/// The longest file of words that is read. Its words are not counted: a long
+/// list is read whole or, beyond this, not at all.
 const LONGEST_WORDS: u64 = 4 * 1024 * 1024;
 /// A word could not be added to the user's dictionary, or taken out.
 pub(crate) const WORDS_NOT_KEPT: &str = "the dictionary cannot be kept";
@@ -177,12 +185,100 @@ pub(crate) fn both_words(local: &Path, shared: Option<&Path>) -> HashSet<String>
     known
 }
 
+/// A word for the user's dictionary, or one to take out.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WordChange {
+    pub word: String,
+    pub keep: bool,
+    /// When the user asked for it, in milliseconds since 1970.
+    at: u64,
+}
+impl WordChange {
+    pub fn now(word: String, keep: bool) -> Self {
+        let at = moment();
+        Self { word, keep, at }
+    }
+    /// The words it is about. Taking a word out takes out its small letters too.
+    fn words(&self) -> impl Iterator<Item = String> {
+        let small = self.word.to_lowercase();
+        let small = (!self.keep && small != self.word).then_some(small);
+        std::iter::once(self.word.clone()).chain(small)
+    }
+}
+/// The time now. In one process no two are the same.
+fn moment() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |d| d.as_millis() as u64);
+    if LAST.fetch_max(now, Ordering::Relaxed) < now {
+        now
+    } else {
+        LAST.fetch_add(1, Ordering::Relaxed) + 1
+    }
+}
+
+/// The last change of each word, as far as it is known.
+type Changed = HashMap<String, (u64, bool)>;
+
+/// Read the changes made last. A file that is missing or damaged says nothing,
+/// and a time that is still to come is of a clock that was wrong.
+fn changed(folder: &Path, until: Instant) -> io::Result<Changed> {
+    let path = folder.join(WORDS_CHANGED);
+    let now = moment();
+    let mut all = Changed::new();
+    if fs::metadata(&path).map_or(0, |m| m.len()) > LONGEST_CHANGES {
+        return Ok(all);
+    }
+    let text = match again(until, || fs::read_to_string(&path)) {
+        Err(error) if in_use(&error) => return Err(error),
+        text => text.unwrap_or_default(),
+    };
+    for line in text.lines() {
+        let mut parts = line.splitn(3, ' ');
+        let (Some(at), Some(sign), Some(word)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let keep = match sign {
+            "+" => true,
+            "-" => false,
+            _ => continue,
+        };
+        let Some(at) = at.parse::<u64>().ok().filter(|at| *at <= now) else {
+            continue;
+        };
+        let last = all.entry(word.to_owned()).or_insert((at, keep));
+        if last.0 < at {
+            *last = (at, keep)
+        }
+    }
+    Ok(all)
+}
+/// Keep the newest of them, for a week.
+fn keep_changed(folder: &Path, all: &Changed, until: Instant) -> io::Result<()> {
+    let mut newest: Vec<_> = all
+        .iter()
+        .map(|(word, (at, keep))| (at, word, keep))
+        .collect();
+    newest.sort_unstable_by(|a, b| b.cmp(a));
+    let first = newest.first().map_or(0, |(at, ..)| **at);
+    let mut text = String::new();
+    for (at, word, keep) in newest.into_iter().take(MOST_CHANGES) {
+        let line = format!("{at} {} {word}\n", if *keep { '+' } else { '-' });
+        if first - at > CHANGES_LAST || (text.len() + line.len()) as u64 > LONGEST_CHANGES {
+            break;
+        }
+        text += &line;
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    replace_file(text.as_bytes(), &folder.join(WORDS_CHANGED), left)
+}
+
 /// Commit locally first. Retry a busy shared file with the existing pending
 /// changes. Never copy the union into either file, even during a retry.
 pub(crate) fn keep_both(
     local: &Path,
     shared: Option<&Path>,
-    changes: &[(String, bool)],
+    changes: &[WordChange],
     patience: Duration,
 ) -> Result<Kept> {
     let start = Instant::now();
@@ -222,7 +318,6 @@ pub fn words(folder: &Path) -> HashSet<String> {
         return HashSet::new();
     }
     lines(&text)
-        .take(MOST_WORDS)
         .map(|word| dictionary_word(&word))
         .filter(|word| !word.is_empty())
         .collect()
@@ -241,12 +336,13 @@ pub(crate) struct Kept {
     pub full: bool,
 }
 
-/// Add words to the user's dictionary, or take them out where the second is
-/// false. In all it waits this long for another window or program, and gives
-/// [`WORDS_IN_USE`] or [`WORDS_DENIED`] when that was not enough.
+/// Add words to the user's dictionary, or take them out. What another window
+/// changed later stays as that window left it. In all it waits this long for
+/// another window or program, and gives [`WORDS_IN_USE`] or [`WORDS_DENIED`]
+/// when that was not enough.
 pub(crate) fn keep_words(
     folder: &Path,
-    changes: &[(String, bool)],
+    changes: &[WordChange],
     patience: Duration,
 ) -> Result<Kept> {
     let path = folder.join(WORDS);
@@ -267,23 +363,46 @@ pub(crate) fn keep_words(
         Err(error) if error.kind() == io::ErrorKind::NotFound => HashSet::new(),
         Err(error) => return Err(refused(&error)),
     };
+    // A change made before the last one of the same word comes too late.
+    let mut last = changed(folder, until).map_err(|error| refused(&error))?;
+    let mut settled: Vec<(String, bool)> = vec![];
+    let mut in_order: Vec<&WordChange> = changes.iter().collect();
+    in_order.sort_by_key(|change| change.at);
+    let mut late = 0;
+    for change in in_order {
+        for word in change.words() {
+            // The same time is this change itself, tried again.
+            if last.get(&word).is_some_and(|(at, _)| *at > change.at) {
+                late += 1;
+                continue;
+            }
+            settled.retain(|(other, _)| *other != word);
+            last.insert(word.clone(), (change.at, change.keep));
+            settled.push((word, change.keep));
+        }
+    }
+    if late > 0 {
+        tracing::debug!(late, "dictionary changes were overtaken by later ones");
+    }
     // What is taken out makes room for the others.
-    for (word, _) in changes.iter().filter(|(_, keep)| !keep) {
-        let small = word.to_lowercase();
-        all.retain(|w| {
-            let value = dictionary_word(w);
-            value != *word && value != small
-        });
+    let gone: HashSet<&str> = settled
+        .iter()
+        .filter(|(_, keep)| !keep)
+        .map(|(word, _)| &**word)
+        .collect();
+    if !gone.is_empty() {
+        all.retain(|w| !gone.contains(&*dictionary_word(w)));
     }
     let mut length: usize = all.iter().map(|w| w.len() + 1).sum();
     let mut full = false;
-    for (word, _) in changes.iter().filter(|(_, keep)| *keep) {
+    for (word, _) in settled.iter().filter(|(_, keep)| *keep) {
         if all.contains(word) {
             continue;
         }
         let longer = length + word.len() + 1;
-        if all.len() >= MOST_WORDS || longer as u64 > LONGEST_WORDS {
+        if longer as u64 > LONGEST_WORDS {
             full = true;
+            last.remove(word);
             continue;
         }
         length = longer;
@@ -296,6 +415,14 @@ pub(crate) fn keep_words(
     // One that is longer would not be read again.
     if text.len() as u64 > LONGEST_WORDS {
         return Err(WORDS_NOT_KEPT);
+    }
+    // The times come first: a window that stops in between changed nothing yet,
+    // and does the same again. Without them the words are still kept.
+    let soon = until.min(Instant::now() + Duration::from_millis(200));
+    match keep_changed(folder, &last, soon) {
+        Err(error) if in_use(&error) => return Err(WORDS_IN_USE),
+        Err(_) => tracing::warn!("the times of dictionary changes were not kept"),
+        Ok(()) => {}
     }
     let left = until.saturating_duration_since(Instant::now());
     replace_file(text.as_bytes(), &path, left).map_err(|error| refused(&error))?;
@@ -490,7 +617,7 @@ mod tests {
             keep_both(
                 &local,
                 Some(&shared),
-                &[(word.to_owned(), keep)],
+                &[WordChange::now(word.to_owned(), keep)],
                 Duration::ZERO,
             )
         };
@@ -529,7 +656,7 @@ mod tests {
             keep_both(
                 &local,
                 Some(&shared),
-                &[(word.to_owned(), true)],
+                &[WordChange::now(word.to_owned(), true)],
                 Duration::ZERO,
             )
         };
@@ -566,7 +693,9 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let folder = std::env::temp_dir().join(format!("nosos-words-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
-        let add = |word: &str, patience| keep_words(&folder, &[(word.into(), true)], patience);
+        let add = |word: &str, patience| {
+            keep_words(&folder, &[WordChange::now(word.into(), true)], patience)
+        };
         add("one", Duration::from_secs(60)).unwrap();
         let hold = || {
             let mut options = fs::File::options();
@@ -600,22 +729,117 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join(WORDS);
-        let list: String = (0..MOST_WORDS).map(|i| format!("w{i}\n")).collect();
-        fs::write(&file, list).unwrap();
         let change = |changes: &[(&str, bool)]| {
-            let changes: Vec<_> = changes.iter().map(|(w, k)| (w.to_string(), *k)).collect();
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|(word, keep)| WordChange::now(word.to_string(), *keep))
+                .collect();
             keep_words(&folder, &changes, Duration::from_secs(60)).unwrap()
         };
-        let kept = change(&[("one", true), ("two", true), ("w7", false)]);
-        assert!(kept.full && kept.words.len() == MOST_WORDS);
-        assert!(kept.words.contains("one") && !kept.words.contains("two"));
-        assert!(!kept.words.contains("w7"));
+        // "w7" makes room for one of the three.
+        let long = "x".repeat(LONGEST_WORDS as usize - 5);
+        fs::write(&file, format!("{long}\nw7\n")).unwrap();
+        let kept = change(&[("three", true), ("one", true), ("two", true), ("w7", false)]);
+        assert!(kept.full && kept.words.len() == 2);
+        assert!(kept.words.contains("one") && !kept.words.contains("w7"));
         assert_eq!(words(&folder), kept.words);
-        // The same for a file that would be too long to be read again.
-        fs::write(&file, "x".repeat(LONGEST_WORDS as usize - 5) + "\n").unwrap();
-        let kept = change(&[("three", true), ("one", true)]);
-        assert!(kept.full && kept.words.len() == 2 && kept.words.contains("one"));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A list that was made longer by hand is read whole, and stays whole.
+    #[test]
+    fn a_dictionary_of_more_than_fifty_thousand_words_is_read_whole() {
+        const MANY: usize = 60_000;
+        let folder = std::env::temp_dir().join(format!("nosos-many-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let list: String = (0..MANY).map(|i| format!("w{i}\n")).collect();
+        fs::write(folder.join(WORDS), list).unwrap();
+        let known = words(&folder);
+        assert_eq!(known.len(), MANY);
+        assert!(known.contains("w59999"));
+        let changes = [("one", true), ("w7", false)];
+        let changes = changes.map(|(word, keep)| WordChange::now(word.into(), keep));
+        let kept = keep_words(&folder, &changes, Duration::from_secs(60)).unwrap();
+        assert!(!kept.full && kept.words.len() == MANY);
+        assert!(kept.words.contains("one") && !kept.words.contains("w7"));
         assert_eq!(words(&folder), kept.words);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Window A holds a word while the dictionary is in use, window B takes the
+    /// word out, and then the turn of A comes.
+    #[test]
+    fn a_word_that_was_taken_out_later_does_not_come_back() {
+        let base = std::env::temp_dir().join(format!("nosos-late-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (local, shared) = (base.join("Nosos"), base.join("Maktab"));
+        let long = Duration::from_secs(60);
+        let apply = |changes: &[WordChange]| {
+            let kept = keep_both(&local, Some(&shared), changes, long).unwrap();
+            for folder in [&local, &shared] {
+                assert_eq!(words(folder), kept.words);
+            }
+            let mut kept: Vec<_> = kept.words.into_iter().collect();
+            kept.sort();
+            kept
+        };
+        let add = |word: &str| WordChange::now(word.into(), true);
+        let remove = |word: &str| WordChange::now(word.into(), false);
+        apply(&[add("Zalthar"), add("other")]);
+        let late = [add("Zalthar"), add("zalthar")];
+        // Its small letters go with it, there or not.
+        assert_eq!(apply(&[remove("Zalthar")]), ["other"]);
+        assert_eq!(apply(&late), ["other"]);
+        // The same the other way round: a word that was added later stays.
+        let late = [remove("كتاب")];
+        let again = add("كتاب");
+        assert_eq!(apply(std::slice::from_ref(&again)), ["other", "كتاب"]);
+        assert_eq!(apply(&late), ["other", "كتاب"]);
+        // A change that is tried again is itself, not one that is too late.
+        assert_eq!(apply(&[again]), ["other", "كتاب"]);
+        // What the user asks for now is always done.
+        assert_eq!(apply(&[add("Zalthar")]), ["Zalthar", "other", "كتاب"]);
+        assert_eq!(apply(&[remove("كتاب")]), ["Zalthar", "other"]);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn damaged_or_wrong_times_of_changes_never_cost_a_word() {
+        let folder = std::env::temp_dir().join(format!("nosos-times-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(WORDS_CHANGED);
+        let long = Duration::from_secs(60);
+        let add = |word: &str| {
+            let change = WordChange::now(word.into(), true);
+            keep_words(&folder, &[change], long).unwrap().words
+        };
+        // The clock was set back since: that time is still to come.
+        fs::write(&file, format!("{} - one\n", u64::MAX)).unwrap();
+        assert!(add("one").contains("one"));
+        for text in [
+            &b"x - two\n1\n2 -\n3 * two\n\n"[..],
+            &[0xff, 0xfe, 0],
+            &vec![b'1'; LONGEST_CHANGES as usize + 1],
+        ] {
+            fs::write(&file, text).unwrap();
+            assert!(add("two").contains("two"));
+        }
+        // It cannot be written at all: the words are what counts.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(add("three").contains("three"));
+        fs::remove_dir(&file).unwrap();
+        // Only the newest changes are kept.
+        let many: Vec<_> = (0..MOST_CHANGES + 10)
+            .map(|i| WordChange::now(format!("w{i}"), true))
+            .collect();
+        keep_words(&folder, &many, long).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text.lines().count(), MOST_CHANGES);
+        assert!(text.contains(&format!("+ w{}\n", MOST_CHANGES + 9)));
+        assert!(!text.contains("+ w9\n"));
         fs::remove_dir_all(&folder).unwrap();
     }
 

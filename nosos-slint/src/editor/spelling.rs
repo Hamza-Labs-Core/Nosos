@@ -7,7 +7,8 @@
 use super::*;
 use crate::{
     settings::{
-        dictionary_word as plain, keep_both, WORDS_DENIED, WORDS_FULL, WORDS_IN_USE, WORDS_NOT_KEPT,
+        dictionary_word as plain, keep_both, WordChange, WORDS_DENIED, WORDS_FULL, WORDS_IN_USE,
+        WORDS_NOT_KEPT,
     },
     SpellMark, SpellingState,
 };
@@ -147,9 +148,9 @@ pub(super) struct Spelling {
     shared: Option<std::path::PathBuf>,
     /// The user's own dictionary, once it was read.
     own: Option<HashSet<String>>,
-    /// Words to add to it, or to take out where the second is false, that
-    /// could not be kept because it was in use. They are tried again.
-    waiting: Vec<(String, bool)>,
+    /// Words to add to it, or to take out, that could not be kept because it
+    /// was in use. They are tried again.
+    waiting: Vec<WordChange>,
     /// The user was told that they are not kept yet.
     told: bool,
     /// How often in a row Windows refused it at the tries from time to time.
@@ -668,8 +669,8 @@ impl EditorController {
         // Taking a word out takes out its small letters too.
         let small = word.to_lowercase();
         let waiting = &mut self.spelling.waiting;
-        waiting.retain(|(w, _)| *w != word && (keep || *w != small));
-        self.spelling.waiting.push((word, keep));
+        waiting.retain(|w| w.word != word && (keep || w.word != small));
+        waiting.push(WordChange::now(word, keep));
         match self.keep_waiting(TURN) {
             // It holds here, and is kept a little later.
             Err(WORDS_IN_USE) => Ok(()),
@@ -1174,7 +1175,8 @@ mod tests {
                         let word = format!("word{window}x{i}");
                         // A slow disk is not what this is about.
                         let patience = Duration::from_secs(60);
-                        crate::settings::keep_words(folder, &[(word, true)], patience).unwrap();
+                        let word = WordChange::now(word, true);
+                        crate::settings::keep_words(folder, &[word], patience).unwrap();
                     }
                 });
             }
@@ -1262,6 +1264,32 @@ mod tests {
         assert!(EditorController::keep_now(&editor, &ui, long));
         assert!(crate::settings::words(&folder).contains("Fooble"));
         assert_eq!(copies(), 1);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// This window waits with a word. Another one takes that word out before
+    /// the turn of this one comes, and the word stays out in both.
+    #[test]
+    fn a_word_that_waits_does_not_undo_what_another_window_did_later() {
+        let folder = folder("overtaken");
+        let (_ui, editor) = show(vec![plain_text("Zalthar wrote.")], &folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let long = Duration::from_secs(60);
+        let other = std::fs::File::create(folder.join("words.lock")).unwrap();
+        other.lock().unwrap();
+        let mut editor = editor.borrow_mut();
+        editor.remember("Zalthar", true).unwrap();
+        editor.remember("Fooble", true).unwrap();
+        assert!(editor.is_right("Zalthar", Language::English));
+        assert_eq!(editor.spelling.waiting.len(), 2);
+        drop(other);
+        let later = WordChange::now("Zalthar".into(), false);
+        crate::settings::keep_words(&folder, &[later], long).unwrap();
+        editor.keep_waiting(long).unwrap();
+        let kept = crate::settings::words(&folder);
+        assert_eq!(kept, HashSet::from(["Fooble".to_owned()]));
+        assert!(!editor.is_right("Zalthar", Language::English));
+        assert!(editor.is_right("Fooble", Language::English));
         let _ = std::fs::remove_dir_all(folder);
     }
 
