@@ -1,6 +1,6 @@
 # Settings and themes
 
-Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open. The [format of new documents](#format-of-new-documents) is for Nosos only.
+Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open. The format of new documents, further down on this page, is for Nosos only.
 
 ## Open Settings
 

@@ -105,6 +105,7 @@ fn command_ids_index_their_actions_in_both_languages() {
             (234, "Word count…", "إحصاء الكلمات…"),
             (235, "Document properties…", "خصائص المستند…"),
             (236, "Remove personal details", "إزالة البيانات الشخصية"),
+            (278, "Format of new documents…", "صيغة المستندات الجديدة…"),
         ] {
             let item = commands.row_data(index).unwrap();
             assert_eq!(item.en, en);

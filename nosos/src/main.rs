@@ -820,7 +820,7 @@ fn cli_new_and_export_roundtrip() {
 
 #[test]
 fn cli_reads_and_writes_the_open_formats() {
-    use nosos_slint::nosos_core::{parse_as, DocumentFormat};
+    use nosos_slint::nosos_core::parse_as;
     let dir = std::env::temp_dir().join(format!("nosos-cli-open-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

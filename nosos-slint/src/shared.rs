@@ -86,9 +86,9 @@ pub(crate) fn install(ui: &EditorWindow, editor: &Weak<RefCell<EditorController>
             EditorController::follow_look(&follower, ui);
         },
         opened: |window: &SettingsWindow| {
-            let editor = chooser.upgrade();
-            let folder = editor.and_then(|editor| {
-                Some(editor.try_borrow().ok()?.settings_kept_in()?.to_owned())
+            let folder = chooser.upgrade().and_then(|editor| {
+                let editor = editor.try_borrow().ok()?;
+                editor.settings_kept_in().map(PathBuf::from)
             });
             choose_new_format(window, folder)
         },
@@ -120,11 +120,11 @@ fn choose_new_format(window: &SettingsWindow, folder: Option<PathBuf>) {
         let Some(window) = weak.upgrade() else { return };
         let format = usize::try_from(row)
             .ok()
-            .and_then(|row| NEW_FORMATS.get(row));
+            .and_then(|row| NEW_FORMATS.get(row).copied());
         let Some(format) = format else { return };
         let kept = folder
             .as_ref()
-            .is_some_and(|folder| set_default_format(folder, *format).is_ok());
+            .is_some_and(|folder| set_default_format(folder, format).is_ok());
         window.set_new_format_lost(!kept);
         if kept {
             window.set_new_format(row)

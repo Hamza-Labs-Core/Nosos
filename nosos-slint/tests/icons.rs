@@ -715,6 +715,7 @@ fn ribbon_preserves_quick_commands() {
                 "تنظيف النص: إزالة المسافات الزائدة",
                 "تنظيف النص: تصحيح علامات الترقيم العربية",
                 "وحدات الماكرو السريعة…",
+                "صيغة المستندات الجديدة…",
             ]
         );
         let after: Vec<_> = model
@@ -969,6 +970,7 @@ fn ribbon_preserves_quick_commands() {
                 "Clean up text: remove extra spaces",
                 "Clean up text: fix Arabic punctuation",
                 "Quick macros…",
+                "Format of new documents…",
             ]
         );
     }

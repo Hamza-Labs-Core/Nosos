@@ -1447,10 +1447,10 @@ impl EditorController {
                 "Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't in a format that Nosos opens. It hasn't been changed."
             ),
             (_, true) => format!(
-                "تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(.doc، .docx، .docm، .dotx، .dotm) والنص المنسق (.rtf) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."
+                "تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص ملفات Word ‏(.doc، .docx، .docm، .dotx، .dotm) وOpenDocument ‏(.odt، .fodt، .ott) وMarkdown ‏(.md) والنص العادي (.txt) والنص المنسق (.rtf). لم يتغيّر الملف."
             ),
             (_, false) => format!(
-                "Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.doc, .docx, .docm, .dotx, .dotm), Rich Text (.rtf) and OpenDocument (.odt) files. The file hasn't been changed."
+                "Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.doc, .docx, .docm, .dotx, .dotm), OpenDocument (.odt, .fodt, .ott), Markdown (.md), plain text (.txt) and Rich Text (.rtf) files. The file hasn't been changed."
             ),
         }
     }
@@ -5937,22 +5937,22 @@ mod tests {
                     let edit = EditSession::open(&bytes).unwrap();
                     EditorController::for_file(edit, source.clone(), &bytes, false).unwrap()
                 };
-                open().save(&fresh).unwrap();
+                open().save(&fresh, false).unwrap();
                 assert_eq!(marked(&fresh), downloaded, "{fresh:?}");
                 let mut editor = open();
                 // Its file may be gone by the time of the save.
                 fs::remove_file(&source).unwrap();
-                editor.save_chosen(&ui, &text).unwrap();
+                editor.save_chosen(&ui, &text, true).unwrap();
                 assert!(!marked(&text), "{text:?}");
-                editor.save_chosen(&ui, &old).unwrap();
+                editor.save_chosen(&ui, &old, false).unwrap();
                 assert_eq!(marked(&old), downloaded, "{old:?}");
                 assert!(EditSession::open(&fs::read(&old).unwrap()).is_ok());
                 // The document is now the file that it was saved to.
-                editor.save_chosen(&ui, &old).unwrap();
+                editor.save_chosen(&ui, &old, false).unwrap();
                 assert_eq!(marked(&old), downloaded, "{old:?}");
                 // The user may take the mark away from the open file.
                 Mark::default().settle(&old, &fs::read(&old).unwrap());
-                editor.save_chosen(&ui, &old).unwrap();
+                editor.save_chosen(&ui, &old, false).unwrap();
                 assert!(!marked(&old), "{old:?}");
                 // The copy that is offered when the file cannot take the changes.
                 let copy = folder.join(format!("{ending}-{downloaded}-copy.docx"));
@@ -6881,12 +6881,12 @@ mod tests {
         assert!(ctrl.edit.is_dirty());
 
         let inside_docx = install_dir.join("nested").join("draft.docx");
-        assert_eq!(ctrl.save(&inside_docx), Err(INSTALL_DIR_SAVE_ERROR));
+        assert_eq!(ctrl.save(&inside_docx, false), Err(INSTALL_DIR_SAVE_ERROR));
         assert!(!inside_docx.exists());
         assert!(ctrl.edit.is_dirty());
 
         let inside_export = install_dir.join("draft.md");
-        assert_eq!(ctrl.save(&inside_export), Err(INSTALL_DIR_SAVE_ERROR));
+        assert_eq!(ctrl.save(&inside_export, true), Err(INSTALL_DIR_SAVE_ERROR));
         assert!(!inside_export.exists());
         assert!(ctrl.edit.is_dirty());
 
@@ -6910,7 +6910,7 @@ mod tests {
 
         // Saving outside the managed install directory succeeds cleanly.
         let outside_docx = safe_dir.join("draft.docx");
-        ctrl.save(&outside_docx).unwrap();
+        ctrl.save(&outside_docx, false).unwrap();
         assert!(outside_docx.is_file());
         assert!(!ctrl.edit.is_dirty());
 
