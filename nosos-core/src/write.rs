@@ -24,6 +24,7 @@ pub fn write_as(doc: &crate::Document, format: crate::DocumentFormat) -> crate::
         F::Markdown => write_markdown(doc),
         F::PlainText => write_text(doc),
     }
+    .inspect_err(|error| tracing::warn!(?format, error, "a document could not be written"))
 }
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]

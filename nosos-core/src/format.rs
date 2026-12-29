@@ -110,8 +110,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(String, TextFile)> {
             return Err("invalid text file");
         }
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|b| read([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| read(*b))
             .collect();
         String::from_utf16(&units).map_err(|_| "invalid text file")
     };
@@ -214,10 +216,12 @@ pub fn parse_as(bytes: &[u8], extension: &str) -> Result<Document> {
     let known = crate::is_compound_file(bytes)
         || bytes.starts_with(b"{\\rtf")
         || bytes.starts_with(b"PK\x03\x04");
-    match DocumentFormat::from_extension(extension) {
+    let format = DocumentFormat::from_extension(extension);
+    match format {
         Some(DocumentFormat::Markdown) if !known => crate::parse_markdown(bytes),
         Some(DocumentFormat::PlainText) if !known => parse_text(bytes),
         Some(DocumentFormat::FlatOpenDocument) if !known => crate::flat::read(bytes),
         _ => crate::parse(bytes),
     }
+    .inspect_err(|error| tracing::warn!(?format, error, "a file could not be read"))
 }
