@@ -670,7 +670,10 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
         assert_eq!(ask.folder.as_deref(), Some(folder.as_path()));
         assert_eq!(
             ask.kinds[0].1,
-            ["doc", "docx", "docm", "odt", "rtf", "dotx", "dotm"]
+            [
+                "doc", "docx", "docm", "odt", "fodt", "ott", "md", "markdown", "txt", "rtf",
+                "dotx", "dotm"
+            ]
         );
         assert!(ask.many && ask.title == "Open a document");
         Answer::Files(vec![answer.clone()])
@@ -778,6 +781,50 @@ fn cli_new_and_export_roundtrip() {
     let _ = std::fs::remove_file(&docx);
     let _ = std::fs::remove_file(&html);
     let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn cli_reads_and_writes_the_open_formats() {
+    use nosos_slint::nosos_core::{parse_as, DocumentFormat};
+    let dir = std::env::temp_dir().join(format!("nosos-cli-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str| dir.join(name).into_os_string();
+    let read = |name: &str| {
+        let extension = name.rsplit('.').next().unwrap();
+        let doc = parse_as(&std::fs::read(dir.join(name)).unwrap(), extension).unwrap();
+        let format = DocumentFormat::from_extension(extension);
+        assert_eq!(Some(doc.format), format, "{name}");
+        EditSession::from_document(doc).full_text()
+    };
+    // A new document is of the kind that its name says.
+    for ext in ["docx", "odt", "ott", "fodt", "rtf", "md", "txt"] {
+        let name = format!("new.{ext}");
+        run_cli_new(&["--rtl".into(), file(&name)]).unwrap();
+        assert_eq!(read(&name).trim(), "", "{ext}");
+        assert!(run_cli_new(&[file(&name)]).is_err(), "{ext}");
+    }
+    // A text file is read as what its name says, and becomes any other.
+    std::fs::write(dir.join("notes.md"), "# عنوان\n\n- [x] **بند**\n").unwrap();
+    for ext in ["docx", "odt", "ott", "fodt", "rtf", "md", "txt"] {
+        let name = format!("by-format.{ext}");
+        let format = format!("--format={ext}");
+        run_cli_export(&[format.into(), file("notes.md"), "-o".into(), file(&name)]).unwrap();
+        let text = read(&name);
+        assert!(text.contains("عنوان") && text.contains("بند"), "{ext}");
+        // Without a format, the name of the output says it.
+        let name = format!("by-name.{ext}");
+        run_cli_export(&[file("notes.md"), "-o".into(), file(&name)]).unwrap();
+        assert!(read(&name).contains("بند"), "{ext}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("by-name.md")).unwrap(),
+        "# عنوان\n\n- [x] **بند**\n"
+    );
+    // Bytes are not for a terminal.
+    assert!(run_cli_export(&["--format=odt".into(), file("notes.md")]).is_err());
+    assert!(run_cli_export(&["--format=exe".into(), file("notes.md")]).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

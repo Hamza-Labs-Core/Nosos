@@ -443,7 +443,7 @@ fn a_document_is_saved_where_the_system_window_says() {
     };
     let answer = |answer: Answer| {
         files::stand_in_save(move |save| {
-            assert_eq!(save.kinds.len(), 5);
+            assert_eq!(save.kinds.len(), 9);
             assert_eq!(save.kinds[1].1, ["odt"]);
             assert_eq!(save.kinds[0].1, ["docx"]);
             ASKED.with_borrow_mut(|asked| asked.push(save.name.clone()));
@@ -525,7 +525,7 @@ fn the_system_window_asks_where_to_export() {
             let endings: Vec<_> = save.kinds.iter().flat_map(|kind| &kind.1).collect();
             assert_eq!(
                 endings,
-                ["docx", "odt", "rtf", "dotx", "dotm", "md", "html", "txt"]
+                ["docx", "odt", "md", "txt", "fodt", "ott", "rtf", "dotx", "dotm", "html"]
             );
             answer.clone()
         });
