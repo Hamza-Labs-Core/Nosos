@@ -877,7 +877,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 27, ar: "إدراج جدول", en: "Insert table" },
         { id: 28, ar: "فاصل صفحة", en: "Page break", keys: "Ctrl+Enter" },
         { id: 29, ar: "إظهار المخطط أو إخفاؤه", en: "Show or hide the outline" },
-        { id: 30, ar: "الصفحات المصغرة", en: "Page thumbnails" },
+        { id: 30, ar: "الصفحات", en: "Pages" },
         { id: 31, ar: "إظهار لوحة التنسيق أو إخفاؤها", en: "Show or hide the format panel" },
         { id: 32, ar: "تكبير العرض", en: "Zoom in" },
         { id: 33, ar: "تصغير العرض", en: "Zoom out" },
@@ -2826,7 +2826,7 @@ export component DocumentEditor inherits Rectangle {
             }
             for item[i] in [
                 {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open && !root.thumbs, icon:AppIcons.sidebar},
-                {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:NavIcons.thumbnails},
+                {id:"thumbs", title:root.ar ? "الصفحات" : "Pages", on:root.thumbs && root.nav-open, icon:NavIcons.thumbnails},
                 {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:AppIcons.inspector},
                 {id:"side-by-side", title:root.ar ? "صفحات متجاورة" : "Pages side by side", on:root.canvas.side, icon:NososIcons.side-by-side}
             ]: IconButton {
