@@ -570,8 +570,8 @@ fn a_program_for_the_other_tests() {
     }
 }
 
-/// This program, for one of the cases above. With a single test thread it is on
-/// the main thread, with the stack that the app has.
+/// This program, for one of the cases above. It runs on the thread of a test,
+/// which has 2 MB of stack: less than the main thread of the app.
 fn again(gate: &mut Gate, case: &str) -> Command {
     let (mut command, _) = gate.program(std::env::current_exe().unwrap());
     command
