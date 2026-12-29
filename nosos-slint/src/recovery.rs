@@ -5,7 +5,9 @@
 //! the app, written by a worker. Saving, discarding or closing removes the
 //! copy. One that is still there when its window is gone is from a window that
 //! never got to close, and the next start offers it. Each window holds a lock
-//! on its copy, which the system lets go of however the window ends.
+//! on its copy, which the system lets go of however the window ends. Where the
+//! drive has no locks, the window writes to that file every second instead, and
+//! who finds a copy looks for a moment whether somebody does.
 use crate::download_mark::Mark;
 use nosos_core::{
     edit::EditSession,
@@ -15,13 +17,15 @@ use nosos_core::{
 };
 use std::{
     fs::{self, File, TryLockError},
+    io::{Seek, Write},
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::{self, RecvTimeoutError},
         Arc, Mutex, PoisonError,
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Starts the note of a copy that is a new file.
@@ -53,14 +57,110 @@ pub fn recovery_folder() -> Option<PathBuf> {
     Some(base.join("Nosos").join("recovery"))
 }
 
+/// What tells the others that a window is open, for as long as it lives.
+enum Sign {
+    /// The system lets go of it with the window.
+    Lock { _file: File },
+    /// The drive has no locks.
+    Beat { _beat: Beat },
+}
+
+/// How often a window without a lock shows that it is there, and for how long
+/// another one looks for that.
+const BEAT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
+const LOOK: Duration = Duration::from_millis(2500);
+/// Without locks, what has not changed for this long is of no open window.
+const FORGOTTEN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Writes something new to a file from time to time, until it is dropped.
+struct Beat {
+    _stop: mpsc::Sender<()>,
+}
+impl Beat {
+    fn start(mut file: File) -> Self {
+        let (stop, stopped) = mpsc::channel();
+        // Always of the same length, so that nothing older shows at its end.
+        let token = unique();
+        let mut beat = move |count: u64| {
+            let line = format!("{token:032x} {count:016x}\n");
+            file.rewind()
+                .and_then(|()| file.write_all(line.as_bytes()))
+                .and_then(|()| file.sync_data())
+        };
+        // The first one is there before the window has anything to copy.
+        if beat(0).is_err() {
+            tracing::warn!("a window on a drive without locks cannot show that it is open");
+        }
+        let work = move || {
+            for count in 1.. {
+                match stopped.recv_timeout(BEAT) {
+                    // One that fails is tried again the next time.
+                    Err(RecvTimeoutError::Timeout) => drop(beat(count)),
+                    _ => break,
+                }
+            }
+        };
+        // Nobody waits for it: the drive may have stopped answering.
+        if std::thread::Builder::new().spawn(work).is_err() {
+            tracing::warn!("no thread to show that a window is open");
+        }
+        Self { _stop: stop }
+    }
+}
+
+/// Which of these files are being written to. Looks at all of them together,
+/// and no longer than it takes to know. An empty one is of a Nosos that did not
+/// do this yet.
+fn beating(files: &[PathBuf]) -> Vec<bool> {
+    let read = |file: &PathBuf| fs::read(file).unwrap_or_default();
+    let first: Vec<_> = files.iter().map(read).collect();
+    let mut open = vec![false; files.len()];
+    let start = Instant::now();
+    let unknown = |open: &[bool]| {
+        first
+            .iter()
+            .zip(open)
+            .any(|(f, open)| !open && !f.is_empty())
+    };
+    while unknown(&open) && start.elapsed() < LOOK {
+        std::thread::sleep(BEAT.min(Duration::from_millis(50)));
+        for ((file, first), open) in files.iter().zip(&first).zip(&mut open) {
+            *open |= !first.is_empty() && read(file) != *first;
+        }
+    }
+    open
+}
+
+/// A number that no other window has.
+fn unique() -> u128 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let own = u64::from(std::process::id()) << 32;
+    let count = u64::from(NEXT.fetch_add(1, Ordering::Relaxed));
+    (u128::from(now) << 64) | u128::from(own | count)
+}
+
 /// Where one window keeps its copy.
 struct Place {
     folder: PathBuf,
     id: String,
-    /// Held for as long as the window lives.
-    _lock: File,
+    _sign: Sign,
 }
 impl Place {
+    fn new(folder: &Path, id: &str, lock: Lock) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            id: id.to_owned(),
+            _sign: match lock {
+                Lock::Held(file) => Sign::Lock { _file: file },
+                Lock::Unsupported(file) => Sign::Beat {
+                    _beat: Beat::start(file),
+                },
+            },
+        }
+    }
     fn file(&self, extension: &str) -> PathBuf {
         self.folder.join(format!("{}.{extension}", self.id))
     }
@@ -68,15 +168,25 @@ impl Place {
         let _ = fs::remove_file(self.file("docx"));
         let _ = fs::remove_file(self.file("txt"));
     }
+    /// Say that a copy which comes later is of work that was saved or
+    /// discarded, and is not to be offered.
+    fn disown(&self) {
+        if fs::write(self.file(DONE), "").is_err() {
+            tracing::warn!("a late recovery copy could not be marked as unwanted");
+        }
+    }
 }
 impl Drop for Place {
     fn drop(&mut self) {
         // A copy that was not removed on purpose stays to be found.
         if !self.file("docx").exists() {
+            let _ = fs::remove_file(self.file(DONE));
             let _ = fs::remove_file(self.file("lock"));
         }
     }
 }
+/// The ending of the file that says so.
+const DONE: &str = "done";
 
 /// The recovery copy of one window.
 pub(crate) struct Recovery {
@@ -101,47 +211,59 @@ pub(crate) struct Recovery {
 
 /// How long the end of a window waits for a copy being written: one that
 /// takes longer is on a drive that has stopped answering.
-pub(crate) const LAST_COPY: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const LAST_COPY: Duration = Duration::from_secs(10);
+/// How long it waits when nobody wants that copy.
+const SOON: Duration = Duration::from_millis(300);
 
-fn lock(folder: &Path, id: &str) -> Option<File> {
+/// The file of a window that nobody else holds.
+enum Lock {
+    Held(File),
+    /// Some file systems have no locks. Whether a window is open there only
+    /// shows in what it writes.
+    Unsupported(File),
+}
+
+fn lock(folder: &Path, id: &str) -> Option<Lock> {
     let file = File::options()
         .write(true)
         .create(true)
         .truncate(false)
         .open(folder.join(format!("{id}.lock")))
         .ok()?;
-    match file.try_lock() {
-        Ok(()) => Some(file),
-        // Some file systems have no locks. A copy there is found by the next
-        // start even while its window is open, which is better than never.
-        Err(TryLockError::Error(_)) => Some(file),
+    match try_lock(&file, folder) {
+        Ok(()) => Some(Lock::Held(file)),
+        Err(TryLockError::Error(_)) => Some(Lock::Unsupported(file)),
         Err(TryLockError::WouldBlock) => None,
     }
 }
 
+#[cfg(not(test))]
+fn try_lock(file: &File, _: &Path) -> Result<(), TryLockError> {
+    file.try_lock()
+}
+/// In a test the name of a folder can say that its drive has no locks.
+#[cfg(test)]
+fn try_lock(file: &File, folder: &Path) -> Result<(), TryLockError> {
+    if folder.to_string_lossy().contains("no-locks") {
+        return Err(TryLockError::Error(std::io::ErrorKind::Unsupported.into()));
+    }
+    file.try_lock()
+}
+
 impl Recovery {
     pub fn start(folder: &Path) -> Option<Self> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
         fs::create_dir_all(folder).ok()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
         }
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let id = format!(
-            "{now:x}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
+        let id = format!("{:x}", unique());
         let lock = lock(folder, &id)?;
-        Some(Self::at(Place {
-            folder: folder.to_owned(),
-            id,
-            _lock: lock,
-        }))
+        if matches!(lock, Lock::Unsupported(_)) {
+            tracing::info!("the drive of the recovery copies has no file locks");
+        }
+        Some(Self::at(Place::new(folder, &id, lock)))
     }
 
     fn at(place: Place) -> Self {
@@ -176,7 +298,10 @@ impl Recovery {
         stamp: Option<FileStamp>,
         mark: &Mark,
     ) {
-        self.finished = false;
+        if std::mem::replace(&mut self.finished, false) {
+            // The window goes on after all, and wants its copies again.
+            let _ = fs::remove_file(self.place.file(DONE));
+        }
         // A copy that failed is tried again, though nothing changed: the
         // folder may take it now.
         let done = self.copied == Some((edit.revision(), part)) && self.failed().is_none();
@@ -279,9 +404,9 @@ impl Recovery {
         path: Option<&Path>,
         stamp: Option<FileStamp>,
         mark: &Mark,
-        left: std::time::Duration,
+        left: Duration,
     ) -> bool {
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         // The copy being written may be of an older state.
         if !self.settle(left) {
             return false;
@@ -317,13 +442,13 @@ impl Recovery {
 
     /// Wait for a copy being written, for at most `limit`. Whether no copy
     /// is being written now.
-    fn settle(&self, limit: std::time::Duration) -> bool {
-        let start = std::time::Instant::now();
+    fn settle(&self, limit: Duration) -> bool {
+        let start = Instant::now();
         while self.busy.load(Ordering::Acquire) {
             if start.elapsed() >= limit {
                 return false;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5))
+            std::thread::sleep(Duration::from_millis(5))
         }
         true
     }
@@ -335,19 +460,40 @@ impl Recovery {
     }
 
     /// The same, with no more than `limit` for the wait.
-    pub fn finish_in(&mut self, limit: std::time::Duration) {
+    pub fn finish_in(&mut self, limit: Duration) {
         if std::mem::replace(&mut self.finished, true) {
             return;
         }
-        self.settle(limit);
-        if self.cleared {
-            self.place.remove()
+        if !self.cleared {
+            // Work that is nowhere else is worth the wait.
+            if !self.settle(limit) {
+                tracing::warn!("the window ended while its last copy was being written");
+            }
+            return;
+        }
+        if self.settle(limit.min(SOON)) {
+            self.place.remove();
+            return;
+        }
+        // Nobody wants that copy, so nobody waits for a slow drive. If the app
+        // ends before the worker can take it away, the next start does.
+        tracing::info!("the window ended before a copy that nobody wants was written");
+        let place = self.place.clone();
+        let (done, told) = mpsc::channel();
+        let mark = move || {
+            place.disown();
+            place.remove();
+            drop(place);
+            let _ = done.send(());
+        };
+        if std::thread::Builder::new().spawn(mark).is_ok() {
+            let _ = told.recv_timeout(SOON);
         }
     }
 
     #[cfg(test)]
     fn wait(&self) {
-        self.settle(std::time::Duration::MAX);
+        self.settle(Duration::MAX);
     }
 }
 impl Drop for Recovery {
@@ -407,7 +553,8 @@ impl Recovered {
 }
 
 /// Remove what windows that are gone left in `folder` besides their copies:
-/// notes and locks without a copy, and files that were being written.
+/// notes and locks without a copy, copies of work that was saved or discarded,
+/// and files that were being written.
 fn sweep(folder: &Path) {
     sweep_folder(folder, temporary_writer);
     let Ok(entries) = fs::read_dir(folder) else {
@@ -418,24 +565,46 @@ fn sweep(folder: &Path) {
         let Some(id) = path
             .file_name()
             .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".lock").or_else(|| n.strip_suffix(".txt")))
-            .filter(|id| !id.starts_with('.'))
+            .and_then(|n| n.rsplit_once('.'))
+            .filter(|(id, ending)| !id.starts_with('.') && matches!(*ending, "lock" | "txt" | DONE))
+            .map(|(id, _)| id)
         else {
             continue;
         };
-        if folder.join(format!("{id}.docx")).exists() {
+        // Gone together with another file of the same window.
+        if !path.exists() {
+            continue;
+        }
+        let file = |ending: &str| folder.join(format!("{id}.{ending}"));
+        let unwanted = file(DONE).exists();
+        if file("docx").exists() && !unwanted {
             continue;
         }
         // A window that is open holds its lock.
-        if let Some(lock) = lock(folder, id) {
-            let place = Place {
-                folder: folder.to_owned(),
-                id: id.to_owned(),
-                _lock: lock,
+        let Some(lock) = lock(folder, id) else {
+            continue;
+        };
+        if matches!(lock, Lock::Unsupported(_)) {
+            // Without locks only time tells. A copy that nobody wants can go.
+            if unwanted {
+                let _ = fs::remove_file(file("docx"));
+                let _ = fs::remove_file(file("txt"));
+            }
+            let quiet = |file: &Path| {
+                let changed = fs::metadata(file).and_then(|m| m.modified());
+                changed.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > FORGOTTEN))
             };
-            place.remove();
-            // Dropping it takes the lock away, as there is no copy.
+            let endings = ["txt", DONE, "lock"].map(file);
+            if endings.iter().all(|file| !file.exists() || quiet(file)) {
+                for file in endings {
+                    let _ = fs::remove_file(file);
+                }
+            }
+            continue;
         }
+        let place = Place::new(folder, id, lock);
+        place.remove();
+        // Dropping it takes the lock away, as there is no copy.
     }
 }
 
@@ -446,7 +615,7 @@ pub fn recovered(folder: &Path) -> Vec<Recovered> {
     let Ok(entries) = fs::read_dir(folder) else {
         return vec![];
     };
-    let mut out = vec![];
+    let mut free = vec![];
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(id) = path
@@ -457,14 +626,31 @@ pub fn recovered(folder: &Path) -> Vec<Recovered> {
         else {
             continue;
         };
-        let Some(lock) = lock(folder, id) else {
+        if folder.join(format!("{id}.{DONE}")).exists() {
             continue;
-        };
-        let place = Place {
-            folder: folder.to_owned(),
-            id: id.to_owned(),
-            _lock: lock,
-        };
+        }
+        if let Some(lock) = lock(folder, id) {
+            free.push((id.to_owned(), entry, lock));
+        }
+    }
+    let unsure: Vec<PathBuf> = free
+        .iter()
+        .filter(|(.., lock)| matches!(lock, Lock::Unsupported(_)))
+        .map(|(id, ..)| folder.join(format!("{id}.lock")))
+        .collect();
+    let mut open = beating(&unsure).into_iter();
+    if !unsure.is_empty() {
+        tracing::debug!(
+            copies = unsure.len(),
+            "looked for open windows without locks"
+        );
+    }
+    let mut out = vec![];
+    for (id, entry, lock) in free {
+        if matches!(lock, Lock::Unsupported(_)) && open.next() == Some(true) {
+            continue;
+        }
+        let place = Place::new(folder, &id, lock);
         let note = fs::read_to_string(place.file("txt")).unwrap_or_default();
         let (stamp, name) = note.split_once('\n').unwrap_or_default();
         let name = name.trim_end_matches('\n');
@@ -538,7 +724,6 @@ pub(crate) fn ago(when: SystemTime, arabic: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn folder(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("nosos-{name}-{}", std::process::id()));
@@ -665,7 +850,6 @@ mod tests {
 
     #[test]
     fn the_end_of_the_session_waits_for_the_newest_copy_but_not_for_ever() {
-        use std::time::{Duration, Instant};
         let folder = folder("session");
         let mut window = Recovery::start(&folder).unwrap();
         // A copy of an older state is being written.
@@ -727,7 +911,8 @@ mod tests {
                 window.clear();
             }
             drop(window);
-            assert!(!busy.load(Ordering::Acquire));
+            // Nobody waits long for what nobody wants.
+            assert!(discarded || !busy.load(Ordering::Acquire));
             assert_eq!(*failed.lock().unwrap(), None);
             // The worker is still held here, so a lock it kept would keep
             // the copy hidden for good.
@@ -742,6 +927,120 @@ mod tests {
             }
         }
         assert!(recovered(&folder).is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The files of a folder, without their numbers.
+    fn endings(folder: &Path) -> Vec<String> {
+        let files = fs::read_dir(folder).unwrap();
+        let mut endings: Vec<_> = files
+            .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+            .map(|name| name.rsplit_once('.').unwrap().1.to_owned())
+            .collect();
+        endings.sort();
+        endings
+    }
+
+    /// The files left once what still runs in the background has ended.
+    fn settled(folder: &Path, expected: &[&str]) {
+        let start = Instant::now();
+        while endings(folder) != expected {
+            let late = start.elapsed() > Duration::from_secs(5);
+            assert!(!late, "{:?} and not {expected:?}", endings(folder));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The drive is stuck while the window closes. The work was saved, so the
+    /// window goes at once, and the copy that comes later is never offered.
+    #[test]
+    fn a_window_whose_work_is_saved_does_not_wait_for_a_slow_drive() {
+        for name in ["slow", "slow-no-locks"] {
+            let folder = folder(name);
+            let mut window = Recovery::start(&folder).unwrap();
+            window.busy.store(true, Ordering::Release);
+            // What a worker holds that does not get on.
+            let worker = window.place.clone();
+            window.clear();
+            let start = Instant::now();
+            drop(window);
+            assert!(start.elapsed() < Duration::from_secs(5), "{name}");
+            settled(&folder, &["done", "lock"]);
+            // It gets on after all, and the app ends before it can tidy up.
+            fs::write(worker.file("docx"), "late").unwrap();
+            fs::write(worker.file("txt"), "\n\n").unwrap();
+            drop(worker);
+            assert_eq!(endings(&folder), ["docx", "done", "lock", "txt"]);
+            // Without locks the small files go a day later.
+            let left: &[&str] = match name {
+                "slow" => &[],
+                _ => &["done", "lock"],
+            };
+            let start = Instant::now();
+            while endings(&folder) != left && start.elapsed() < Duration::from_secs(5) {
+                assert!(recovered(&folder).is_empty(), "{name}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            settled(&folder, left);
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_open_keeps_its_copy_on_a_drive_without_locks() {
+        let folder = folder("open-no-locks");
+        let mut window = Recovery::start(&folder).unwrap();
+        assert!(matches!(window.place._sign, Sign::Beat { .. }));
+        // Nothing of it is swept away before it has a copy.
+        assert!(recovered(&folder).is_empty());
+        assert_eq!(endings(&folder), ["lock"]);
+        window.copy(&typed("عمل لم يحفظ"), None, None);
+        window.wait();
+        assert!(recovered(&folder).is_empty());
+        // It ends without saving or discarding, as in a crash.
+        drop(window);
+        let found = after_close(&folder, 1).remove(0);
+        let bytes = found.read().unwrap();
+        assert_eq!(
+            EditSession::open(&bytes).unwrap().full_text(),
+            "عمل لم يحفظ"
+        );
+        // While one window offers it, another does not.
+        assert!(recovered(&folder).is_empty());
+        // Taken over it is of an open window again.
+        let mut window = found.adopt();
+        assert!(recovered(&folder).is_empty());
+        window.clear();
+        drop(window);
+        settled(&folder, &[]);
+        // A copy that an older Nosos left there is offered as before.
+        fs::write(folder.join("a1.docx"), "old").unwrap();
+        fs::write(folder.join("a1.lock"), "").unwrap();
+        let found = recovered(&folder).remove(0);
+        assert_eq!(found.read().unwrap(), b"old");
+        found.discard();
+        settled(&folder, &[]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Without locks, small files that nobody has written to for a day go.
+    #[test]
+    fn old_files_are_swept_from_a_drive_without_locks() {
+        let folder = folder("sweep-no-locks");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["a1.lock", "a1.txt", "b2.lock", "c3.txt"] {
+            fs::write(folder.join(name), "x").unwrap();
+        }
+        let old = SystemTime::now() - FORGOTTEN - Duration::from_secs(60);
+        for name in ["a1.lock", "a1.txt"] {
+            let file = File::options().write(true).open(folder.join(name)).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        assert!(recovered(&folder).is_empty());
+        for (name, left) in [("a1.lock", false), ("a1.txt", false), ("b2.lock", true)] {
+            assert_eq!(folder.join(name).exists(), left, "{name}");
+        }
+        assert!(folder.join("c3.txt").exists());
         fs::remove_dir_all(folder).unwrap();
     }
 
