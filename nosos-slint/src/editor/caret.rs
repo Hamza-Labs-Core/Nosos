@@ -727,38 +727,64 @@ mod tests {
 
     /// The caret can be put between them, as before any other letter.
     #[test]
-    fn the_arrows_stop_at_each_space_before_a_page_break() {
+    fn the_arrows_stop_at_each_space_before_a_break_in_the_text() {
+        // A column break, and the page break of a cell or a text box.
+        let breaks = ['\u{b}', '\u{c}'];
         for (text, rtl, on, back, way) in [
             (
-                "one   \u{c}two",
+                "one   |two",
                 false,
                 "right",
                 "left",
                 vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             ),
             (
-                "بحر   \u{c}مرفأ",
+                "بحر   |مرفأ",
                 true,
                 "left",
                 "right",
                 vec![2, 4, 6, 7, 8, 9, 10, 12, 14, 16, 18],
             ),
         ] {
-            let mut e = pages(&[(text, rtl)]);
-            assert_eq!(e.layout.pages().len(), 2);
-            put(&mut e, 0, 0);
+            let end = text.find('|').unwrap();
             let way: Vec<_> = way.into_iter().map(|at| (0, at)).collect();
-            assert_eq!(walk(&mut e, on), way, "{text:?}");
-            let mut again = way;
+            let mut again = way.clone();
             again.pop();
             again.reverse();
             again.push((0, 0));
-            assert_eq!(walk(&mut e, back), again, "{text:?}");
-            // The end of the line is after them, and before the break.
-            e.move_cursor("end", false).unwrap();
-            let end = text.find('\u{c}').unwrap();
-            assert_eq!(place(&e), (0, end), "{text:?}");
+            for sign in breaks {
+                let text = text.replace('|', &sign.to_string());
+                let mut e = pages(&[(&text, rtl)]);
+                put(&mut e, 0, 0);
+                assert_eq!(walk(&mut e, on), way, "{text:?}");
+                assert_eq!(walk(&mut e, back), again, "{text:?}");
+                // The end of the line is after them, and before the break.
+                e.move_cursor("end", false).unwrap();
+                assert_eq!(place(&e), (0, end), "{text:?}");
+            }
         }
+    }
+
+    #[test]
+    fn the_arrows_stop_at_each_space_before_a_new_page() {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::default(), "one   ", None, false)
+            .unwrap();
+        let next = edit.insert_page_break(0).unwrap();
+        edit.insert_text(DocPos::new(next, 0), "two", None, false)
+            .unwrap();
+        let mut e = EditorController::new(edit, None).unwrap();
+        assert_eq!(e.layout.pages().len(), 2);
+        put(&mut e, 0, 0);
+        let first = (1..=6).map(|at| (0, at));
+        let second = (0..=3).map(|at| (next, at));
+        let way: Vec<_> = first.chain(second).collect();
+        assert_eq!(walk(&mut e, "right"), way);
+        let mut again = way;
+        again.pop();
+        again.reverse();
+        again.push((0, 0));
+        assert_eq!(walk(&mut e, "left"), again);
     }
 
     /// A space where a line is broken is still passed in one step.
