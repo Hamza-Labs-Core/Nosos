@@ -235,20 +235,32 @@ fn unfold(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut parts = Parts::new();
     let mut edits: Vec<Edit> = vec![];
     let mut owners = HashSet::new();
+    let mut pictures = 0;
     for data in root.descendants().filter(|n| is(*n, "binary-data")) {
         let Some(owner) = data.parent_element() else {
             continue;
         };
-        let text: Vec<u8> = data
-            .children()
-            .filter(|n| n.is_text())
-            .filter_map(|n| n.text())
-            .flat_map(str::bytes)
-            .filter(|b| !b.is_ascii_whitespace())
-            .collect();
-        if text.is_empty() || !owners.insert(owner.range().start) {
+        let text = || {
+            data.children()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .flat_map(str::bytes)
+                .filter(|b| !b.is_ascii_whitespace())
+        };
+        let length = text().count();
+        if length == 0 || !owners.insert(owner.range().start) {
             continue;
         }
+        // The limits of a package, before anything is copied or decoded.
+        let size = length.div_ceil(4) * 3;
+        pictures += size;
+        if size > package::ENTRY {
+            return Err("entry limit");
+        }
+        if pictures > PICTURES {
+            return Err("expanded size limit");
+        }
+        let text: Vec<u8> = text().collect();
         let picture = STANDARD.decode(&text).map_err(|_| "invalid image")?;
         let extension = crate::drawing::kind(&picture).map_or("bin", |k| k.0);
         let name = format!("Pictures/flat{}.{extension}", parts.len() + 1);

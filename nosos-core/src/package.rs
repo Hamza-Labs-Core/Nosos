@@ -18,6 +18,8 @@ pub(crate) fn part_path(dir: &str, target: &str) -> String {
 }
 
 const MB: usize = 1024 * 1024;
+/// The most bytes of one part.
+pub(crate) const ENTRY: usize = 24 * MB;
 /// Nodes in one parsed part.
 const NODES: usize = 900_000;
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
@@ -82,7 +84,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
             return Err("unsafe entry");
         }
         let size = file.size();
-        if size > 24 * MB as u64 || size > file.compressed_size().saturating_mul(200) {
+        if size > ENTRY as u64 || size > file.compressed_size().saturating_mul(200) {
             return Err("entry limit");
         }
         total += size;
