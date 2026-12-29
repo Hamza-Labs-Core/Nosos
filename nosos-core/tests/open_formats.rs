@@ -596,6 +596,29 @@ fn hostile_flat_files_are_refused() {
     }
 }
 
+#[test]
+fn an_element_with_many_attributes_is_refused_before_they_are_compared() {
+    let many: String = (0..50_000).map(|i| format!(" a{i}=\"\"")).collect();
+    let with = |attributes: &str| {
+        let source = flat(TEXT).replace("<text:p>end", &format!("<text:p{attributes}>end"));
+        error_kind(parse_as(source.as_bytes(), "fodt").unwrap_err())
+    };
+    assert_eq!(with(&many), ErrorKind::Limit);
+    // A name that comes twice hides those after it from the count. The strict
+    // parser stops at the name itself.
+    let hidden = format!(" b=\"\" b=\" c='\"{many} d=\"'\"");
+    assert_eq!(with(&hidden), ErrorKind::Corrupt);
+}
+
+#[test]
+fn a_picture_in_a_flat_file_is_measured_before_it_is_decoded() {
+    // Not base64: decoding it would say that the file is damaged.
+    let huge = "!".repeat(24 * 1024 * 1024 / 3 * 4 + 4);
+    let source = flat(TEXT).replace(PIXEL, &huge);
+    let error = parse_as(source.as_bytes(), "fodt").unwrap_err();
+    assert_eq!(error_kind(error), ErrorKind::Limit, "{error}");
+}
+
 // ------------------------------------------------------------- All of them
 
 #[test]
