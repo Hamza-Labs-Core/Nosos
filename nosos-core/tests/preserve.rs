@@ -1457,7 +1457,9 @@ fn a_long_text_is_saved_in_seconds() {
         assert_eq!(texts.len(), 7);
         assert!(texts[0] == word && texts[6] == "After");
         assert!(texts[1..6].iter().all(|text| text == line.trim_end()));
-        assert!(took.as_secs() < 20, "{word}: {took:?}");
+        // The bound is for a release build. A debug build is many times slower.
+        let most = if cfg!(debug_assertions) { 600 } else { 20 };
+        assert!(took.as_secs() < most, "{word}: {took:?}");
     }
 }
 

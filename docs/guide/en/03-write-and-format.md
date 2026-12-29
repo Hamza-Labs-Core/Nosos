@@ -548,7 +548,7 @@ Open **Review tracked changes…** to see the edits. In Word you can accept or r
 
 ## Insert text from a file
 
-Place the cursor where the new text belongs. Press <kbd>Alt+Q</kbd> and choose **Insert text from file…**. Choose a DOCX, ODT or UTF-8 text file, then press **Insert**. Imported paragraphs keep their styling and direction. The text on either side keeps its own formatting. Objects and scripts stay in the source file. Press <kbd>Ctrl+Z</kbd> to undo the insertion.
+Place the cursor where the new text belongs. Press <kbd>Alt+Q</kbd> and choose **Insert text from file…**. Choose a Word (`.docx`), OpenDocument (`.odt`, `.fodt`, `.ott`), Markdown (`.md`) or plain text (`.txt`) file, then press **Insert**. Imported paragraphs keep their styling and direction. The text on either side keeps its own formatting. Objects and scripts stay in the source file. Press <kbd>Ctrl+Z</kbd> to undo the insertion.
 
 ## Footnotes and endnotes
 

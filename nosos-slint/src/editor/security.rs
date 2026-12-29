@@ -81,7 +81,8 @@ impl EditorController {
     pub fn from_file(path: &Path, bytes: &[u8], copy: bool, rtl: bool) -> Result<Self> {
         // Binary Word and password-protected OOXML share the CFB signature.
         // Only prompt for a password when there is no WordDocument stream.
-        match EditSession::open(bytes) {
+        let extension = path.extension().unwrap_or_default().to_string_lossy();
+        match EditSession::open_as(bytes, &extension) {
             Err("unsupported compound document") if msoffice_crypto::is_cfb_office(bytes) => {
                 let mut editor = Self::new(EditSession::new_blank(rtl), None)?;
                 editor.security.pending = Some((path.to_owned(), copy));

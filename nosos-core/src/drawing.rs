@@ -30,6 +30,47 @@ pub(crate) fn kind(data: &[u8]) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The width and the height of a picture in pixels, if its first bytes say.
+pub(crate) fn pixels(data: &[u8]) -> Option<[f32; 2]> {
+    let big = |at: usize| {
+        let bytes = data.get(at..at + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    };
+    let short = |at: usize| {
+        Some(u32::from(u16::from_be_bytes([
+            *data.get(at)?,
+            *data.get(at + 1)?,
+        ])))
+    };
+    let (width, height) = match kind(data)?.0 {
+        "png" => (big(16)?, big(20)?),
+        "gif" => (short(6)?.swap_bytes() >> 16, short(8)?.swap_bytes() >> 16),
+        "bmp" => (
+            big(18)?.swap_bytes(),
+            // A picture that is stored from the top has a height below zero.
+            (big(22)?.swap_bytes() as i32).unsigned_abs(),
+        ),
+        "jpeg" => {
+            let mut at = 2;
+            loop {
+                let [0xff, mark] = *data.get(at..at + 2)? else {
+                    return None;
+                };
+                match mark {
+                    0xff => at += 1,
+                    // Where the picture is described, but not its tables.
+                    0xc0..=0xcf if !matches!(mark, 0xc4 | 0xc8 | 0xcc) => {
+                        break (short(at + 7)?, short(at + 5)?)
+                    }
+                    _ => at += 2 + short(at + 2)? as usize,
+                }
+            }
+        }
+        _ => return None,
+    };
+    (width > 0 && height > 0).then_some([width as f32, height as f32])
+}
+
 fn emu(points: f32) -> i64 {
     ((points.clamp(0.1, 100_000.) * EMU).round() as i64).max(1)
 }

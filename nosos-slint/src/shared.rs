@@ -2,7 +2,11 @@
 //! What Nosos shares with the other Maktab apps: the Settings window, whose
 //! language, theme and page are one choice for all of them, and the help window
 //! with the guide in `docs/guide`.
-use crate::{reopen::View, EditorController, EditorWindow};
+use crate::{
+    reopen::View,
+    settings::{default_format, set_default_format, NEW_FORMATS},
+    EditorController, EditorWindow, SettingsWindow,
+};
 use maktab_kit::{
     paper::Reader,
     settings::{self, Look},
@@ -10,7 +14,7 @@ use maktab_kit::{
     App,
 };
 use slint::ComponentHandle;
-use std::{cell::RefCell, rc::Weak};
+use std::{cell::RefCell, path::PathBuf, rc::Weak};
 
 /// The user guide, checked and embedded by `build.rs`.
 static GUIDE: maktab_kit::guide::Source = include!(concat!(env!("OUT_DIR"), "/guide.rs"));
@@ -73,12 +77,20 @@ fn language_before() -> bool {
 /// shared choices.
 pub(crate) fn install(ui: &EditorWindow, editor: &Weak<RefCell<EditorController>>) {
     let follower = editor.clone();
+    let chooser = editor.clone();
     maktab_kit::install_settings! {
         ui: *ui, app: App::Nosos, types: crate, window: SettingsWindow,
         applied: |ui: &EditorWindow, look: &Look| {
             ui.set_dark(look.dark);
             ui.set_ui_rtl(look.rtl);
             EditorController::follow_look(&follower, ui);
+        },
+        opened: |window: &SettingsWindow| {
+            let folder = chooser.upgrade().and_then(|editor| {
+                let editor = editor.try_borrow().ok()?;
+                editor.settings_kept_in().map(PathBuf::from)
+            });
+            choose_new_format(window, folder)
         },
     }
     let (editor, weak) = (editor.clone(), ui.as_weak());
@@ -93,6 +105,31 @@ pub(crate) fn install(ui: &EditorWindow, editor: &Weak<RefCell<EditorController>
             }
         },
     }
+}
+
+/// Show and keep the format of new documents.
+fn choose_new_format(window: &SettingsWindow, folder: Option<PathBuf>) {
+    let row = |folder: &PathBuf| {
+        let format = default_format(folder);
+        let row = NEW_FORMATS.iter().position(|own| *own == format);
+        row.unwrap_or_default() as i32
+    };
+    window.set_new_format(folder.as_ref().map_or(0, row));
+    let weak = window.as_weak();
+    window.on_choose_new_format(move |row| {
+        let Some(window) = weak.upgrade() else { return };
+        let format = usize::try_from(row)
+            .ok()
+            .and_then(|row| NEW_FORMATS.get(row).copied());
+        let Some(format) = format else { return };
+        let kept = folder
+            .as_ref()
+            .is_some_and(|folder| set_default_format(folder, format).is_ok());
+        window.set_new_format_lost(!kept);
+        if kept {
+            window.set_new_format(row)
+        }
+    });
 }
 
 /// The kit draws icons of Tabler Icons, whose license asks to be shipped.

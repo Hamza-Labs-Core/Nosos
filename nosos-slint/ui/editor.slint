@@ -733,6 +733,7 @@ export component DocumentEditor inherits Rectangle {
             root.dialog = name;
             return;
         }
+        if name == "default-format" { MaktabSettings.open(); return; }
         if name == "goto" {
             root.command("refresh","");
             root.dialog = "goto";
@@ -1132,6 +1133,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 275, ar: "تنظيف النص: إزالة المسافات الزائدة", en: "Clean up text: remove extra spaces" },
         { id: 276, ar: "تنظيف النص: تصحيح علامات الترقيم العربية", en: "Clean up text: fix Arabic punctuation" },
         { id: 277, ar: "وحدات الماكرو السريعة…", en: "Quick macros…" },
+        { id: 278, ar: "صيغة المستندات الجديدة…", en: "Format of new documents…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1413,6 +1415,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "text-tool", value: "spaces" },
         { id: "text-tool", value: "punctuation" },
         { id: "macros", value: "" },
+        { id: "default-format", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -3301,11 +3304,13 @@ export component DocumentEditor inherits Rectangle {
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
-            width: 520px; height: root.dialog == "protect" ? 374px : root.dialog == "link" ? 238px : parent.asks ? 168px + self.where : root.dialog == "save-copy" ? 330px : 252px;
+            width: 520px; height: root.dialog == "protect" ? 374px : root.dialog == "link" ? 238px : parent.asks ? 168px + self.where : root.dialog == "save-copy" ? 330px : 252px + self.endings;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             private property <bool> asks: parent.asks;
             private property <bool> recover: parent.recover;
+            // Room for a second line of endings to choose from.
+            private property <length> endings: root.dialog == "export" || root.dialog == "save" ? 28px : 0px;
             // Room for the folder of the file, two lines at most.
             private property <length> where: self.recover && root.recovered-folder != "" ? 36px : 0px;
             TouchArea {}
@@ -3332,7 +3337,7 @@ export component DocumentEditor inherits Rectangle {
                     root.dialog == "password-open" ? (root.ar ? "أدخل كلمة المرور. النسخ التلقائي متوقف." : "Enter password. Automatic recovery is off.") :
                     box.recover ? root.recovered :
                     root.dialog == "link" ? "" :
-                    root.dialog == "open" ? (root.ar ? "اكتب مسار مستند Word أو OpenDocument." : "Type the path of a Word or OpenDocument file.") :
+                    root.dialog == "open" ? (root.ar ? "اكتب مسار ملف Word أو OpenDocument أو Markdown أو نص عادي." : "Type the path of a Word, OpenDocument, Markdown or text file.") :
                     root.dialog == "picture-describe" ? (root.ar ? "يقرؤه قارئ الشاشة لمن لا يرى الصورة." : "Screen readers read this to people who can't see the picture.") :
                     root.asks-picture ? (root.ar ? "اكتب مسار صورة PNG أو JPEG أو GIF أو BMP." : "Type the path of a PNG, JPEG, GIF or BMP picture.") :
                     root.dialog == "comment" ? (root.ar ? "اكتب تعليقًا على الفقرة الأولى." : "Enter a comment for the first paragraph.") :
@@ -3394,17 +3399,22 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             if root.dialog == "export" || root.dialog == "save": Rectangle {
-                x: 18px; y: 113px; height: 28px; width: parent.width - 36px;
-                for ext[i] in (root.dialog == "save" ? ["docx","odt","rtf","dotx","dotm"] : ["docx","odt","rtf","dotx","dotm","md","html","txt"]): Action {
-                    p: root.p; x: i * (parent.width / (root.dialog == "save" ? 5 : 8)); width: parent.width / (root.dialog == "save" ? 5 : 8) - 2px; height: 26px; kind: "ghost";
-                    accessible-label: ext == "rtf" ? (root.ar ? "نص منسق RTF" : "Rich Text Format RTF") :
+                x: 18px; y: 113px; height: 56px; width: parent.width - 36px;
+                for ext[i] in (root.dialog == "save" ? ["docx","odt","md","txt","fodt","ott","rtf","dotx","dotm"] : ["docx","odt","md","txt","fodt","ott","rtf","dotx","dotm","html"]): Action {
+                    p: root.p; x: mod(i, 5) * (parent.width / 5); y: floor(i / 5) * 28px; width: parent.width / 5 - 2px; height: 26px; kind: "ghost";
+                    accessible-label: ext == "odt" ? (root.ar ? "نص OpenDocument ODT" : "OpenDocument Text ODT") :
+                        ext == "fodt" ? (root.ar ? "نص OpenDocument في ملف XML واحد FODT" : "Flat OpenDocument Text FODT") :
+                        ext == "ott" ? (root.ar ? "قالب OpenDocument OTT" : "OpenDocument template OTT") :
+                        ext == "md" ? "Markdown MD" :
+                        ext == "txt" ? (root.ar ? "نص عادي TXT" : "Plain text TXT") :
+                        ext == "rtf" ? (root.ar ? "نص منسق RTF" : "Rich Text Format RTF") :
                         ext == "dotx" ? (root.ar ? "قالب Word DOTX" : "Word template DOTX") :
                         ext == "dotm" ? (root.ar ? "قالب Word يدعم وحدات الماكرو DOTM" : "Word macro-enabled template DOTM") : "." + ext;
                     label: "." + ext; clicked => { root.dispatch("extension",ext); }
                 }
             }
             Text {
-                x: 18px; y: root.dialog == "protect" ? 207px : root.dialog == "link" ? 144px : box.asks ? 72px + box.where : 143px; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
+                x: 18px; y: root.dialog == "protect" ? 207px : root.dialog == "link" ? 144px : box.asks ? 72px + box.where : 143px + box.endings; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }

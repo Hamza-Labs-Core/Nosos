@@ -131,10 +131,10 @@ impl EditorController {
                 finish,
             );
         } else {
-            let extensions = if insert {
-                ["docx", "odt", "txt"]
+            let extensions: &[&str] = if insert {
+                &["docx", "odt", "fodt", "ott", "md", "markdown", "txt"]
             } else {
-                ["docx", "docm", "dotm"]
+                &["docx", "docm", "dotm"]
             };
             files::open(
                 ui.window(),
@@ -142,7 +142,7 @@ impl EditorController {
                     title,
                     kinds: vec![(
                         say(ui, "Documents", "المستندات").to_string(),
-                        extensions.map(str::to_owned).to_vec(),
+                        extensions.iter().map(|&ext| ext.to_owned()).collect(),
                     )],
                     folder,
                     many: false,
@@ -168,8 +168,8 @@ impl EditorController {
                 ),
                 "invalid text file" => say(
                     ui,
-                    "Choose a DOCX, ODT or UTF-8 text file.",
-                    "اختر ملف DOCX أو ODT أو نصًا بترميز UTF-8.",
+                    "Choose a DOCX, ODT, FODT, OTT, Markdown or UTF-8 text file.",
+                    "اختر ملف DOCX أو ODT أو FODT أو OTT أو Markdown أو نصًا بترميز UTF-8.",
                 ),
                 "invalid embedded file" => say(
                     ui,

@@ -9,11 +9,12 @@
 ```sh
 cargo run --release --locked -p nosos -- report.docx
 cargo run --release --locked -p nosos -- notes.odt
+cargo run --release --locked -p nosos -- export notes.odt -o notes.md
 ```
 
 ## Editing
 
-Run `nosos` for a blank document or `nosos --lang=ar report.docx` to open a DOCX or ODT for editing. A double click, Open with and the Start menu do the same. `nosos edit` and `--edit` from earlier versions are still accepted. The interface language does not change the direction of paragraphs. **Settings** (Ctrl+,) holds the language, the theme and the dark page, shared by all Maktab apps that use the shared Settings. **Help** (F1) shows the guide in [docs/guide](docs/guide), which is built into the app.
+Run `nosos` for a blank document or `nosos --lang=ar report.docx` to open a file for editing: DOCX, DOCM, DOC, ODT, FODT, OTT, Markdown, plain text, RTF, DOTX or DOTM. A double click, Open with and the Start menu do the same. `nosos edit` and `--edit` from earlier versions are still accepted. The interface language does not change the direction of paragraphs. **Settings** (Ctrl+,) holds the language, the theme and the dark page, shared by all Maktab apps that use the shared Settings, and the format of new documents (Word, OpenDocument or Markdown), which is for Nosos only. **Help** (F1) shows the guide in [docs/guide](docs/guide), which is built into the app.
 
 A document that was not read in full, is too long to lay out in full, or holds no text opens read-only in the same window, with a line that says why. A file that cannot be read at all leaves a blank document and a line with the reason. On Windows `nosos` is a GUI program and opens no console window; from a terminal, the commands still write to it, and an error that keeps the window from opening is shown in a message box when there is no terminal.
 
@@ -25,11 +26,11 @@ A document that was not read in full, is too long to lay out in full, or holds n
 - Insert a picture with the button in the second row of the ribbon, by dropping a file on the page, or by pasting. PNG, JPEG, GIF and BMP work. A photo is turned the right way up, and one over 2,400 pixels on its longer side is made smaller. Click a picture to choose it, then drag a corner or type a width; its proportions stay. It can stand in the line, or at the left or the right with the text beside it, and it takes a description for screen readers. Typing with a picture chosen goes after it. A picture can't be put in a table cell yet, and one in a group, linked from another file or in a header is drawn and kept but not changed. The crop, rotation and effects of a picture are not shown, but they stay in the file; replacing the picture removes its crop, and Nosos says so.
 - Double-click the top or the bottom of a page, or use Header in the second row of the ribbon, to write the header or footer in place. Page numbers and the number of pages take 123 or ١٢٣ digits. The first page and even pages can have their own, and a section can stop following the one before it. Page setup sets the paper, its direction, the margins and the distance of header and footer, for the document, the section or from the paragraph on.
 - Use the outline and page thumbnails to jump through the document. Scroll through all pages, one under the other or side by side.
-- Ctrl+S saves over the open Word file. The new file is written in full beside the old one and then takes its place, so a failed save leaves the old one whole. Only the paragraphs you edited are written; pictures, headers, footers, notes, comments, tracked changes, styles, themes and everything else in the file stay as they were. An edit that would damage such a part is refused when saving, and the message says which part. The work is safe then too: Nosos offers to save a copy as a new Word file, with all of the text, and names what the copy lacks. The recovery copy for a crash is made the same way.
-- Ctrl+Shift+S or F12 opens Save As with the system's own window, which asks before a file is replaced. A typed path, on a desktop without that window, never replaces one. Ctrl+S goes there too for a new document, an ODT, a read-only file, a file that something else changed since it was opened, and a copy that does not last: one in the temporary folder, or opened with `--attachment`.
+- Ctrl+S saves over the open file in its own format. An ODT, FODT or Markdown file never turns into a Word file by itself, and the parts of a Markdown file that were not edited are written back as they were. The new file is written in full beside the old one and then takes its place, so a failed save leaves the old one whole. Only the paragraphs you edited are written; pictures, headers, footers, notes, comments, tracked changes, styles, themes and everything else in the file stay as they were. An edit that would damage such a part is refused when saving, and the message says which part. The work is safe then too: Nosos offers to save a copy as a new Word file, with all of the text, and names what the copy lacks. The recovery copy for a crash is made the same way.
+- Ctrl+Shift+S or F12 opens Save As with the system's own window, which asks before a file is replaced. A typed path, on a desktop without that window, never replaces one. Ctrl+S goes there too for a new document or one from a template, a read-only file, a file that something else changed since it was opened, and a copy that does not last: one in the temporary folder, or opened with `--attachment`.
 - Unsaved work is copied every few seconds, after a change, to a folder of the app for this user. After a crash the next start offers it. Saving or discarding removes the copy.
 - Objects the page does not draw, such as charts and shapes, do not stop editing. A notice says that they are there.
-- Export accepts DOCX, Markdown, HTML and plain text. Text exports leave unsaved changes pending. An ODT with pictures, headers, footers, comments, notes or tracked changes cannot be saved as DOCX yet.
+- Save As and Export write DOCX, ODT, FODT, OTT, Markdown, plain text, RTF, DOTX and DOTM, and Export also HTML. Markdown is CommonMark with the tables, tasks and struck text of GitHub; HTML in it stays inert text, and nothing is fetched. Markdown, HTML and plain text exports leave unsaved changes pending. `nosos export <in> -o <out>` and `nosos new <out>` take the format from the ending of the file. An ODT with pictures, headers, footers, comments, notes or tracked changes cannot be saved as DOCX yet.
 - Hosts may import `DocumentEditor` from `nosos-slint/ui/editor.slint` or attach `EditorController` to `EditorWindow`. Only the desktop binary selects winit.
 
 ## Architecture
@@ -127,8 +128,11 @@ Nosos limits a paragraph to 128 KiB, 16,384 spans and 1,024 bytes per grapheme. 
 cargo build --release --locked -j 4
 cargo test --release --locked -j 4
 cargo clippy --release --locked -j 4 --workspace --all-targets -- -D warnings
+cargo test --release --locked -j 4 --test crash_and_memory -- --ignored --nocapture --test-threads=1
 cargo +nightly fuzz run attachment
 ```
+
+The test `crash_and_memory` starts the real app and the editor with English and Arabic documents in every format that Nosos opens and saves. It fails at a crash or a panic, and at a peak outside 1 to 220 MiB (320 MiB in a debug build). It opens windows, so it needs a display. CI runs it for a release and a debug build on Windows, macOS and Linux, with a table of the peaks in the summary of the run, and runs all tests in a debug build on Linux. A debug build also stops at a failed `debug_assert!` and at a number that overflows.
 
 Tests build their own DOCX and ODT packages from XML. Golden PNGs are rendered at two pixels per point. Dimensions must match. Every pixel is checked independently and no RGBA channel may differ by more than four levels. See [baseline reproductions](docs/reproductions.md). Set `UPDATE_GOLDENS=1` for a deliberate refresh and inspect both files before committing. The fuzz harness needs cargo-fuzz and nightly on a supported platform.
 

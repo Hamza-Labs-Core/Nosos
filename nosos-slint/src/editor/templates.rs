@@ -25,7 +25,10 @@ impl EditorController {
         let mut edit = EditSession::open(document(id)?)?;
         edit.ensure_editable()?;
         edit.mark_unsaved();
-        Self::new(edit, None)
+        let mut editor = Self::new(edit, None)?;
+        // It starts a new document, in the format the user chose for these.
+        editor.fresh = true;
+        Ok(editor)
     }
 
     pub(super) fn open_template(&mut self, id: &str) -> Result<()> {

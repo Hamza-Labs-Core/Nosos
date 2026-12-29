@@ -322,7 +322,9 @@ fn a_large_table_style_part_is_not_read_for_every_cell() {
     }
     let start = std::time::Instant::now();
     parse(&bytes.into_inner()).unwrap();
-    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    // The bound is for a release build. A debug build is many times slower.
+    let most = if cfg!(debug_assertions) { 150 } else { 5 };
+    assert!(start.elapsed().as_secs() < most, "{:?}", start.elapsed());
 }
 
 #[test]

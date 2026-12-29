@@ -493,6 +493,7 @@ impl EditorController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nosos_core::write::write_odt;
 
     fn document() -> EditorController {
         let mut edit = EditSession::new_blank(false);

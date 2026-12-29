@@ -6,7 +6,7 @@ use super::*;
 use std::ops::Range;
 
 /// The colour of a link to an address, as a new link is written.
-const LINK_COLOR: Color = [23, 95, 174];
+pub(crate) const LINK_COLOR: Color = [23, 95, 174];
 
 /// Nothing selected can hold a link: a picture, a note mark, a list number.
 pub const NOT_LINKABLE: &str = "only text can be a link";

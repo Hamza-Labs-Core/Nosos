@@ -4491,7 +4491,12 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         return crate::legacy::parse(bytes);
     }
     if bytes.starts_with(b"{\\rtf") {
-        return crate::rtf::read(bytes);
+        let mut doc = crate::rtf::read(bytes)?;
+        doc.format = crate::DocumentFormat::RichText;
+        return Ok(doc);
+    }
+    if crate::flat::matches(bytes) {
+        return crate::flat::read(bytes);
     }
     let (mut doc, _) = parse_inner(bytes, false)?;
     if doc.directed_runs {
@@ -4541,6 +4546,16 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     };
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
+    if !word {
+        let template = parts
+            .get("mimetype")
+            .is_some_and(|kind| kind.trim_ascii().ends_with(b"-template"));
+        reader.doc.format = if template {
+            crate::DocumentFormat::OpenDocumentTemplate
+        } else {
+            crate::DocumentFormat::OpenDocument
+        }
+    }
     if matches!(path, "word/document.xml" | "content.xml") {
         match crate::properties::read(&parts, word, &mut reader.doc.field_properties) {
             Ok(p) => reader.doc.properties = p,

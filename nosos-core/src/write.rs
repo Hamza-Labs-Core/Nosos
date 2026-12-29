@@ -9,7 +9,23 @@ pub fn write_template(doc: &crate::Document, macros: bool) -> crate::Result<Vec<
     crate::patch::template(&write_docx(doc)?, macros)
 }
 pub(crate) mod odt;
-pub use odt::write_odt;
+pub use crate::{flat::write_fodt, format::write_text, markdown::write_markdown};
+pub use odt::{write_odt, write_ott};
+
+/// Serialize a document as a file of this format.
+pub fn write_as(doc: &crate::Document, format: crate::DocumentFormat) -> crate::Result<Vec<u8>> {
+    use crate::DocumentFormat as F;
+    match format {
+        F::Word => write_docx(doc),
+        F::OpenDocument => write_odt(doc),
+        F::OpenDocumentTemplate => write_ott(doc),
+        F::FlatOpenDocument => write_fodt(doc),
+        F::RichText => crate::rtf::write(doc),
+        F::Markdown => write_markdown(doc),
+        F::PlainText => write_text(doc),
+    }
+    .inspect_err(|error| tracing::warn!(?format, error, "a document could not be written"))
+}
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{FileStamp, CHANGED_MEANWHILE};

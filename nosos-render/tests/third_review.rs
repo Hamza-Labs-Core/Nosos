@@ -32,7 +32,9 @@ const SECT: &str = r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="1440" w:
 const RELS: &str = r#"<Relationships><Relationship Id="h" Target="header1.xml"/></Relationships>"#;
 // A second or two is the target. The bound leaves room for a slow shared runner
 // while staying far below every recorded failure.
-const LIMIT: Duration = Duration::from_secs(4);
+const LIMIT: Duration = Duration::from_secs(4 * SLOW);
+/// How much longer a debug build may take. The bounds are for a release build.
+const SLOW: u64 = if cfg!(debug_assertions) { 30 } else { 1 };
 fn word_sect(xml: &str, sect: &str) -> String {
     format!(r#"<w:document {NS}><w:body>{xml}<w:sectPr>{sect}</w:sectPr></w:body></w:document>"#)
 }
@@ -1431,7 +1433,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
         "visible glyph was not drawn"
     );
     assert!(
-        took < Duration::from_secs(1),
+        took < Duration::from_secs(SLOW),
         "off-page glyphs took {took:?}"
     );
 

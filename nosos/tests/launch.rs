@@ -50,6 +50,21 @@ fn the_app_is_a_gui_program_on_windows() {
     assert_eq!(word(pe + 4 + 20 + 68), 2, "{EXE} opens a console window");
 }
 
+/// The window is built on the main thread. Windows gives that 1 MiB when the
+/// program does not ask for more, and a debug build needs more: it ended with
+/// a stack overflow at every start. Linux and macOS give 8 MiB.
+#[cfg(windows)]
+#[test]
+fn the_main_thread_has_the_stack_of_the_other_systems() {
+    let exe = std::fs::read(EXE).unwrap();
+    let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
+    let header = pe + 4 + 20;
+    // The optional header of a 64-bit program, with the stack to reserve at 72.
+    assert_eq!(exe[header..header + 2], [0x0b, 0x02]);
+    let stack = u64::from_le_bytes(exe[header + 72..header + 80].try_into().unwrap());
+    assert_eq!(stack, 8 * 1024 * 1024);
+}
+
 #[test]
 fn the_command_line_writes_to_its_streams() {
     // The help of the app, wherever it is asked for.
