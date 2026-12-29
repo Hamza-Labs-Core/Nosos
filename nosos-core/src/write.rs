@@ -1631,10 +1631,42 @@ pub(crate) fn legacy_nosos(parts: &crate::package::Parts) -> bool {
             .is_some_and(|b| b.as_ref() == root_relationships("").as_bytes())
         && parts
             .get("[Content_Types].xml")
-            .is_some_and(|b| extends(b, &content_types_xml("", ""), &["Default", "Override"]))
+            .and_then(|b| without_picture_types(b))
+            .is_some_and(|b| {
+                let own = content_types_xml("", "");
+                extends(b.as_bytes(), &own, &["Default", "Override"])
+            })
         && parts
             .get("word/styles.xml")
             .is_some_and(|b| extends(b, &styles_xml(""), &["style"]))
+}
+
+/// The content types without those of the pictures, where the old writer put
+/// them: right after the type of XML, one for each ending, in small letters.
+/// Anything else stays where it is, and then is not of Nosos.
+fn without_picture_types(data: &[u8]) -> Option<String> {
+    const XML_TYPE: &str = r#"<Default Extension="xml" ContentType="application/xml"/>"#;
+    let text = std::str::from_utf8(data).ok()?;
+    let (head, mut rest) = text.split_at(text.find(XML_TYPE)? + XML_TYPE.len());
+    let mut seen: Vec<&str> = vec![];
+    while let Some(ending) = rest
+        .strip_prefix("<Default Extension=\"")
+        .and_then(|r| Some(r.split_once('"')?.0))
+    {
+        let small = !ending.bytes().any(|b| b.is_ascii_uppercase());
+        let kind = crate::numbering::image_type(&format!(".{ending}"))
+            .filter(|_| small && !seen.contains(&ending));
+        let Some(after) = kind.and_then(|kind| {
+            rest.strip_prefix(&*format!(
+                "<Default Extension=\"{ending}\" ContentType=\"{kind}\"/>"
+            ))
+        }) else {
+            break;
+        };
+        seen.push(ending);
+        rest = after;
+    }
+    Some(format!("{head}{rest}"))
 }
 
 /// Whether `data` is `own` as it was written, or with some elements of these

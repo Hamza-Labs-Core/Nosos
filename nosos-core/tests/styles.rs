@@ -545,6 +545,35 @@ fn an_old_file_of_nosos_keeps_its_spacing_with_a_new_style() {
     );
     more.push(("[Content_Types].xml", types));
     assert_eq!(spacing(&open(&with(&more))), comfortable);
+    // A file that had pictures when it was first written has their types in the
+    // middle, right after that of XML.
+    let xml = r#"<Default Extension="xml" ContentType="application/xml"/>"#;
+    let typed = |after: &str| {
+        let mut more = old.to_vec();
+        let types = old[2].1.replacen(xml, &format!("{xml}{after}"), 1);
+        assert_ne!(types, old[2].1);
+        more.push(("[Content_Types].xml", types));
+        open(&with(&more))
+    };
+    let png = r#"<Default Extension="png" ContentType="image/png"/>"#;
+    let jpg = r#"<Default Extension="jpg" ContentType="image/jpeg"/>"#;
+    for types in [png.to_owned(), jpg.to_owned(), format!("{jpg}{png}")] {
+        let pictured = typed(&types);
+        assert_eq!(spacing(&pictured), comfortable, "{types}");
+        let again = saved(&pictured, "old-picture").0;
+        assert_eq!(spacing(&again), comfortable, "{types}");
+    }
+    // The old writer did not write these.
+    for types in [
+        format!("{png}{png}"),
+        png.replace("png", "PNG"),
+        png.replace("image/png", "image/jpeg"),
+        png.replace("/>", " />"),
+        r#"<Default Extension="bin" ContentType="application/octet-stream"/>"#.to_owned(),
+        format!(" {png}"),
+    ] {
+        assert_eq!(spacing(&typed(&types)), [[None; 3]; 2], "{types}");
+    }
     // Another app may have changed what is there, or said what it wants.
     for (from, to) in [
         ("w:val=\"24\"", "w:val=\"22\""),
