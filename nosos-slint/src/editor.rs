@@ -1441,10 +1441,10 @@ impl EditorController {
                 "“\u{2068}{name}\u{2069}” is too large or complex to open. The file hasn't been changed."
             ),
             (ErrorKind::Corrupt, true) => format!(
-                "تعذّر فتح «\u{2068}{name}\u{2069}». قد يكون الملف تالفًا، أو ليس مستند Word أو OpenDocument. لم يتغيّر الملف."
+                "تعذّر فتح «\u{2068}{name}\u{2069}». قد يكون الملف تالفًا، أو ليس بصيغة يفتحها نصوص. لم يتغيّر الملف."
             ),
             (ErrorKind::Corrupt, false) => format!(
-                "Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't a Word or OpenDocument file. It hasn't been changed."
+                "Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't in a format that Nosos opens. It hasn't been changed."
             ),
             (_, true) => format!(
                 "تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(.doc، .docx، .docm، .dotx، .dotm) والنص المنسق (.rtf) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."

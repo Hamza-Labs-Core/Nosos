@@ -1,6 +1,6 @@
 # Settings and themes
 
-Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open.
+Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open. The [format of new documents](#format-of-new-documents) is for Nosos only.
 
 ## Open Settings
 
@@ -35,6 +35,12 @@ The dark page is available in the dark theme only.
 The same choice is in Settings, for all Maktab apps that use the shared Settings.
 
 The dark page is for the screen only. Text colors are lightened so that you can read them. Pictures do not change. What you save, export or copy keeps the colors of the file.
+
+## Format of new documents
+
+Under **Nosos** in Settings, choose **Word**, **OpenDocument** or **Markdown**. You can also press <kbd>Alt+Q</kbd> and find **Format of new documents…**.
+
+New documents, and those you make from the built-in templates, then suggest `.docx`, `.odt` or `.md` when you save them for the first time. You can still choose another format there. Files you open keep their own format. Until you choose, Nosos suggests Word.
 
 ## Panes
 
