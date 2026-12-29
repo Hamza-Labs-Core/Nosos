@@ -3496,6 +3496,7 @@ name = "nosos"
 version = "0.1.72"
 dependencies = [
  "i-slint-backend-testing",
+ "libc",
  "maktab-kit",
  "nosos-slint",
  "objc2 0.6.5",
