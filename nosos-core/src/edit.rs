@@ -46,6 +46,8 @@ pub use pictures::{
 };
 pub use replace::{ChangeCase, ParagraphAt, TextMatch};
 pub use tables::UNEVEN;
+mod tidy;
+pub use tidy::TextTool;
 
 /// Floating pictures used to keep a document out of the editor. They no longer
 /// do, and nothing returns this. It stays for hosts that still name it.
@@ -1191,18 +1193,10 @@ impl EditSession {
         if own {
             self.begin_transaction();
         }
-        if let Some(txn) = &mut self.txn {
-            if txn.group.is_some() {
-                return apply(self);
-            }
-            txn.group = Some(Vec::new());
-        }
-        self.break_typing_coalesce();
+        let grouped = self.begin_group();
         let result = apply(self);
-        if let Some(group) = self.txn.as_mut().and_then(|t| t.group.take()) {
-            if !group.is_empty() {
-                self.record_change(UndoPayload::Group(group), true);
-            }
+        if grouped {
+            self.end_group();
         }
         if own {
             if result.is_ok() {
@@ -1212,6 +1206,26 @@ impl EditSession {
             }
         }
         result
+    }
+
+    /// What changes from here to [`end_group`](Self::end_group) is one step to
+    /// undo. The transaction that is open takes all of it back if it has to.
+    /// False without one, and in a group that is open already.
+    pub fn begin_group(&mut self) -> bool {
+        match &mut self.txn {
+            Some(txn) if txn.group.is_none() => txn.group = Some(Vec::new()),
+            _ => return false,
+        }
+        self.break_typing_coalesce();
+        true
+    }
+
+    pub fn end_group(&mut self) {
+        if let Some(group) = self.txn.as_mut().and_then(|t| t.group.take()) {
+            if !group.is_empty() {
+                self.record_change(UndoPayload::Group(group), true);
+            }
+        }
     }
 
     /// Body and cell paragraphs in document order, including RTL tables.
@@ -1267,6 +1281,10 @@ impl EditSession {
 
     /// Make one step of the last two.
     pub fn join_steps(&mut self) {
+        // In a group they are one step already, and not on the stack yet.
+        if self.txn.as_ref().is_some_and(|t| t.group.is_some()) {
+            return;
+        }
         // Neither was too large to keep, or there is nothing to join.
         if self.undo_stack.len() < 2 {
             return;
