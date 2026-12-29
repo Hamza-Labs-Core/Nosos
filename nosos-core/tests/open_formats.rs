@@ -367,7 +367,9 @@ fn hostile_markdown_is_bounded() {
         if let Err(error) = parse_markdown(source.as_bytes()) {
             assert_eq!(error_kind(error), ErrorKind::Limit, "{error}");
         }
-        assert!(start.elapsed().as_secs() < 20, "{source:.20}");
+        // The bound is for a release build. A debug build is many times slower.
+        let most = if cfg!(debug_assertions) { 600 } else { 20 };
+        assert!(start.elapsed().as_secs() < most, "{source:.20}");
     }
     for bytes in [&b"\xff\xfe\x00"[..], b"a\0b", b"\x1b[31m"] {
         assert_eq!(

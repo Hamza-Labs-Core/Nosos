@@ -128,8 +128,11 @@ Nosos limits a paragraph to 128 KiB, 16,384 spans and 1,024 bytes per grapheme. 
 cargo build --release --locked -j 4
 cargo test --release --locked -j 4
 cargo clippy --release --locked -j 4 --workspace --all-targets -- -D warnings
+cargo test --release --locked -j 4 --test crash_and_memory -- --ignored --nocapture --test-threads=1
 cargo +nightly fuzz run attachment
 ```
+
+The test `crash_and_memory` starts the real app and the editor with English and Arabic documents in every format that Nosos opens and saves. It fails at a crash or a panic, and at a peak outside 1 to 220 MiB (320 MiB in a debug build). It opens windows, so it needs a display. CI runs it for a release and a debug build on Windows, macOS and Linux, with a table of the peaks in the summary of the run, and runs all tests in a debug build on Linux. A debug build also stops at a failed `debug_assert!` and at a number that overflows.
 
 Tests build their own DOCX and ODT packages from XML. Golden PNGs are rendered at two pixels per point. Dimensions must match. Every pixel is checked independently and no RGBA channel may differ by more than four levels. See [baseline reproductions](docs/reproductions.md). Set `UPDATE_GOLDENS=1` for a deliberate refresh and inspect both files before committing. The fuzz harness needs cargo-fuzz and nightly on a supported platform.
 

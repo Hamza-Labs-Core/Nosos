@@ -62,7 +62,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-dejavu-core
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-dejavu-core \
+            xvfb libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.STABLE_RUST }}
@@ -177,3 +178,45 @@ jobs:
           path: ${{ runner.temp }}/website/settings-*.png
           if-no-files-found: error
       - run: cargo clippy --release --locked -j 4 --workspace --all-targets -- -D warnings
+      # The real app may not crash, and has a range for its memory. The table
+      # is in the summary of the run.
+      - name: Crashes and memory of the release build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/scripts/crash-and-memory.sh --release
+
+  # The same code without optimization: it stops at a failed debug_assert! and
+  # at a number that overflows, which a release build does not notice.
+  debug:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      # The checks do not need the symbols, which take gigabytes.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux window and font development packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-dejavu-core \
+            xvfb libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.STABLE_RUST }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Test the debug build
+        if: runner.os == 'Linux'
+        run: cargo test --locked -j 4 --no-fail-fast
+        env:
+          # A test has a thread with 2 MB of stack. The app opens documents on
+          # its main thread, which has 8 MB here.
+          RUST_MIN_STACK: "8388608"
+      - name: Crashes and memory of the debug build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/scripts/crash-and-memory.sh

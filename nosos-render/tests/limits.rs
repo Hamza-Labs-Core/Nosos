@@ -255,7 +255,9 @@ fn far_larger_work_still_stops() {
                 println!("{kind}: {} pages in {took:?}", pages.len());
                 let stopped = pages[0].truncation == TruncationKind::LayoutStopped;
                 assert!(stopped, "{kind}: {} pages", pages.len());
-                assert!(took.as_secs() < 60, "{kind} took {took:?}");
+                // The bound is for a release build. A debug build is many times slower.
+                let most = if cfg!(debug_assertions) { 1800 } else { 60 };
+                assert!(took.as_secs() < most, "{kind} took {took:?}");
             });
         }
     });

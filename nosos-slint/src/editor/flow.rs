@@ -762,7 +762,9 @@ mod tests {
         }
         let steps = (end / 350.) as u32;
         let each = start.elapsed() / steps;
-        assert!(each < Duration::from_millis(20), "{each:?} a step");
+        // The bound is for a release build. A debug build is many times slower.
+        let most = if cfg!(debug_assertions) { 600 } else { 20 };
+        assert!(each < Duration::from_millis(most), "{each:?} a step");
         assert_eq!(ui.get_view_page(), editor.page_count() as i32 - 1);
         // Then the pages in view are drawn one by one, and no others.
         std::thread::sleep(2 * REST);
