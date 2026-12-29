@@ -208,6 +208,109 @@ fn the_number_of_pages_is_the_real_one() {
     }
 }
 
+/// A file with this body.
+fn file(body: &str) -> Document {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    write!(
+        zip,
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+    )
+    .unwrap();
+    nosos_core::parse(&zip.finish().unwrap().into_inner()).unwrap()
+}
+
+/// In the text itself too, in a paragraph and in a table, and in the digits
+/// that were there. The file has other ones stored.
+#[test]
+fn a_page_number_in_the_text_is_the_real_one() {
+    let text = |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+    let body = |number: &dyn Fn(&str, &str, &str) -> String| {
+        let next = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+        let first = format!("<w:p>{}{}</w:p>", text("page "), number("PAGE", "77", "1"));
+        let second = format!(
+            "<w:tbl><w:tr><w:tc><w:p>{}{}{}</w:p></w:tc></w:tr></w:tbl><w:p/>",
+            text("page "),
+            number("PAGE", "77", "2"),
+            text(" of the book")
+        );
+        let third = format!(
+            "<w:p>{}{}{}{}</w:p>",
+            number("PAGE", "٧", "٣"),
+            text(" of "),
+            number("NUMPAGES", "1", "3"),
+            text(" pages")
+        );
+        file(&format!("{first}{next}{second}{next}{third}"))
+    };
+    let stored = body(&|field, stored, _| {
+        let run = text(stored);
+        format!("<w:fldSimple w:instr=\" {field} \">{run}</w:fldSimple>")
+    });
+    let fields = |doc: &Document| {
+        let found = doc.blocks.iter().map(|block| match block {
+            Block::Paragraph(p) => p.runs.iter().filter(|r| r.format.field.is_some()).count(),
+            Block::Table(rows) => {
+                let runs = &rows[0][0].paragraphs[0].runs;
+                runs.iter().filter(|r| r.format.field.is_some()).count()
+            }
+            Block::Break => 0,
+        });
+        found.sum::<usize>()
+    };
+    assert_eq!(fields(&stored), 4);
+    let typed = body(&|_, _, real| text(real));
+    assert_eq!(fields(&typed), 0);
+    let print = |doc: &Document| {
+        let job = to_pdf(doc.clone(), "Numbers").unwrap();
+        assert_eq!(job.sheets.len(), 3);
+        preview(&job)
+    };
+    let (printed, expected) = (print(&stored), print(&typed));
+    for page in 0..3 {
+        let look = |job: &Preview| job.page(page, 2., &Cancel::default()).unwrap().rgba;
+        assert!(look(&printed) == look(&expected), "page {page}");
+    }
+    // The document itself keeps what the file says.
+    assert_eq!(fields(&stored), 4);
+}
+
+/// The language is that of the text, as the file has it.
+#[test]
+fn a_pdf_says_the_language_of_its_text() {
+    let paragraph = |text: &str, lang: &str| {
+        format!("<w:p><w:r><w:rPr><w:rtl/>{lang}</w:rPr><w:t>{text}</w:t></w:r></w:p>")
+    };
+    let language = |body: &str| {
+        let pdf = to_pdf(file(body), "Language").unwrap().pdf;
+        let at = pdf.windows(5).position(|w| w == b"/Lang")?;
+        let rest = String::from_utf8_lossy(&pdf[at + 5..(at + 60).min(pdf.len())]).into_owned();
+        let tag = rest.trim_start().strip_prefix('(')?.split_once(')')?.0;
+        Some(tag.to_owned())
+    };
+    let tag = |tag: &str| format!(r#"<w:lang w:val="en-US" w:bidi="{tag}"/>"#);
+    let persian = paragraph("گزارش سالانه کتابخانه", &tag("fa-IR"));
+    assert_eq!(language(&persian).as_deref(), Some("fa-IR"));
+    let urdu = paragraph("سالانہ رپورٹ", &tag("ur-PK"));
+    assert_eq!(language(&urdu).as_deref(), Some("ur-PK"));
+    // The one of most of the text.
+    let more = format!("{persian}{persian}{urdu}");
+    assert_eq!(language(&more).as_deref(), Some("fa-IR"));
+    // Nothing, or something that cannot be, is taken for Arabic.
+    for unknown in [String::new(), tag("he-IL"), tag("not a tag")] {
+        let body = paragraph("تقرير سنوي", &unknown);
+        assert_eq!(language(&body).as_deref(), Some("ar"), "{unknown}");
+    }
+    let english = paragraph("Annual report", r#"<w:lang w:val="en-GB" w:bidi="ar-SA"/>"#);
+    assert_eq!(language(&english).as_deref(), Some("en-GB"));
+    assert_eq!(language(&paragraph("Annual report", "")), None);
+}
+
 /// What the document says it could not draw is said before printing too.
 #[test]
 fn a_part_that_is_not_drawn_is_told() {

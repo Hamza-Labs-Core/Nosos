@@ -1710,6 +1710,10 @@ struct OldTail {
 /// Internal control-flow marker when layout pauses cleanly at a page boundary.
 const STOP_LAZY_PAUSE: &str = "__nosos_lazy_pause";
 const STOP_CONVERGED: &str = "__nosos_converged";
+/// Who asked for the pages does not want them any more.
+const STOP_UNWANTED: &str = "__nosos_unwanted";
+/// Pages laid out in one part, when the work can be given up in between.
+const PART: usize = 32;
 /// A body line and its source. The shaped line range is paragraph-relative.
 /// Running headers, notes and other non-editable text have no entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1903,6 +1907,8 @@ struct Pager<'a> {
     paused_at: Option<PageStart>,
     /// Populated when `STOP_CONVERGED` is triggered (index into `convergence_tail.pages`).
     converged_at: Option<usize>,
+    /// Asked before each page whether to go on.
+    go_on: &'a dyn Fn() -> bool,
 }
 impl<'a> Pager<'a> {
     /// The document so far fits the allowance no limit on work may undercut.
@@ -3031,6 +3037,9 @@ impl<'a> Pager<'a> {
         self.start_page(false)
     }
     fn start_page(&mut self, blank: bool) -> Result<()> {
+        if !(self.go_on)() {
+            return Err(STOP_UNWANTED);
+        }
         self.end_columns(false);
         if !self.pages.is_empty() {
             self.finish()?;
@@ -4877,18 +4886,54 @@ impl DocumentLayout {
         if !self.frontier.finished {
             self.run_from(doc, None, None, None)?;
         }
+        self.with_totals(&mut |layout| layout.run_from(doc, None, None, None))?;
+        self.stamp_first_page_flags(doc);
+        Ok(())
+    }
+
+    /// The same for a long wait that can be given up. `go_on` is asked before
+    /// each page, also while the pages are laid out once more for their total.
+    /// The limit on the text counts for each part anew, as it does while pages
+    /// are laid out on demand. Whether all pages are there: a layout that was
+    /// given up is of no use.
+    pub fn ensure_all_while(&mut self, doc: &Document, go_on: &dyn Fn() -> bool) -> Result<bool> {
+        let mut run = |layout: &mut Self| -> Result<()> {
+            while !layout.frontier.finished {
+                let last = layout.pages.len() + PART;
+                layout.run_while(doc, Some(last), None, None, go_on)?;
+            }
+            Ok(())
+        };
+        let done = run(self).and_then(|()| {
+            // A document that did not fit has no total.
+            if self.frontier.stopped {
+                Ok(())
+            } else {
+                self.with_totals(&mut run)
+            }
+        });
+        match done {
+            Err(STOP_UNWANTED) => return Ok(false),
+            done => done?,
+        }
+        self.stamp_first_page_flags(doc);
+        Ok(true)
+    }
+
+    /// Once all pages are there it is known how many "Page 1 of 9" is about.
+    /// `run` lays out all of them again.
+    fn with_totals(&mut self, run: &mut dyn FnMut(&mut Self) -> Result<()>) -> Result<()> {
         if self.frontier.saw_numpages && self.total_pages.is_none() {
             let n1 = self.pages.len();
             let sections = self.count_sections();
             self.reset_pages(Some(n1));
-            self.run_from(doc, None, None, None)?;
+            run(self)?;
             if self.pages.len() != n1 || sections != self.count_sections() {
                 let n2 = self.pages.len();
                 self.reset_pages(Some(n2));
-                self.run_from(doc, None, None, None)?;
+                run(self)?;
             }
         }
-        self.stamp_first_page_flags(doc);
         Ok(())
     }
 
@@ -5169,7 +5214,19 @@ impl DocumentLayout {
         doc: &Document,
         stop_after_page: Option<usize>,
         stop_after_block: Option<usize>,
+        convergence_tail: Option<OldTail>,
+    ) -> Result<()> {
+        let (page, block) = (stop_after_page, stop_after_block);
+        self.run_while(doc, page, block, convergence_tail, &|| true)
+    }
+
+    fn run_while(
+        &mut self,
+        doc: &Document,
+        stop_after_page: Option<usize>,
+        stop_after_block: Option<usize>,
         mut convergence_tail: Option<OldTail>,
+        go_on: &dyn Fn() -> bool,
     ) -> Result<()> {
         let resume_page = self.pages.len();
         let mut notes = std::collections::BTreeMap::<String, Vec<&Paragraph>>::new();
@@ -5284,6 +5341,7 @@ impl DocumentLayout {
             convergence_tail: convergence_tail.as_ref(),
             paused_at: None,
             converged_at: None,
+            go_on,
         };
         let mut resumed_first_section = resume_page > 0;
         let resume_block_idx = self.frontier.block_idx;

@@ -490,6 +490,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تحقق من رمز الحقل والمرجع.",
             "Check the field code and its reference.",
         ),
+        "invalid page geometry" => (
+            "حجم الصفحة أو هوامشها في هذا المستند غير صالح.",
+            "The page size or the margins of this document are not valid.",
+        ),
         "invalid selection" => ("حدد الفقرات أو الخلايا المناسبة لهذه العملية.", "Select the paragraphs or cells to use for this command."),
         "invalid recipient list" => ("تحقق من العناوين وقائمة المستلمين.", "Check the addresses and recipient list."),
         "invalid building block" => ("حدد نصاً واكتب اسماً جديداً، أو اختر كتلة موجودة.", "Select text and enter a new name, or choose an existing block."),
@@ -4386,7 +4390,12 @@ impl EditorController {
         if let Some(updater) = self.updater.take() {
             updater.shutdown();
         }
+        let unchanged = !self.dirty() && !updating;
         if let Some(recovery) = &mut self.recovery {
+            // Changes that were taken back need no copy, nor a wait for one.
+            if unchanged {
+                recovery.clear();
+            }
             // One that is stuck has had its time.
             recovery.finish_in(LAST_COPY.saturating_sub(start.elapsed()))
         }
@@ -6748,6 +6757,12 @@ mod tests {
         let ar = explained(INSTALL_DIR_SAVE_ERROR, true).expect("AR explanation");
         assert!(en.contains("installation folder"));
         assert!(ar.contains("مجلد تثبيت «نصوص»"));
+
+        // A document whose pages cannot be drawn says so in both languages.
+        for arabic in [false, true] {
+            let why = explained("invalid page geometry", arabic).unwrap();
+            assert_eq!(why.contains("صفحة"), arabic, "{why}");
+        }
 
         // Dynamic placeholders match between Arabic and English messages.
         ctrl.copy_folder = Some(PathBuf::from("recovery-dir"));
