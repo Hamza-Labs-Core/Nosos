@@ -560,6 +560,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     cs_italic: own.cs_italic,
                     fonts: crate::edit::fonts(&own)
                         .map(|name| (!name.is_empty()).then(|| name.clone())),
+                    theme_fonts: [0, 1, 2].map(|script| crate::mark::font_in(&own, script).1),
                     style: None,
                 }
                 .kept();

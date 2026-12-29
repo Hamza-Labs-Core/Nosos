@@ -73,6 +73,7 @@ fn detach(f: &mut Format) {
     f.undrawn = false;
     f.under = None;
     f.theme = None;
+    f.mark = f.mark.as_ref().and_then(|mark| mark.unnamed().kept());
     f.list = "".into();
 }
 

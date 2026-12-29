@@ -2398,13 +2398,21 @@ impl<'a> Saver<'a> {
                 .into_iter()
                 .enumerate()
                 {
-                    let new = new_look.fonts[i].clone();
-                    if old_look.fonts[i] != new {
-                        gone.push(theme);
-                        match new {
-                            Some(font) => set.push((key, font.to_string())),
-                            None => gone.push(key),
+                    let [old, new] =
+                        [&old_look, &new_look].map(|look| (&look.fonts[i], &look.theme_fonts[i]));
+                    if old == new {
+                        continue;
+                    }
+                    match new {
+                        (Some(_), Some(name)) => {
+                            set.push((theme, name.to_string()));
+                            gone.push(key)
                         }
+                        (Some(font), None) => {
+                            set.push((key, font.to_string()));
+                            gone.push(theme)
+                        }
+                        (None, _) => gone.extend([key, theme]),
                     }
                 }
                 if !gone.is_empty() {
