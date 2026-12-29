@@ -114,7 +114,7 @@ fn markdown_emphasis_follows_commonmark_flanking() {
         ("2 * 3 * 4", "2 * 3 * 4", ""),
         ("in*tra*word", "intraword", "tra"),
         ("**unclosed", "**unclosed", ""),
-        ("*a **b* c**", "a **b c**", "a **b"),
+        ("*a **b* c**", "a b c", "a b c"),
         ("\\*literal\\*", "*literal*", ""),
         ("كلمة*مائلة*هنا", "كلمةمائلةهنا", "مائلة"),
     ] {

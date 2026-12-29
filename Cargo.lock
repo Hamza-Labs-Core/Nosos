@@ -3507,6 +3507,7 @@ dependencies = [
 name = "nosos-core"
 version = "0.1.72"
 dependencies = [
+ "base64 0.22.1",
  "calamine",
  "cfb 0.17.0",
  "chrono",

@@ -876,7 +876,12 @@ impl EditSession {
         self.break_typing_coalesce();
         self.word_count = next.word_count;
         self.text_bytes = next.text_bytes;
-        let previous = std::mem::replace(&mut self.doc, next.doc);
+        let mut doc = next.doc;
+        // The change went by way of a package. The file it is saved in is
+        // still the one it was.
+        doc.format = self.doc.format;
+        doc.text_file = self.doc.text_file.clone();
+        let previous = std::mem::replace(&mut self.doc, doc);
         self.record_change(UndoPayload::Design(Box::new(previous)), true);
         Ok(())
     }
@@ -1007,6 +1012,27 @@ impl EditSession {
 
     pub fn document(&self) -> &Document {
         &self.doc
+    }
+
+    pub(crate) fn into_document(self) -> Document {
+        self.doc
+    }
+
+    /// The format the next save is in, once the document was saved as another
+    /// kind of file.
+    pub fn set_format(&mut self, format: crate::DocumentFormat) {
+        self.doc.format = format
+    }
+
+    /// Open a Markdown file for editing.
+    pub fn open_markdown(bytes: &[u8]) -> Result<Self> {
+        Ok(Self::from_document(crate::parse_markdown(bytes)?))
+    }
+
+    /// Open a file by what it holds, and by its extension where the content
+    /// does not say what it is.
+    pub fn open_as(bytes: &[u8], extension: &str) -> Result<Self> {
+        Ok(Self::from_document(crate::parse_as(bytes, extension)?))
     }
 
     pub fn revision(&self) -> u64 {
@@ -3445,6 +3471,8 @@ fn apply_undo_payload(
         }
         UndoPayload::Design(mut previous) => {
             std::mem::swap(doc, &mut *previous);
+            // A save in another format is not taken back with the text.
+            doc.format = previous.format;
             *text_bytes = document_text_bytes(doc);
             *word_count = document_word_count(doc);
             (UndoPayload::Design(previous), None)

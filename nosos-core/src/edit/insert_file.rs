@@ -85,15 +85,25 @@ impl EditSession {
         extension: &str,
     ) -> Result<DocPos> {
         self.ensure_editable()?;
-        let mut source = match extension.to_ascii_lowercase().as_str() {
+        let extension = extension.to_ascii_lowercase();
+        let mut source = match extension.as_str() {
             "txt" => text_document(bytes)?,
-            "docx" | "odt" => crate::parse(bytes)?,
+            "docx" | "odt" | "ott" | "fodt" | "md" | "markdown" => {
+                crate::parse_as(bytes, &extension)?
+            }
             _ => return Err("invalid text file"),
         };
         if source.incomplete() || blocks_text_bytes(&source.blocks) > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
         }
         let mut next = Self::from_document(self.doc.clone());
+        // The lists of a Markdown file are plain ones, which can go along.
+        let mut lists = HashMap::new();
+        if source.format == crate::DocumentFormat::Markdown {
+            for (id, style) in std::mem::take(&mut source.lists) {
+                lists.insert(id, next.new_list(style));
+            }
+        }
         let styles = next.styles();
         let mut names: HashSet<_> = styles
             .list()?
@@ -152,7 +162,10 @@ impl EditSession {
         };
         let mut prepare = |p: &mut Paragraph| -> Result<()> {
             let f = &mut p.format;
+            let list = lists.get(&f.list).cloned();
             detach(f);
+            let listed = list.is_some();
+            f.list = list.unwrap_or_default();
             remap(&mut f.style_id, false)?;
             f.restyled = !f.style_id.is_empty();
             f.bidi = Some(f.bidi.or(source.section.rtl).unwrap_or(false));
@@ -166,7 +179,7 @@ impl EditSession {
             for r in &mut p.runs {
                 let f = &mut r.format;
                 detach(f);
-                f.generated_marker = false;
+                f.generated_marker &= listed;
                 f.style_id = p.format.style_id.clone();
                 remap(&mut f.char_style, true)?;
                 f.restyled = !f.char_style.is_empty();
@@ -198,7 +211,8 @@ impl EditSession {
         if !imported.is_empty() {
             next.doc.styles = Some(styles.with_imports(imported)?)
         }
-        tracing::info!(blocks = source.blocks.len(), "Inserting text from file");
+        tracing::info!(blocks = source.blocks.len(), format = ?source.format,
+            "Inserting text from file");
         let pos = next.paste_fragment(range, source.blocks, true)?;
         self.commit_package(next)?;
         Ok(pos)

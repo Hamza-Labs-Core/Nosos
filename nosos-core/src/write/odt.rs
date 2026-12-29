@@ -5,9 +5,10 @@ use crate::package::{self, Parts};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-const MIME: &str = "application/vnd.oasis.opendocument.text";
-const MANIFEST: &str = "META-INF/manifest.xml";
-const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+/// The type of a document in the package and in its manifest.
+pub(crate) const MIME: &str = "application/vnd.oasis.opendocument.text";
+pub(crate) const MANIFEST: &str = "META-INF/manifest.xml";
+pub(crate) const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
 const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3""#;
 const LIMIT: &str = "expanded size limit";
 
@@ -1594,7 +1595,8 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
     Some(result)
 }
 
-fn manifest(parts: &Parts) -> Result<String> {
+/// List the parts of a package that is a file of the type `kind`.
+pub(crate) fn manifest(parts: &Parts, kind: &str) -> Result<String> {
     let mut s = format!(
         r#"{XML}<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">"#
     );
@@ -1611,14 +1613,30 @@ fn manifest(parts: &Parts) -> Result<String> {
             }
         }
         for n in root.children().filter(|n| n.is_element()) {
-            if let Some(path) = n.attributes().find(|a| a.name() == "full-path") {
+            let path = n.attributes().find(|a| a.name() == "full-path");
+            if let Some(path) = path {
                 known.insert(path.value().to_owned());
             }
-            s.push_str(&tree.input_text()[n.range()]);
+            let text = &tree.input_text()[n.range()];
+            // A template that is saved as a document becomes one, and the
+            // other way round.
+            let own = n
+                .attributes()
+                .find(|a| a.name() == "media-type")
+                .filter(|a| path.is_some_and(|p| p.value() == "/") && a.value() != kind);
+            if let Some(own) = own {
+                let value = own.range_value();
+                let start = n.range().start;
+                s.push_str(&text[..value.start - start]);
+                s.push_str(kind);
+                s.push_str(&text[value.end - start..])
+            } else {
+                s.push_str(text)
+            }
         }
     }
     if !known.contains("/") {
-        write!(s,r#"<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="{MIME}"/>"#).unwrap()
+        write!(s,r#"<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="{kind}"/>"#).unwrap()
     }
     for (name, data) in parts {
         if known.contains(name)
@@ -1645,13 +1663,14 @@ fn manifest(parts: &Parts) -> Result<String> {
     Ok(s)
 }
 
-fn pack(mut parts: Parts) -> Result<Vec<u8>> {
+/// Put parts into a package of the type `kind`.
+pub(crate) fn pack(mut parts: Parts, kind: &str) -> Result<Vec<u8>> {
     parts.remove("mimetype");
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     zip.start_file("mimetype", opts)
         .map_err(|_| "failed to start zip entry")?;
-    zip.write_all(MIME.as_bytes())
+    zip.write_all(kind.as_bytes())
         .map_err(|_| "failed to write zip entry")?;
     if parts.len() >= 1024 {
         return Err("directory limit");
@@ -1676,6 +1695,15 @@ fn pack(mut parts: Parts) -> Result<Vec<u8>> {
 /// Serialize an editable OpenDocument Text package. The destination is only
 /// replaced by the caller after the complete package passes the reader's limits.
 pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
+    write_package(doc, MIME)
+}
+
+/// Serialize a document as an OpenDocument Text template.
+pub fn write_ott(doc: &Document) -> Result<Vec<u8>> {
+    write_package(doc, &format!("{MIME}-template"))
+}
+
+fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
     }
@@ -1771,11 +1799,19 @@ pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
         )
     });
     crate::properties::odt(&mut parts, doc)?;
-    parts.insert(MANIFEST.into(), Arc::from(manifest(&parts)?.into_bytes()));
-    let bytes = pack(parts)?;
+    parts.insert(
+        MANIFEST.into(),
+        Arc::from(manifest(&parts, kind)?.into_bytes()),
+    );
+    let bytes = pack(parts, kind)?;
     if crate::parse(&bytes)?.incomplete() {
         return Err(LIMIT);
     }
+    tracing::info!(
+        blocks = doc.blocks.len(),
+        template = kind != MIME,
+        "wrote an OpenDocument text package"
+    );
     Ok(bytes)
 }
 
@@ -1793,7 +1829,7 @@ mod tests {
             format!(r#"{XML}<office:document-styles {NS}>{styles}</office:document-styles>"#);
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("styles.xml".into(), Arc::from(styles.as_bytes()));
-        pack(parts).unwrap()
+        pack(parts, MIME).unwrap()
     }
 
     #[test]
@@ -2179,7 +2215,7 @@ mod tests {
         );
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("Object 1/content.xml".into(), Arc::from(math.as_bytes()));
-        let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();
+        let mut edit = EditSession::open(&pack(parts, MIME).unwrap()).unwrap();
         assert_eq!(edit.full_text(), "abc\u{fffc}");
         assert!(crate::write::write_docx(edit.document()).is_err());
         edit.insert_text(DocPos::new(0, 1), "Z", None, false)
@@ -2207,7 +2243,7 @@ mod tests {
         );
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("styles.xml".into(), Arc::from(styles.as_bytes()));
-        let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();
+        let mut edit = EditSession::open(&pack(parts, MIME).unwrap()).unwrap();
         edit.insert_text(DocPos::new(0, 1), "&", None, false)
             .unwrap();
         let saved = write_odt(edit.document()).unwrap();
@@ -2269,7 +2305,7 @@ mod tests {
         doc.footer.push(paragraph("ذيل"));
         let mut parts = package::unpack(&write_odt(&doc).unwrap()).unwrap();
         parts.insert("Private/data.bin".into(), Arc::from(&b"opaque"[..]));
-        let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();
+        let mut edit = EditSession::open(&pack(parts, MIME).unwrap()).unwrap();
         edit.insert_text(DocPos::new(0, 0), "مرحبا ", None, false)
             .unwrap();
         let saved = write_odt(edit.document()).unwrap();

@@ -7,10 +7,13 @@ pub use patch::{automation, compare};
 pub mod edit;
 mod equation;
 mod error;
+mod flat;
+mod format;
 mod layout;
 mod legacy;
 pub mod mail;
 mod mark;
+mod markdown;
 pub mod merge;
 mod text_frame;
 pub use text_frame::TextFrame;
@@ -34,8 +37,10 @@ mod vml;
 pub mod write;
 pub use equation::Equation;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
+pub use format::{parse_as, parse_text, DocumentFormat, TextFile};
 pub use layout::*;
 pub use mark::MarkLook;
+pub use markdown::parse_markdown;
 pub use nosos_text::{Script, SymbolFont};
 pub use parse::{
     parse,
@@ -945,6 +950,11 @@ pub struct Document {
     pub origin: Option<Origin>,
     /// Original OpenDocument package, kept separate from the Word patcher.
     pub odt_origin: Option<Origin>,
+    /// The format of the file it is from, which a save keeps.
+    pub format: DocumentFormat,
+    /// What a text file says beside its text. None for one that was not in a
+    /// text file.
+    pub text_file: Option<Arc<TextFile>>,
     /// Resolved ODF style definitions, separate from direct edits to their text.
     pub odt_styles: std::collections::BTreeMap<Arc<str>, Arc<Format>>,
 }
