@@ -2,6 +2,8 @@
 //! Printing and "Save as PDF": the pages of the editor, drawn as text and
 //! shapes in the real colours of the document.
 mod destinations;
+mod language;
+mod numbers;
 use crate::{EditorController, EditorWindow};
 use maktab_kit::print::{
     compose,
@@ -35,31 +37,25 @@ impl Paper {
 
 impl Source for Paper {
     fn build(&self, setup: &Setup, cancel: &Cancel) -> Result<Printout> {
-        let failed = |e: &str| Error::Document(e.into());
         crate::document_fonts().map_err(failed)?;
-        let changed = laid_out_anew(&self.document, setup);
-        let document = changed.as_ref().unwrap_or(&self.document);
-        // The layout of the editor, so that the pages are those on screen.
-        let mut layout = DocumentLayout::new(document, true).map_err(failed)?;
-        let mut target = 32;
-        while !layout.is_finished() && !layout.layout_stopped() {
-            cancel.check()?;
-            layout.ensure_page(document, target).map_err(failed)?;
-            target += 32;
+        let mut own = laid_out_anew(&self.document, setup);
+        let mut layout = laid_out(own.as_ref().unwrap_or(&self.document), cancel)?;
+        // A longer number can move the text, and so the number itself.
+        for _ in 0..MOST_ROUNDS {
+            let document = own.as_ref().unwrap_or(&self.document);
+            let Some(numbered) = numbers::numbered(document, &layout) else {
+                break;
+            };
+            layout = laid_out(&numbered, cancel)?;
+            own = Some(numbered);
         }
-        if !layout.layout_stopped() {
-            // Only now is it known how many pages "Page 1 of 9" is about.
-            cancel.check()?;
-            layout.ensure_all(document).map_err(failed)?;
-        }
+        let document = own.as_ref().unwrap_or(&self.document);
         tracing::debug!(pages=layout.pages().len(), automatic=?document.hyphenation.automatic,
             numbered=document.section.line_numbers.is_some() || document.sections.iter().any(|(_,s)|s.line_numbers.is_some()),
             "laid out PDF text and margin labels");
-        let arabic = mostly_arabic(layout.pages());
         let info = Info {
             title: self.title.clone(),
-            // Latin letters are the letters of many languages.
-            language: arabic.then(|| "ar".into()),
+            language: language::of(document, layout.pages()),
             app: "Nosos".into(),
         };
         let mut drawn = Drawn {
@@ -80,6 +76,25 @@ impl Source for Paper {
         }
         printout.partial |= document.undrawn || layout.truncation(document) != TruncationKind::None;
         Ok(printout)
+    }
+}
+
+/// How often the text is laid out again for the numbers in it. They are right
+/// after the first time, unless they moved each other to another page.
+const MOST_ROUNDS: usize = 3;
+
+fn failed(e: &str) -> Error {
+    Error::Document(e.into())
+}
+
+/// All pages in the layout of the editor, so that they are those on screen.
+fn laid_out(document: &Document, cancel: &Cancel) -> Result<DocumentLayout> {
+    let mut layout = DocumentLayout::new(document, true).map_err(failed)?;
+    let go_on = || !cancel.is_cancelled();
+    if layout.ensure_all_while(document, &go_on).map_err(failed)? {
+        Ok(layout)
+    } else {
+        Err(Error::Cancelled)
     }
 }
 

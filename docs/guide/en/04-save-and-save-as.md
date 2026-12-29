@@ -130,4 +130,4 @@ A notice appears when a file contains VBA, OpenDocument scripts or Office add-in
 
 To share a copy, choose **Save Copy Without Macros** in the notice, or press <kbd>Alt+Q</kbd> and search for the command. Choose a new `.docx` name. The copy contains your edits and excludes macros and web add-ins. The original stays open. Other embedded files can still be present.
 
-Nosos deliberately avoids programmable document macros and Office.js add-ins. This keeps editing predictable offline and prevents a file from running code. Use a template or a reusable block of text for recurring work.
+Nosos deliberately avoids programmable document macros and Office.js add-ins. This keeps editing predictable offline and prevents a file from running code. For recurring work use a template, a reusable block of text or a [quick macro](03-write-and-format.md#repeat-steps-with-a-quick-macro). A quick macro only repeats formatting and text changes you made yourself. It is not in the document and cannot run code.

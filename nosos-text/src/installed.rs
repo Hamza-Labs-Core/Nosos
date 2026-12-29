@@ -6,7 +6,7 @@ use super::{variable_weight, Error, Font, SymbolFont};
 use rustybuzz::ttf_parser::{self, name_id, GlyphId};
 use rustybuzz::{Face, UnicodeBuffer};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -56,7 +56,20 @@ struct System {
     db: fontdb::Database,
     /// By the name in lower case.
     families: HashMap<String, Family>,
+    /// The fonts whose files are too large to be used, in the same way.
+    large: HashSet<String>,
+    limits: Limits,
 }
+/// How many bytes of fonts are used: of one file, and of all together.
+#[derive(Clone, Copy)]
+struct Limits {
+    file: usize,
+    all: usize,
+}
+const LIMITS: Limits = Limits {
+    file: MOST_FILE,
+    all: MOST_BYTES,
+};
 static WANTED: AtomicBool = AtomicBool::new(false);
 static SYSTEM: OnceLock<System> = OnceLock::new();
 
@@ -78,11 +91,15 @@ pub fn use_installed_fonts() {
 /// The same with these font files and no others, for tests. Whether they are
 /// used: the fonts can be set once.
 pub fn use_fonts(files: Vec<Vec<u8>>) -> bool {
+    use_fonts_within(files, MOST_FILE, MOST_BYTES)
+}
+/// The same with other limits for the bytes of one file and of all in use.
+pub fn use_fonts_within(files: Vec<Vec<u8>>, file: usize, all: usize) -> bool {
     let mut db = fontdb::Database::new();
     for file in files {
         db.load_font_data(file)
     }
-    let set = SYSTEM.set(System::new(db)).is_ok();
+    let set = SYSTEM.set(System::new(db, Limits { file, all })).is_ok();
     WANTED.store(true, Ordering::Release);
     set
 }
@@ -91,7 +108,7 @@ fn system() -> Option<&'static System> {
         SYSTEM.get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
-            System::new(db)
+            System::new(db, LIMITS)
         })
     })
 }
@@ -111,17 +128,16 @@ fn names(face: &Face<'_>, id: u16) -> Vec<String> {
 }
 
 impl System {
-    fn new(db: fontdb::Database) -> Self {
+    fn new(db: fontdb::Database, limits: Limits) -> Self {
         let mut families: HashMap<String, Family> = HashMap::new();
+        let mut large = HashSet::new();
         for info in db.faces() {
             let read = |data: &[u8], index: u32| {
                 let face = Face::from_slice(data, index)?;
                 let tables = face.tables();
                 // Fonts that hold pictures only, as some of emoji do, have no
                 // letters that can be drawn here.
-                if data.len() > MOST_FILE
-                    || tables.glyf.is_none() && tables.cff.is_none() && tables.cff2.is_none()
-                {
+                if tables.glyf.is_none() && tables.cff.is_none() && tables.cff2.is_none() {
                     return None;
                 }
                 Some((
@@ -129,14 +145,21 @@ impl System {
                     names(&face, name_id::TYPOGRAPHIC_FAMILY),
                     face.is_bold(),
                     face.glyph_index('ع').is_some(),
+                    data.len() > limits.file,
                 ))
             };
-            let Some((mut own, wider, bold, arabic)) = db.with_face_data(info.id, read).flatten()
+            let Some((mut own, wider, bold, arabic, too_large)) =
+                db.with_face_data(info.id, read).flatten()
             else {
                 continue;
             };
             if own.is_empty() {
                 own = info.families.iter().map(|(name, _)| name.clone()).collect()
+            }
+            if too_large {
+                // It is only known by name, to say why it is not used.
+                large.extend(own.iter().chain(&wider).map(|name| name.to_lowercase()));
+                continue;
             }
             let member = Member {
                 id: info.id,
@@ -177,7 +200,12 @@ impl System {
                 }
             }
         }
-        Self { db, families }
+        Self {
+            db,
+            families,
+            large,
+            limits,
+        }
     }
     fn family(&self, name: &str) -> Option<&Family> {
         self.families.get(&name.trim().to_lowercase())
@@ -221,6 +249,9 @@ const BUNDLED: [(&str, bool); 6] = [
 /// Faces by the name asked for, bold and italic, once they were looked for.
 type Known = HashMap<(String, bool, bool), Option<Font>>;
 static KNOWN: LazyLock<RwLock<Known>> = LazyLock::new(Default::default);
+/// The fonts of the computer that were not loaded, as they are too large for
+/// the room that was left. By the name in lower case.
+static REFUSED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(Default::default);
 #[derive(Default)]
 struct Loaded {
     files: HashMap<PathBuf, &'static [u8]>,
@@ -249,7 +280,13 @@ pub(super) fn resolve(name: &str, bold: bool, italic: bool) -> Option<Font> {
     let found = system
         .family(name)
         .and_then(|family| family.best(bold, italic))
-        .and_then(|member| load(system, member, bold).ok());
+        .and_then(|member| {
+            let font = load(system, member, bold);
+            if let (Err(Error::Limit), Ok(mut refused)) = (&font, REFUSED.write()) {
+                refused.insert(name.trim().to_lowercase());
+            }
+            font.ok()
+        });
     // A file can name fonts without end.
     let mut known = KNOWN.write().ok()?;
     if known.len() >= 4096 {
@@ -271,8 +308,9 @@ fn load(system: &System, member: Member, bold: bool) -> Result<Font, Error> {
     let data = match known {
         Some(data) => *data,
         None => {
-            let room = MOST_BYTES - loaded.bytes;
-            let copy = |data: &[u8], _| (data.len() <= room.min(MOST_FILE)).then(|| data.to_vec());
+            let room = system.limits.all.saturating_sub(loaded.bytes);
+            let room = room.min(system.limits.file);
+            let copy = |data: &[u8], _| (data.len() <= room).then(|| data.to_vec());
             let copy = system.db.with_face_data(member.id, copy).flatten();
             let data: &'static [u8] = Box::leak(copy.ok_or(Error::Limit)?.into_boxed_slice());
             loaded.bytes += data.len();
@@ -374,10 +412,11 @@ pub fn font_names() -> Vec<FontName> {
 
 impl Font {
     /// The bundled font that Arabic or other text in the font `name` is shown
-    /// in, because this computer has no font of that name. `None` when there is
-    /// one.
+    /// in, because this computer has no font of that name, or one that is too
+    /// large. `None` when there is one to use.
     pub fn stand_in(name: &str, arabic: bool) -> Option<&'static str> {
-        if bundled(name) || system().is_some_and(|s| s.family(name).is_some()) {
+        let here = || system().is_some_and(|s| s.family(name).is_some());
+        if bundled(name) || here() && !Self::too_large(name) {
             return None;
         }
         let font = Self(Self::family(name).unwrap_or(0));
@@ -391,6 +430,17 @@ impl Font {
             18 => "Liberation Mono",
             _ => "Carlito",
         })
+    }
+    /// This computer has the font `name`, but the file is too large to be used,
+    /// or was too large for the room the fonts in use had left.
+    pub fn too_large(name: &str) -> bool {
+        if bundled(name) {
+            return false;
+        }
+        let name = name.trim().to_lowercase();
+        let refused = || REFUSED.read().is_ok_and(|all| all.contains(&name));
+        refused()
+            || system().is_some_and(|s| s.large.contains(&name) && !s.families.contains_key(&name))
     }
     /// The font has no bold letters, and these are to look bold: they are drawn
     /// heavier than they are.

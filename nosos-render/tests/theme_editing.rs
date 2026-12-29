@@ -223,6 +223,44 @@ fn heading_and_list_and_align() {
     .unwrap();
     has(&xml(&s), &[RPR]);
 }
+/// The number follows a change of the theme, as the text of the item does.
+#[test]
+fn the_number_of_an_item_names_the_font_of_the_theme_as_its_text_does() {
+    // What is said of the paragraph mark, the last in its properties.
+    let mark = |s: &EditSession| {
+        let x = xml(s);
+        let ppr = x.split("</w:pPr>").next().unwrap().to_owned();
+        ppr.rsplit_once("<w:rPr>").unwrap().1.to_owned()
+    };
+    let mut s = open();
+    s.set_list(0, 0, "decimal").unwrap();
+    let themed = [
+        r#"w:asciiTheme="majorHAnsi""#,
+        r#"w:hAnsiTheme="majorHAnsi""#,
+        r#"w:cstheme="majorBidi""#,
+    ];
+    has(&mark(&s), &themed);
+    assert!(!mark(&s).contains("w:ascii="), "{}", mark(&s));
+
+    // Also after saving and opening again, and after more of an edit.
+    let mut s = EditSession::open(&write_docx(s.document()).unwrap()).unwrap();
+    let end = s.paragraph_text(0).unwrap().len();
+    s.insert_text(DocPos::new(0, end), " more", None, false)
+        .unwrap();
+    has(&mark(&s), &themed);
+
+    // A font that was chosen is named itself.
+    let end = s.paragraph_text(0).unwrap().len();
+    let patch = RunFormatPatch {
+        font: Some("Arial".into()),
+        cs_font: Some("Arial".into()),
+        ..Default::default()
+    };
+    s.apply_run_format(r((0, 0), (0, end)), &patch).unwrap();
+    has(&mark(&s), &[r#"w:ascii="Arial""#, r#"w:cs="Arial""#]);
+    assert!(!mark(&s).contains("Theme="), "{}", mark(&s));
+}
+
 #[test]
 fn replace_and_multiline() {
     let mut s = open();

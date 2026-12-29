@@ -2373,11 +2373,15 @@ impl<'a> Saver<'a> {
             }
             if have.mark != want.mark {
                 let look = |f: &Format| f.mark.as_deref().cloned().unwrap_or_default();
+                let (old_look, mut new_look) = (look(&have), look(want));
                 let mut changed = vec![];
-                for ((tag, old), (_, new)) in look(&have)
-                    .elements()
-                    .into_iter()
-                    .zip(look(want).elements())
+                if old_look.style != new_look.style {
+                    // The look of another style is written without its name.
+                    new_look = new_look.flat();
+                    changed.push(Op::Remove("rStyle"))
+                }
+                for ((tag, old), (_, new)) in
+                    old_look.elements().into_iter().zip(new_look.elements())
                 {
                     if old != new {
                         changed.push(
@@ -2394,13 +2398,21 @@ impl<'a> Saver<'a> {
                 .into_iter()
                 .enumerate()
                 {
-                    let new = look(want).fonts[i].clone();
-                    if look(&have).fonts[i] != new {
-                        gone.push(theme);
-                        match new {
-                            Some(font) => set.push((key, font.to_string())),
-                            None => gone.push(key),
+                    let [old, new] =
+                        [&old_look, &new_look].map(|look| (&look.fonts[i], &look.theme_fonts[i]));
+                    if old == new {
+                        continue;
+                    }
+                    match new {
+                        (Some(_), Some(name)) => {
+                            set.push((theme, name.to_string()));
+                            gone.push(key)
                         }
+                        (Some(font), None) => {
+                            set.push((key, font.to_string()));
+                            gone.push(theme)
+                        }
+                        (None, _) => gone.extend([key, theme]),
                     }
                 }
                 if !gone.is_empty() {

@@ -6,8 +6,8 @@ import { Tokens, Tooltip, Field } from "@maktab-kit/kit.slint";
 
 // A font of the list: its name, the name written in the font itself, and a few
 // Arabic letters in it when it has them. `missing` is a name that was typed
-// and that this computer has no font of.
-export struct FontRow { name: string, picture: image, sample: image, recent: bool, missing: bool }
+// and that this computer has no font of. A `large` one is here and is not used.
+export struct FontRow { name: string, picture: image, sample: image, recent: bool, missing: bool, large: bool }
 
 export global Fields {
     // Another program is in front, so a field without the keyboard was not left.
@@ -157,14 +157,15 @@ export component FontPanel inherits Rectangle {
                     x: 10px; width: parent.width - 28px; text: font.name; overflow: elide; font-size: 13px; color: Tokens.ink;
                     horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
                 }
-                if font.sample.width > 0: Image {
+                if font.sample.width > 0 && !font.large: Image {
                     x: root.ar ? (font.recent ? 62px : 10px) : parent.width - self.width - (font.recent ? 70px : 18px); y: 0px;
                     width: 40px; height: parent.height; source: font.sample; colorize: Tokens.ink-body;
                     image-fit: contain; accessible-role: none;
                 }
-                if font.recent || font.missing: Text {
+                if font.recent || font.missing || font.large: Text {
                     x: root.ar ? 10px : parent.width - self.width - 18px; width: self.preferred-width;
-                    text: font.missing ? (root.ar ? "ليس في هذا الجهاز" : "Not on this computer") : root.ar ? "أخير" : "Recent";
+                    text: font.large ? (root.ar ? "أكبر من أن يُستخدم" : "Too large to use")
+                        : font.missing ? (root.ar ? "ليس في هذا الجهاز" : "Not on this computer") : root.ar ? "أخير" : "Recent";
                     font-size: 11px; color: Tokens.ink-body; vertical-alignment: center;
                 }
                 touch := TouchArea { clicked => { root.pick(font.name); } }

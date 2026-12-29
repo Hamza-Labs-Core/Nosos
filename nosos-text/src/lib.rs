@@ -8,7 +8,9 @@ pub use features::Features;
 mod registry;
 mod symbols;
 #[cfg(not(target_arch = "wasm32"))]
-pub use installed::{font_names, show_words, use_fonts, use_installed_fonts, FontName};
+pub use installed::{
+    font_names, show_words, use_fonts, use_fonts_within, use_installed_fonts, FontName,
+};
 pub use look::{Caps, Script};
 pub use registry::{FontRegistry, Metrics};
 pub use rustybuzz::Feature;

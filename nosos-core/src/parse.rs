@@ -560,6 +560,8 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     cs_italic: own.cs_italic,
                     fonts: crate::edit::fonts(&own)
                         .map(|name| (!name.is_empty()).then(|| name.clone())),
+                    theme_fonts: [0, 1, 2].map(|script| crate::mark::font_in(&own, script).1),
+                    style: None,
                 }
                 .kept();
                 if let Some(sz) = child(prop, "sz").and_then(|s| num(attr(s, "val"))) {
@@ -3245,6 +3247,20 @@ impl<'a> Reader<'a> {
             self.doc.bookmarks.push((name.into(), self.paragraph_count))
         }
     }
+    /// The look of the character style that the paragraph mark names.
+    fn mark_style(&mut self, pr: Node<'_>, f: &mut Format) -> Result<()> {
+        let id = child(pr, "rPr").map_or("", |mark| value(mark, "rStyle"));
+        if !self.word || !self.styles.contains_key(id) || self.misnamed(id, "character") {
+            return Ok(());
+        }
+        let mut styled = f.clone();
+        self.style(id, &mut styled, true)?;
+        if let Some(style) = MarkLook::between(f, &styled).kept() {
+            let look = f.mark.get_or_insert_default();
+            Arc::make_mut(look).style = Some(style)
+        }
+        Ok(())
+    }
     fn paragraph(&mut self, n: Node<'_>) -> Result<Paragraph> {
         self.charge(64)?;
         let mut f = self.default.clone();
@@ -3324,7 +3340,8 @@ impl<'a> Reader<'a> {
                     f.original_style = Some(Arc::new(prior));
                 }
             }
-            properties(pr, &mut f, &self.theme)
+            properties(pr, &mut f, &self.theme);
+            self.mark_style(pr, &mut f)?
         }
         if !self.word {
             if let Some(kind) = n

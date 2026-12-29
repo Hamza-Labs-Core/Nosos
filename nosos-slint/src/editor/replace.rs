@@ -52,6 +52,35 @@ impl Outcome {
     }
 }
 
+/// The matches in the paragraphs and the tables of a document.
+pub(super) fn matches_in(query: &Query, doc: &Document) -> Vec<TextMatch> {
+    let mut all = vec![];
+    for (i, block) in doc.blocks.iter().enumerate() {
+        let mut find = |cell, p: &Paragraph| {
+            let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+            all.extend(query.ranges(&text).into_iter().map(|r| TextMatch {
+                at: (i, cell),
+                start: r.start,
+                end: r.end,
+            }))
+        };
+        match block {
+            Block::Paragraph(p) => find(None, p),
+            Block::Table(rows) => {
+                for (r, row) in rows.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        for (n, p) in cell.paragraphs.iter().enumerate() {
+                            find(Some((r, c, n)), p)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
 impl EditorController {
     /// A match as the document knows it, when it is in the body.
     fn in_document(((_, part, (block, cell, start)), end): &(Spot, usize)) -> Option<TextMatch> {
@@ -117,33 +146,6 @@ impl EditorController {
             });
             texts.sum::<usize>()
         };
-        let in_header = |doc: &Document| {
-            let mut all = vec![];
-            for (i, block) in doc.blocks.iter().enumerate() {
-                let mut find = |cell, p: &Paragraph| {
-                    let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
-                    all.extend(query.ranges(&text).into_iter().map(|r| TextMatch {
-                        at: (i, cell),
-                        start: r.start,
-                        end: r.end,
-                    }))
-                };
-                match block {
-                    Block::Paragraph(p) => find(None, p),
-                    Block::Table(rows) => {
-                        for (r, row) in rows.iter().enumerate() {
-                            for (c, cell) in row.iter().enumerate() {
-                                for (n, p) in cell.paragraphs.iter().enumerate() {
-                                    find(Some((r, c, n)), p)
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            all
-        };
         // The notes and comments stay, and so do the headers of an OpenDocument
         // file.
         let doc = self.edit.document();
@@ -155,20 +157,14 @@ impl EditorController {
             &doc.footer,
         ];
         let aside: usize = aside.map(|part| count(part)).iter().sum();
-        let (done, [headers, changed]) =
-            self.edit
-                .replace_everywhere(&matches, in_header, |old| query.replacement(old, &with))?;
+        let (done, [headers, changed]) = self.edit.replace_everywhere(
+            &matches,
+            |doc| matches_in(&query, doc),
+            |old| query.replacement(old, &with),
+        )?;
         // The caret stays beside the letters it was beside.
         let pos = self.cursor.range.focus;
-        let here = (pos.block, self.cursor.cell);
-        let mut offset = pos.offset;
-        for (old, new) in done.iter().filter(|(old, _)| old.at == here) {
-            if old.end <= pos.offset {
-                offset = new.end + (pos.offset - old.end);
-            } else if old.start < pos.offset {
-                offset = new.end;
-            }
-        }
+        let offset = text_tools::moved(&done, (pos.block, self.cursor.cell), pos.offset);
         if !done.is_empty() {
             self.viewed = None;
             self.caret_at(DocPos::new(pos.block, offset));

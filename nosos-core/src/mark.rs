@@ -20,6 +20,10 @@ pub struct MarkLook {
     pub cs_italic: Option<bool>,
     /// The fonts, by script: `ascii`, `hAnsi` and `cs`.
     pub fonts: [Option<Arc<str>>; 3],
+    /// What the theme of the file calls these fonts.
+    pub theme_fonts: [Option<Arc<str>>; 3],
+    /// What the character style of the mark (`w:rStyle`) says, under the rest.
+    pub style: Option<Arc<MarkLook>>,
 }
 
 impl MarkLook {
@@ -28,7 +32,70 @@ impl MarkLook {
         (self != Self::default()).then(|| Arc::new(self))
     }
 
+    /// What a style turned one format into.
+    pub(crate) fn between(old: &Format, new: &Format) -> Self {
+        let (mut names, mut in_theme) = <([Option<_>; 3], [Option<_>; 3])>::default();
+        for i in 0..3 {
+            let now = font_in(new, i);
+            if now != font_in(old, i) && !now.0.is_empty() {
+                (names[i], in_theme[i]) = (Some(now.0), now.1)
+            }
+        }
+        Self {
+            color: (ink(old) != ink(new)).then(|| ink(new)),
+            size: new.size.filter(|_| old.size != new.size),
+            cs_size: new.cs_size.filter(|_| old.cs_size != new.cs_size),
+            bold: (old.bold != new.bold).then_some(new.bold),
+            cs_bold: new.cs_bold.filter(|_| old.cs_bold != new.cs_bold),
+            italic: (old.italic != new.italic).then_some(new.italic),
+            cs_italic: new.cs_italic.filter(|_| old.cs_italic != new.cs_italic),
+            fonts: names,
+            theme_fonts: in_theme,
+            style: None,
+        }
+    }
+
+    /// The same look without a style: what the style says is said here.
+    pub(crate) fn flat(&self) -> Self {
+        let Some(style) = &self.style else {
+            return self.clone();
+        };
+        let (mut fonts, mut theme_fonts) = (self.fonts.clone(), self.theme_fonts.clone());
+        for i in 0..3 {
+            if fonts[i].is_none() {
+                fonts[i].clone_from(&style.fonts[i]);
+                theme_fonts[i].clone_from(&style.theme_fonts[i])
+            }
+        }
+        Self {
+            color: self.color.clone().or_else(|| style.color.clone()),
+            size: self.size.or(style.size),
+            cs_size: self.cs_size.or(style.cs_size),
+            bold: self.bold.or(style.bold),
+            cs_bold: self.cs_bold.or(style.cs_bold),
+            italic: self.italic.or(style.italic),
+            cs_italic: self.cs_italic.or(style.cs_italic),
+            fonts,
+            theme_fonts,
+            style: None,
+        }
+    }
+
+    /// The same look for another file, which has other styles and another
+    /// theme.
+    pub(crate) fn unnamed(&self) -> Self {
+        let flat = self.flat();
+        Self {
+            color: flat.color.map(|(color, _)| (color, None)),
+            theme_fonts: Default::default(),
+            ..flat
+        }
+    }
+
     pub(crate) fn apply_to(&self, f: &mut Format) {
+        if let Some(style) = &self.style {
+            style.apply_to(f)
+        }
         if let Some((color, name)) = &self.color {
             f.color = *color;
             let named = color.zip(name.clone());
@@ -45,19 +112,18 @@ impl MarkLook {
         f.cs_size = self.cs_size.or(f.cs_size);
         f.cs_bold = self.cs_bold.or(f.cs_bold);
         f.cs_italic = self.cs_italic.or(f.cs_italic);
-        for (own, font) in self
-            .fonts
-            .iter()
-            .zip([&mut f.font, &mut f.western_font, &mut f.cs_font])
-        {
-            if let Some(own) = own {
-                *font = own.clone()
+        for (i, (own, name)) in self.fonts.iter().zip(&self.theme_fonts).enumerate() {
+            let Some(own) = own else { continue };
+            *[&mut f.font, &mut f.western_font, &mut f.cs_font][i] = own.clone();
+            if name.is_some() || f.theme.is_some() {
+                Arc::make_mut(f.theme.get_or_insert_default()).fonts[i] =
+                    name.clone().map(|name| (own.clone(), name))
             }
         }
     }
 
-    /// The elements that say it, without the fonts, in schema order, each with
-    /// its attributes or nothing where it is not said.
+    /// The elements that say it, without the fonts and the style, in schema
+    /// order, each with its attributes or nothing where it is not said.
     pub(crate) fn elements(&self) -> [(&'static str, Option<String>); 7] {
         let val = |value: &dyn std::fmt::Display| format!(" w:val=\"{value}\"");
         let toggle = |on: Option<bool>| on.map(|on| val(&u8::from(on)));
@@ -83,10 +149,11 @@ impl MarkLook {
 
     /// The properties of the paragraph mark in a new file.
     pub(crate) fn xml(&self) -> String {
+        let look = self.flat();
         let mut out = String::from("<w:rPr>");
-        if self.fonts.iter().any(Option::is_some) {
+        if look.fonts.iter().any(Option::is_some) {
             out.push_str("<w:rFonts");
-            for (key, font) in ["ascii", "hAnsi", "cs"].into_iter().zip(&self.fonts) {
+            for (key, font) in ["ascii", "hAnsi", "cs"].into_iter().zip(&look.fonts) {
                 if let Some(font) = font {
                     out.push_str(&format!(" w:{key}=\""));
                     crate::write::escape_xml_attr(font, &mut out);
@@ -95,9 +162,9 @@ impl MarkLook {
             }
             out.push_str("/>")
         }
-        for (tag, value) in self.elements() {
+        for (tag, value) in look.elements() {
             // A new file has no theme: a color is written as it is for text.
-            let plain = match self.color {
+            let plain = match look.color {
                 Some((Some([r, g, b]), _)) if tag == "color" => {
                     Some(format!(" w:val=\"{r:02X}{g:02X}{b:02X}\""))
                 }
@@ -114,6 +181,14 @@ impl MarkLook {
 /// The color of text, and its name in the theme.
 pub(crate) fn ink(f: &Format) -> (Option<Color>, Option<Arc<str>>) {
     (f.color, f.color_in_theme().map(Arc::from))
+}
+
+/// The font of text for one script, and its name in the theme.
+pub(crate) fn font_in(f: &Format, script: usize) -> (Arc<str>, Option<Arc<str>>) {
+    let font = fonts(f)[script].clone();
+    let name = f.theme.as_ref().and_then(|t| t.font(script, &font));
+    let name = name.map(Arc::from);
+    (font, name)
 }
 
 /// The format of the mark of an item: that of its paragraph, what the
@@ -140,7 +215,7 @@ pub(crate) fn mark_format(paragraph: &Format, level: Option<&ListLevel>) -> Form
             cs_bold: level.cs_bold,
             italic: level.italic,
             cs_italic: level.cs_italic,
-            fonts: Default::default(),
+            ..Default::default()
         };
         own.apply_to(&mut f)
     }
@@ -196,14 +271,23 @@ pub(crate) fn dress(
         if on_mark {
             all.extend(own)
         }
-        let base = &para.format;
-        let now = mark_format(base, level.filter(|_| on_mark));
+        let now = mark_format(&para.format, level.filter(|_| on_mark));
+        // What the mark has where it says nothing itself.
+        let mut base = para.format.clone();
+        if let Some(style) = &look.style {
+            style.apply_to(&mut base)
+        }
+        let base = &base;
+        // Text that is as its paragraph leaves the mark in its style, until
+        // it is given another look.
+        let plain = &para.format;
         // The value all of the text has, where the paragraph has another.
         macro_rules! shared {
             ($part:expr, $field:ident, $value:expr) => {{
                 let value = $value;
                 let first = value(all[0]);
-                let other = first != value(&now);
+                let styled = only.is_none() && look.$field.is_none() && first == value(plain);
+                let other = first != value(&now) && !styled;
                 if changes($part) && other && all.iter().all(|f| value(f) == first) {
                     look.$field = if first == value(base) { None } else { first }
                 }
@@ -223,14 +307,22 @@ pub(crate) fn dress(
         shared!(slants, italic, |f: &Format| Some(f.italic));
         shared!(slants, cs_italic, |f: &Format| f.cs_italic);
         if changes(|p| p.font.is_some() || p.cs_font.is_some()) {
-            for (i, own) in look.fonts.iter_mut().enumerate() {
-                let first = fonts(all[0])[i];
+            let own = look.fonts.iter_mut().zip(&mut look.theme_fonts);
+            for (i, (own, name)) in own.enumerate() {
+                let first = font_in(all[0], i);
                 // Signs stay in their font, whatever the text is in.
                 let signs = own.as_ref().is_some_and(|f| SymbolFont::named(f).is_some());
-                let same = signs || first == fonts(&now)[i];
-                if !same && all.iter().all(|f| fonts(f)[i] == first) {
-                    let other = !first.is_empty() && first != fonts(base)[i];
-                    *own = other.then(|| first.clone())
+                let styled = only.is_none() && own.is_none() && first.0 == *fonts(plain)[i];
+                let shown = font_in(&now, i);
+                // A font of its own is named as that of the text.
+                let same = first.0 == shown.0 && (own.is_none() || first.1 == shown.1);
+                if !(signs || styled || same) && all.iter().all(|f| font_in(f, i) == first) {
+                    let other = !first.0.is_empty() && first != font_in(base, i);
+                    (*own, *name) = if other {
+                        (Some(first.0), first.1)
+                    } else {
+                        (None, None)
+                    }
                 }
             }
         }

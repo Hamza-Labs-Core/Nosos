@@ -347,22 +347,32 @@ impl EditSession {
         with: impl Fn(&str) -> String,
     ) -> Result<Vec<(TextMatch, Range<usize>)>> {
         self.ensure_editable()?;
-        let mut found: Vec<&TextMatch> = found.iter().filter(|m| self.can_replace(m)).collect();
-        found.sort_unstable();
-        found.dedup_by(|b, a| b.at == a.at && b.start < a.end);
+        self.write_matches(found.iter().map(|m| (m, ())).collect(), |old, ()| with(old))
+    }
+
+    /// Replace each piece with what `with` makes of its text and of what came
+    /// with it.
+    pub(super) fn write_matches<T: Copy>(
+        &mut self,
+        mut found: Vec<(&TextMatch, T)>,
+        with: impl Fn(&str, T) -> String,
+    ) -> Result<Vec<(TextMatch, Range<usize>)>> {
+        found.retain(|(m, _)| self.can_replace(m));
+        found.sort_by_key(|(m, _)| *m);
+        found.dedup_by(|(b, _), (a, _)| b.at == a.at && b.start < a.end);
         let mut done = Vec::with_capacity(found.len());
         let mut fresh: Vec<(ParagraphAt, Paragraph)> = vec![];
         let mut text_bytes = self.text_bytes;
         let mut word_count = self.word_count;
-        for matches in found.chunk_by(|a, b| a.at == b.at) {
-            let at = matches[0].at;
+        for matches in found.chunk_by(|(a, _), (b, _)| a.at == b.at) {
+            let at = matches[0].0.at;
             let para = paragraph_at(&self.doc, at).ok_or("invalid selection")?;
             let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
             let mut pieces = vec![];
             let mut shift = 0isize;
-            for m in matches {
+            for (m, value) in matches {
                 let old = text.get(m.start..m.end).ok_or("invalid selection")?;
-                let new = with(old);
+                let new = with(old, *value);
                 let start = m.start.saturating_add_signed(shift);
                 done.push(((*m).clone(), start..start + new.len()));
                 shift += new.len() as isize - old.len() as isize;

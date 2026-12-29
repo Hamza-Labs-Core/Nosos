@@ -37,6 +37,52 @@ fn part(bytes: &[u8], name: &str) -> String {
 const HEADER: &str = r#"<w:p><w:pPr><w:pStyle w:val="Header"/><w:tabs><w:tab w:val="center" w:pos="4513"/></w:tabs></w:pPr><w:r><w:rPr><w:kern w:val="20"/></w:rPr><w:t>Annual report</w:t></w:r></w:p><w:p><w:r><w:t>Second line</w:t></w:r></w:p>"#;
 const FOOTER: &str = r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:b/><w:noProof/></w:rPr><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> of </w:t></w:r><w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple></w:p>"#;
 
+/// Before every page, also while they are laid out again for the number of
+/// pages, and with a footnote, when they are all laid out in one go.
+#[test]
+fn laying_out_all_pages_can_be_given_up_before_each_page() {
+    use std::cell::Cell;
+    let mut plain = parse(&report()).unwrap();
+    for _ in 0..4 {
+        plain.blocks.extend([Block::Break, plain.blocks[0].clone()]);
+    }
+    let mut noted = plain.clone();
+    let Block::Paragraph(note) = &plain.blocks[0] else {
+        panic!()
+    };
+    noted.footnotes = vec![(**note).clone()];
+    let texts = |layout: &DocumentLayout| -> Vec<String> {
+        layout.pages().iter().map(|p| p.text.clone()).collect()
+    };
+    for doc in [plain, noted] {
+        let mut whole = DocumentLayout::new(&doc, true).unwrap();
+        whole.ensure_all(&doc).unwrap();
+        let pages = whole.pages().len();
+        assert!(pages >= 6);
+        let asked = Cell::new(0);
+        let run = |most: usize| {
+            asked.set(0);
+            let go_on = || {
+                asked.set(asked.get() + 1);
+                asked.get() <= most
+            };
+            let mut layout = DocumentLayout::new(&doc, true).unwrap();
+            let done = layout.ensure_all_while(&doc, &go_on).unwrap();
+            (done, layout)
+        };
+        let (done, layout) = run(usize::MAX);
+        assert!(done && layout.is_finished());
+        assert_eq!(texts(&layout), texts(&whole));
+        let times = asked.get();
+        assert!(times >= 2 * pages, "{times} times for {pages} pages");
+        for most in 0..times {
+            assert!(!run(most).0, "{most}");
+            assert_eq!(asked.get(), most + 1);
+        }
+        assert!(run(times).0);
+    }
+}
+
 /// Two sections. The second says nothing of headers, so it shows those of the
 /// first, and it is on its side.
 fn report() -> Vec<u8> {

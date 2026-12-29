@@ -18,6 +18,7 @@ import { ResearchForm } from "research.slint";
 import { TypingForm, TypingPair } from "typing.slint";
 import { RulerState, RulerTab } from "ruler.slint";
 import { WordForm } from "word-tools.slint";
+import { MacroForm } from "macros.slint";
 import { ParagraphForm } from "paragraph.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
@@ -26,7 +27,7 @@ import { StyleForm } from "style-dialog.slint";
 import { StyleRow } from "styles.slint";
 import { TableState } from "tables.slint";
 import { InkTile, InkTools, TypedInk } from "colors.slint";
-export { ArtForm, FileNames, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, Fields, StyleForm, StyleRow, TableState, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, RulerState, RulerTab, ParagraphForm, TypingForm, TypingPair, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, FormattingMark, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind, CountValues, Languages, Metadata, LineForm, WordForm, ResearchForm }
+export { ArtForm, FileNames, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, Fields, StyleForm, StyleRow, TableState, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, RulerState, RulerTab, ParagraphForm, TypingForm, TypingPair, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, FormattingMark, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind, CountValues, Languages, Metadata, LineForm, WordForm, MacroForm, ResearchForm }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -215,6 +216,8 @@ export component EditorWindow inherits Window {
     in-out property <string> merge-source <=> view.merge-source;
     in-out property <string> merge-filter <=> view.merge-filter;
     in-out property <WordForm> word-form <=> view.word-form;
+    in-out property <MacroForm> macro-form <=> view.macro-form;
+    in property <bool> macro-recording <=> view.macro-recording;
     in-out property <string> field-instruction <=> view.field-instruction;
     in-out property <string> merge-field <=> view.merge-field;
     in-out property <string> merge-output <=> view.merge-output;

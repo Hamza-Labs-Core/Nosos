@@ -469,6 +469,105 @@ fn a_style_with_a_list_of_its_own_numbers_the_paragraph() {
     assert_eq!(format!("{:?}", edit.document().blocks), before);
 }
 
+/// Word draws the number of an item in the character style of its paragraph
+/// mark, under what is written on the mark and what the level of the list says.
+#[test]
+fn the_number_of_an_item_shows_the_style_of_its_paragraph_mark() {
+    let level = |i: u8, look: &str| {
+        format!(
+            r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%{}."/><w:lvlJc w:val="left"/>{look}</w:lvl>"#,
+            i + 1
+        )
+    };
+    let numbering = format!(
+        r#"<w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+        level(0, ""),
+        level(1, r#"<w:rPr><w:color w:val="008000"/></w:rPr>"#),
+    );
+    let item = |level: u8, mark: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr><w:rPr>{mark}</w:rPr></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#
+        )
+    };
+    let named = r#"<w:rStyle w:val="Cle"/>"#;
+    let body = [
+        item(0, named),
+        item(0, &format!(r#"{named}<w:b w:val="0"/><w:sz w:val="40"/>"#)),
+        item(1, named),
+        // Not a style of text, and one the file does not have.
+        item(0, r#"<w:rStyle w:val="Rapport"/>"#),
+        item(0, r#"<w:rStyle w:val="Nowhere"/>"#),
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>"
+            .to_owned()
+            + &item(0, named)
+            + "</w:tc></w:tr></w:tbl><w:p/>",
+    ]
+    .concat();
+    let numbers = |doc: &Document| -> Vec<_> {
+        let cell = doc.blocks.iter().filter_map(|b| match b {
+            Block::Table(rows) => Some(&rows[0][0].paragraphs[0]),
+            _ => None,
+        });
+        let items = paragraphs(doc).into_iter().take(5).chain(cell);
+        items
+            .map(|p| {
+                let (number, text) = (&p.runs[0].format, &p.runs[1].format);
+                assert!(number.generated_marker && !text.bold && text.color.is_none());
+                (number.color, number.bold, number.size)
+            })
+            .collect()
+    };
+    let red = Some([0xC0, 0, 0]);
+    let mut edit = EditSession::open(&numbered(OWN, &body, &numbering)).unwrap();
+    let seen = [
+        (red, true, Some(11.)),
+        (red, false, Some(20.)),
+        (Some([0, 0x80, 0]), true, Some(11.)),
+        (None, false, Some(11.)),
+        (None, false, Some(11.)),
+        (red, true, Some(11.)),
+    ];
+    assert_eq!(numbers(edit.document()), seen);
+
+    // It stays when the text is edited, and the file goes on naming the style.
+    let at = paragraphs(edit.document())[0].runs[0].text.len();
+    edit.insert_text(DocPos::new(0, at), "more ", None, false)
+        .unwrap();
+    let (again, xml, _) = saved(&edit, "mark-style");
+    assert_eq!(numbers(edit.document()), seen);
+    assert_eq!(numbers(again.document()), seen);
+    assert_eq!(xml.matches(r#"<w:rStyle w:val="Cle"/>"#).count(), 4);
+
+    // Text that is given a colour gives it to its number, over the style.
+    let end = |edit: &EditSession, block: usize| -> usize {
+        let p = paragraphs(edit.document())[block];
+        p.runs.iter().map(|r| r.text.len()).sum()
+    };
+    let blue = RunFormatPatch {
+        color: Some(Some([0, 0, 0xFF])),
+        ..Default::default()
+    };
+    edit.apply_run_format(range((0, 0), (0, end(&edit, 0))), &blue)
+        .unwrap();
+    let (again, ..) = saved(&edit, "mark-style-over");
+    for doc in [edit.document(), again.document()] {
+        let number = &paragraphs(doc)[0].runs[0].format;
+        assert_eq!((number.color, number.bold), (Some([0, 0, 0xFF]), true));
+    }
+    assert!(edit.undo());
+
+    // The number after Enter has it too, and what is typed goes on as before.
+    let next = edit.split_paragraph(DocPos::new(0, end(&edit, 0))).unwrap();
+    edit.insert_text(next, "next", None, false).unwrap();
+    let (again, ..) = saved(&edit, "mark-style-enter");
+    for doc in [edit.document(), again.document()] {
+        let runs = &paragraphs(doc)[1].runs;
+        let [number, text] = [0, 1].map(|i| &runs[i].format);
+        assert_eq!((number.color, number.bold), (red, true));
+        assert_eq!((text.color, text.bold), (None, false));
+    }
+}
+
 /// Files from before the first marked version have the spacing of a new
 /// document without saying so.
 #[test]
@@ -545,6 +644,35 @@ fn an_old_file_of_nosos_keeps_its_spacing_with_a_new_style() {
     );
     more.push(("[Content_Types].xml", types));
     assert_eq!(spacing(&open(&with(&more))), comfortable);
+    // A file that had pictures when it was first written has their types in the
+    // middle, right after that of XML.
+    let xml = r#"<Default Extension="xml" ContentType="application/xml"/>"#;
+    let typed = |after: &str| {
+        let mut more = old.to_vec();
+        let types = old[2].1.replacen(xml, &format!("{xml}{after}"), 1);
+        assert_ne!(types, old[2].1);
+        more.push(("[Content_Types].xml", types));
+        open(&with(&more))
+    };
+    let png = r#"<Default Extension="png" ContentType="image/png"/>"#;
+    let jpg = r#"<Default Extension="jpg" ContentType="image/jpeg"/>"#;
+    for types in [png.to_owned(), jpg.to_owned(), format!("{jpg}{png}")] {
+        let pictured = typed(&types);
+        assert_eq!(spacing(&pictured), comfortable, "{types}");
+        let again = saved(&pictured, "old-picture").0;
+        assert_eq!(spacing(&again), comfortable, "{types}");
+    }
+    // The old writer did not write these.
+    for types in [
+        format!("{png}{png}"),
+        png.replace("png", "PNG"),
+        png.replace("image/png", "image/jpeg"),
+        png.replace("/>", " />"),
+        r#"<Default Extension="bin" ContentType="application/octet-stream"/>"#.to_owned(),
+        format!(" {png}"),
+    ] {
+        assert_eq!(spacing(&typed(&types)), [[None; 3]; 2], "{types}");
+    }
     // Another app may have changed what is there, or said what it wants.
     for (from, to) in [
         ("w:val=\"24\"", "w:val=\"22\""),

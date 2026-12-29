@@ -56,6 +56,7 @@ impl slint::Model for Rows {
             },
             recent: *recent,
             missing: *missing,
+            large: Font::too_large(&font.name),
         };
         self.drawn.borrow_mut().insert(row, shown.clone());
         Some(shown)
@@ -87,6 +88,60 @@ pub(super) fn typed_size(text: &str) -> Result<f32> {
     }
 }
 
+/// Whether a font can have this name.
+pub(super) fn is_font_name(font: &str) -> bool {
+    !font.trim().is_empty() && font.len() <= 128 && !font.contains(char::is_control)
+}
+
+/// Tashkeel Kitab draws vowel marks that are not in the text.
+fn draws_marks(font: &str) -> bool {
+    let letters = font.chars().filter(|c| c.is_alphanumeric());
+    let name: String = letters.flat_map(char::to_lowercase).collect();
+    name.starts_with("tashkeelkitab")
+}
+fn marks_note(arabic: bool) -> &'static str {
+    if arabic {
+        "يرسم خط Tashkeel Kitab تشكيلًا مقترحًا قد يخطئ، وهو ليس جزءًا من النص."
+    } else {
+        "Tashkeel Kitab draws vowel marks that are only suggestions. They can be wrong, and they are not part of the text."
+    }
+}
+
+/// Say that text in these fonts is shown in another one, and why.
+fn other_font(missing: &[&str], large: &[&str], arabic: bool) -> String {
+    let mut said = String::new();
+    for (fonts, why) in [
+        (missing, ["Not on this computer", "ليس في هذا الجهاز"]),
+        (large, ["Too large to use here", "أكبر من أن يُستخدم هنا"]),
+    ] {
+        if fonts.is_empty() {
+            continue;
+        }
+        let shown = &fonts[..fonts.len().min(3)];
+        let names = shown.join(if arabic { "، " } else { ", " });
+        let more = if fonts.len() > 3 { "…" } else { "" };
+        said += &format!("{}: {names}{more}. ", why[usize::from(arabic)]);
+    }
+    if !said.is_empty() {
+        said += if arabic {
+            "يظهر النص بخط آخر، ويبقى اسم الخط في الملف."
+        } else {
+            "The text is shown in another font, and the file keeps the name."
+        };
+    }
+    said
+}
+
+/// The name of a font as the computer writes it, however it was typed.
+pub(super) fn known_font(typed: &str) -> String {
+    let typed = typed.trim();
+    font_names()
+        .into_iter()
+        .map(|f| f.name)
+        .find(|name| name.eq_ignore_ascii_case(typed))
+        .unwrap_or_else(|| typed.to_owned())
+}
+
 /// The fonts whose names have the words that were typed, the ones that begin
 /// with them first.
 fn found(all: Vec<FontName>, query: &str) -> Vec<FontName> {
@@ -111,7 +166,7 @@ fn found(all: Vec<FontName>, query: &str) -> Vec<FontName> {
 impl EditorController {
     /// What the font, or the size, that was chosen in the panel is for.
     pub(super) fn font_patch(script: i32, font: &str) -> Result<RunFormatPatch> {
-        if font.trim().is_empty() || font.len() > 128 || font.contains(char::is_control) {
+        if !is_font_name(font) {
             return Err(BAD_FONT);
         }
         let font: Arc<str> = font.trim().into();
@@ -129,19 +184,21 @@ impl EditorController {
                 self.edit.ensure_editable()?;
                 ui.set_font_query("".into());
                 ui.set_font_script(0);
-                ui.set_font_missing(self.missing_fonts(ui.get_ui_rtl()).into());
+                let mut note = self.missing_fonts(ui.get_ui_rtl());
+                if note.is_empty() && font_names().iter().any(|f| draws_marks(&f.name)) {
+                    note = marks_note(ui.get_ui_rtl()).to_owned();
+                }
+                ui.set_font_missing(note.into());
                 self.show_fonts(ui);
                 ui.set_dialog("fonts".into());
             }
             "font-pick" => {
-                // The name as the computer writes it, however it was typed.
-                let known = font_names().into_iter().map(|f| f.name);
-                let name = known
-                    .into_iter()
-                    .find(|name| name.eq_ignore_ascii_case(arg.trim()))
-                    .unwrap_or_else(|| arg.trim().to_owned());
+                let name = known_font(arg);
                 self.restyle(Self::font_patch(script, &name)?, Default::default())?;
                 ui.set_dialog("".into());
+                if draws_marks(&name) {
+                    self.hint = Some(marks_note(ui.get_ui_rtl()));
+                }
                 if let Some(folder) = self.settings.as_deref() {
                     let mut recent = crate::settings::fonts(folder);
                     recent.retain(|font| *font != name);
@@ -297,30 +354,15 @@ impl EditorController {
         )
     }
 
-    /// Which fonts of the document this computer does not have, in words.
+    /// Which fonts of the document this computer does not have, or cannot use as
+    /// they are too large, in words.
     pub(super) fn missing_fonts(&self, arabic: bool) -> String {
         let named = self.body().document().fonts();
-        let mut missing: Vec<&str> = named
-            .iter()
-            .map(|name| &**name)
+        let named = named.iter().map(|name| &**name);
+        let (large, missing): (Vec<&str>, Vec<&str>) = named
             .filter(|name| Font::stand_in(name, false).is_some())
-            .collect();
-        if missing.is_empty() {
-            return String::new();
-        }
-        let more = missing.len() > 3;
-        missing.truncate(3);
-        let mut names = missing.join(if arabic { "، " } else { ", " });
-        if more {
-            names.push('…')
-        }
-        if arabic {
-            format!("ليس في هذا الجهاز: {names}. يظهر النص بخط آخر، ويبقى اسم الخط في الملف.")
-        } else {
-            format!(
-                "Not on this computer: {names}. The text is shown in another font, and the file keeps the name."
-            )
-        }
+            .partition(|name| Font::too_large(name));
+        other_font(&missing, &large, arabic)
     }
 
     /// Whether pieces of the selected text differ in how high they stand, in
@@ -395,6 +437,40 @@ mod tests {
         for text in ["", "large", "0", "0.5", "1639", "-3", "1.2.3"] {
             assert_eq!(typed_size(text), Err(BAD_SIZE), "{text}");
         }
+    }
+
+    #[test]
+    fn a_font_that_draws_marks_of_its_own_is_known() {
+        for name in [
+            "Tashkeel Kitab",
+            "TashkeelKitab",
+            "TASHKEEL KITAB V2",
+            "tashkeel-kitab",
+        ] {
+            assert!(draws_marks(name), "{name}");
+        }
+        for name in ["", "Kitab", "Noto Naskh Arabic", "Tashkeel"] {
+            assert!(!draws_marks(name), "{name}");
+        }
+        assert!(marks_note(true).contains("ليس جزءًا من النص"));
+        assert!(marks_note(false).contains("not part of the text"));
+    }
+
+    #[test]
+    fn it_is_said_why_text_is_in_another_font() {
+        assert_eq!(other_font(&[], &[], false), "");
+        assert_eq!(
+            other_font(&["A", "B", "C", "D"], &[], false),
+            "Not on this computer: A, B, C…. The text is shown in another font, and the file keeps the name."
+        );
+        assert_eq!(
+            other_font(&["A"], &["B", "C"], false),
+            "Not on this computer: A. Too large to use here: B, C. The text is shown in another font, and the file keeps the name."
+        );
+        assert_eq!(
+            other_font(&[], &["A", "B"], true),
+            "أكبر من أن يُستخدم هنا: A، B. يظهر النص بخط آخر، ويبقى اسم الخط في الملف."
+        );
     }
 
     #[test]

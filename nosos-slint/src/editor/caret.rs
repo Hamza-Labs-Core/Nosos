@@ -148,9 +148,16 @@ impl Rows for Drawn<'_> {
             // The break itself, or the space where the line is broken.
             let text = self.paragraph(row);
             let shown = text.get(range.clone()).unwrap_or_default();
-            let shown = shown
-                .strip_suffix('\n')
-                .unwrap_or_else(|| shown.trim_end_matches(' '));
+            // The layout leaves the break to a new page or column out of the
+            // row. The spaces before it were typed, as those before any break.
+            let after = text.get(range.end..).unwrap_or_default();
+            let shown = if after.starts_with(['\u{c}', '\u{b}']) {
+                shown
+            } else {
+                shown
+                    .strip_suffix('\n')
+                    .unwrap_or_else(|| shown.trim_end_matches(' '))
+            };
             range.start + shown.len()
         } else {
             range.end
@@ -716,6 +723,163 @@ mod tests {
             e.move_cursor(to_end, false).unwrap();
             assert_eq!(place(&e), (0, line.end - 1), "{word}");
         }
+    }
+
+    /// The caret can be put between them, as before any other letter.
+    #[test]
+    fn the_arrows_stop_at_each_space_before_a_break_in_the_text() {
+        // A column break, and the page break of a cell or a text box.
+        let breaks = ['\u{b}', '\u{c}'];
+        for (text, rtl, on, back, way) in [
+            (
+                "one   |two",
+                false,
+                "right",
+                "left",
+                vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            ),
+            (
+                "بحر   |مرفأ",
+                true,
+                "left",
+                "right",
+                vec![2, 4, 6, 7, 8, 9, 10, 12, 14, 16, 18],
+            ),
+        ] {
+            let end = text.find('|').unwrap();
+            let way: Vec<_> = way.into_iter().map(|at| (0, at)).collect();
+            let mut again = way.clone();
+            again.pop();
+            again.reverse();
+            again.push((0, 0));
+            for sign in breaks {
+                let text = text.replace('|', &sign.to_string());
+                let mut e = pages(&[(&text, rtl)]);
+                put(&mut e, 0, 0);
+                assert_eq!(walk(&mut e, on), way, "{text:?}");
+                assert_eq!(walk(&mut e, back), again, "{text:?}");
+                // The end of the line is after them, and before the break.
+                e.move_cursor("end", false).unwrap();
+                assert_eq!(place(&e), (0, end), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_arrows_stop_at_each_space_before_a_new_page() {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::default(), "one   ", None, false)
+            .unwrap();
+        let next = edit.insert_page_break(0).unwrap();
+        edit.insert_text(DocPos::new(next, 0), "two", None, false)
+            .unwrap();
+        let mut e = EditorController::new(edit, None).unwrap();
+        assert_eq!(e.layout.pages().len(), 2);
+        put(&mut e, 0, 0);
+        let first = (1..=6).map(|at| (0, at));
+        let second = (0..=3).map(|at| (next, at));
+        let way: Vec<_> = first.chain(second).collect();
+        assert_eq!(walk(&mut e, "right"), way);
+        let mut again = way;
+        again.pop();
+        again.reverse();
+        again.push((0, 0));
+        assert_eq!(walk(&mut e, "left"), again);
+    }
+
+    #[test]
+    fn trailing_spaces_can_be_hit_and_selected_in_both_directions() {
+        for (word, rtl) in [("one", false), ("بحر", true)] {
+            for tail in ["", "\ntwo", "\u{b}two", "\u{c}two"] {
+                let text = format!("{word}   {tail}");
+                let e = pages(&[(&text, rtl)]);
+                let first = e.layout.page_lines(0)[0];
+                let line = &e.line(&first).line;
+                for at in word.len()..word.len() + 3 {
+                    let spans = line.selection(at..at + 1);
+                    assert_eq!(spans.len(), 1, "{text:?} at {at}");
+                    let span = &spans[0];
+                    assert!(span.start < span.end);
+                    let x = if rtl { span.end } else { span.start };
+                    assert_eq!(line.hit(x).byte, at, "{text:?} at {at}");
+                }
+            }
+        }
+    }
+
+    /// A space where a line is broken is still passed in one step.
+    #[test]
+    fn a_space_where_a_line_wraps_is_not_a_stop() {
+        let text = "wrap ".repeat(60);
+        let mut e = pages(&[(&text, false)]);
+        let src = e.layout.page_lines(0)[0];
+        let end = e.line(&src).line.range.end;
+        put(&mut e, 0, 0);
+        e.move_cursor("end", false).unwrap();
+        assert_eq!(place(&e), (0, end - 1));
+        e.move_cursor("right", false).unwrap();
+        assert_eq!(place(&e), (0, end));
+    }
+
+    /// Shift and an arrow that points out of a cell never ends in a message:
+    /// it goes on to whole cells or to the text beside the table, and does
+    /// nothing where there is no more.
+    #[test]
+    fn shift_and_an_arrow_go_over_the_edge_of_a_cell() {
+        let cells = |rows, columns, alone| {
+            let mut edit = EditSession::new_blank(false);
+            edit.insert_table(0, rows, columns).unwrap();
+            for (r, c) in (0..rows).flat_map(|r| (0..columns).map(move |c| (r, c))) {
+                edit.set_cell_text(1, r, c, "ab").unwrap();
+            }
+            if alone {
+                let mut doc = edit.document().clone();
+                doc.blocks = vec![doc.blocks[1].clone()];
+                edit = EditSession::from_document(doc);
+            }
+            EditorController::new(edit, None).unwrap()
+        };
+        let stand = |e: &mut EditorController, block, cell, offset| {
+            e.cursor = Cursor::at(DocPos::new(block, offset));
+            e.cursor.cell = Some(cell);
+        };
+        for (rows, columns, alone) in [(1, 1, true), (2, 2, true), (1, 1, false), (2, 2, false)] {
+            let mut e = cells(rows, columns, alone);
+            let block = usize::from(!alone);
+            for (r, c) in (0..rows).flat_map(|r| (0..columns).map(move |c| (r, c))) {
+                for offset in [0, 2] {
+                    for key in [
+                        "left",
+                        "right",
+                        "word-left",
+                        "word-right",
+                        "up",
+                        "down",
+                        "home",
+                        "end",
+                    ] {
+                        stand(&mut e, block, (r, c, 0), offset);
+                        for _ in 0..3 {
+                            let done = e.move_cursor(key, true);
+                            assert_eq!(done, Ok(()), "{rows}x{columns} {r},{c} {offset} {key}");
+                        }
+                    }
+                }
+            }
+        }
+        // A table with nothing around it: the caret stays at both ends of it.
+        let mut e = cells(1, 1, true);
+        for (key, offset) in [("left", 0), ("right", 2)] {
+            stand(&mut e, 0, (0, 0, 0), offset);
+            e.move_cursor(key, true).unwrap();
+            assert_eq!(place(&e), (0, offset), "{key}");
+            assert!(e.cursor.range.is_collapsed() && e.cursor.cells.is_none());
+        }
+        // Whole cells, as soon as the next one is reached.
+        let mut e = cells(2, 2, true);
+        stand(&mut e, 0, (0, 0, 0), 2);
+        e.move_cursor("right", true).unwrap();
+        assert!(e.cursor.cells.is_some());
     }
 
     #[test]

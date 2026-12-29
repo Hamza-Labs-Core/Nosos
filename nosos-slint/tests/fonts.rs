@@ -31,7 +31,8 @@ fn turn() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
-/// Two fonts for the computer to have: bundled ones with other names.
+/// Three fonts for the computer to have: bundled ones with other names. The
+/// last one is too large to be used.
 fn computer_fonts() -> Vec<Vec<u8>> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nosos-text/fonts");
     let wide = |s: &str| s.bytes().flat_map(|b| [0, b]).collect::<Vec<_>>();
@@ -42,6 +43,7 @@ fn computer_fonts() -> Vec<Vec<u8>> {
             "Noto Naskh Arabic",
             "Nota Naskh Arabic",
         ),
+        ("Carlito-BoldItalic.ttf", "Carlito", "Enormus"),
     ]
     .map(|(file, from, to)| {
         let mut data = std::fs::read(folder.join(file)).unwrap();
@@ -68,7 +70,9 @@ fn show(edit: EditSession, rtl: bool) -> (EditorWindow, Rc<RefCell<EditorControl
         for name in ["LOCALAPPDATA", "HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
             std::env::set_var(name, &folder)
         }
-        assert!(nosos_text::use_fonts(computer_fonts()));
+        let fonts = computer_fonts();
+        let most = fonts[0].len();
+        assert!(nosos_text::use_fonts_within(fonts, most, 384 << 20));
     });
     thread_local!(static READY: Cell<bool> = const { Cell::new(false) });
     if !READY.replace(true) {
@@ -316,6 +320,45 @@ fn enter_keeps_the_font_and_shows_the_size_that_was_taken() {
         send(&ui, "fonts", "");
         key(&ui, Key::DownArrow);
         assert_eq!(ui.get_font_chosen(), 0);
+        ui.hide().unwrap();
+    }
+}
+
+/// A font that is too large to be used is told from one that is not here, and
+/// the file keeps its name too.
+#[test]
+fn a_font_that_is_too_large_is_named_and_kept() {
+    let _turn = turn();
+    for rtl in [false, true] {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), "words", None, false)
+            .unwrap();
+        let patch = RunFormatPatch {
+            font: Some("Enormus".into()),
+            ..Default::default()
+        };
+        let all = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 5));
+        edit.apply_run_format(all, &patch).unwrap();
+        let (ui, editor) = show(edit, rtl);
+        let state = ui.get_state();
+        assert_eq!((&*state.font, &*state.font_shown), ("Enormus", "Carlito"));
+        assert!(state.font_large);
+        send(&ui, "fonts", "");
+        let told = ui.get_font_missing();
+        let why = if rtl {
+            "أكبر من أن يُستخدم هنا: Enormus."
+        } else {
+            "Too large to use here: Enormus."
+        };
+        assert!(told.starts_with(why), "{told}");
+        ui.set_font_query("enormus".into());
+        ui.invoke_command("fonts-show".into(), "".into());
+        assert!(rows(&ui)[0].large);
+        key(&ui, Key::Escape);
+        let bytes = write_docx(editor.borrow().session().document()).unwrap();
+        let again = EditSession::open(&bytes).unwrap();
+        let named = again.document().fonts();
+        assert!(named.iter().any(|name| &**name == "Enormus"));
         ui.hide().unwrap();
     }
 }

@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MPL-2.0
+// Quick macros: play one, see what it does, or save the one just recorded.
+import { Button, ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+
+export struct MacroForm {
+    names: [string], chosen: int, name: string, steps: [string], recording: bool, asking: bool,
+}
+
+component Caption inherits Text {
+    color: Tokens.ink; wrap: word-wrap;
+    accessible-role: text; accessible-label: self.text;
+    vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
+}
+
+export component MacroTools inherits Rectangle {
+    in property <bool> ar;
+    in property <bool> enabled;
+    in property <string> notice;
+    in-out property <MacroForm> form;
+    // Another macro was chosen in the list.
+    callback picked();
+    callback run(action: string);
+    callback cancel();
+    private property <bool> some: root.form.names.length > 0;
+    background: Tokens.scrim;
+    TouchArea { clicked => { root.cancel(); } }
+    FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            if e.text == Key.Return && e.modifiers.control && !root.form.asking {
+                if root.form.recording { root.run("macro-save"); }
+                else if root.some { root.run("macro-run"); }
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(600px, parent.width - 16px);
+            height: min(parent.height - 12px, root.form.recording || root.some ? 420px : 236px);
+            background: Tokens.popover; border-radius: Tokens.radius;
+            accessible-role: groupbox; accessible-label: title.text;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px; spacing: 8px;
+                title := Caption {
+                    text: root.form.recording ? (root.ar ? "الماكرو الذي يجري تسجيله" : "The macro being recorded")
+                        : (root.ar ? "وحدات الماكرو السريعة" : "Quick macros");
+                    font-size: 18px; font-weight: 600;
+                }
+                if !root.form.recording && !root.some: Caption {
+                    vertical-stretch: 1;
+                    text: root.ar ? "سجّل خطوات التنسيق و«استبدال الكل» وتنظيف النص مرة واحدة، ثم شغّلها متى شئت بضغطة. يلغيها «تراجع» كلها مرة واحدة، ولا يمكنها أن تفتح ملفًا أو تشغّل برنامجًا."
+                        : "Record formatting, Replace all and text clean-up once, then play all of it with one press. Undo takes it back at once. A quick macro cannot open files or run programs.";
+                }
+                if !root.form.recording && root.some: ComboBox {
+                    init => { self.focus(); }
+                    model: root.form.names; current-index <=> root.form.chosen;
+                    enabled: !root.form.asking;
+                    accessible-label: root.ar ? "الماكرو" : "Macro";
+                    selected => { root.picked(); }
+                }
+                if root.form.recording || root.some: Rectangle {
+                    vertical-stretch: 1; min-height: 60px;
+                    background: Tokens.surface; border-radius: Tokens.radius; clip: true;
+                    if root.form.steps.length == 0: Caption {
+                        x: 12px; width: parent.width - 24px;
+                        text: root.ar ? "لا خطوات بعد." : "No steps yet.";
+                    }
+                    ListView {
+                        accessible-role: list;
+                        accessible-label: root.ar ? "خطوات الماكرو" : "Steps of the macro";
+                        for step in root.form.steps: Rectangle {
+                            height: 28px;
+                            accessible-role: list-item; accessible-label: step;
+                            Text {
+                                x: 12px; width: parent.width - 24px;
+                                text: step; color: Tokens.ink; overflow: elide;
+                                vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
+                            }
+                        }
+                    }
+                }
+                if root.form.recording || root.some: LineEdit {
+                    init => { if root.form.recording { self.focus(); } }
+                    text <=> root.form.name; enabled: !root.form.asking;
+                    horizontal-alignment: Tokens.rtl ? right : left;
+                    placeholder-text: root.ar ? "اسم الماكرو" : "Name of the macro";
+                    accessible-label: self.placeholder-text;
+                    accepted => { root.run(root.form.recording ? "macro-save" : "macro-rename"); }
+                }
+                Caption { text: root.notice; color: Tokens.accent-ink; }
+                if root.form.asking: HorizontalLayout {
+                    spacing: 8px;
+                    Caption { horizontal-stretch: 1; text: root.ar ? "هل تريد حذف هذا الماكرو؟" : "Delete this macro?"; }
+                    Button {
+                        init => { self.focus(); }
+                        text: root.ar ? "إبقاء" : "Keep it"; clicked => { root.form.asking = false; }
+                    }
+                    Button { text: root.ar ? "حذف الماكرو" : "Delete macro"; clicked => { root.run("macro-delete"); } }
+                }
+                if root.form.recording: HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: root.ar ? "متابعة التسجيل" : "Keep recording"; clicked => { root.cancel(); } }
+                    Button { text: root.ar ? "تجاهل التسجيل" : "Discard recording"; clicked => { root.run("macro-discard"); } }
+                    Button { text: root.ar ? "حفظ الماكرو" : "Save macro"; primary: true; clicked => { root.run("macro-save"); } }
+                }
+                if !root.form.recording && !root.form.asking: HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.cancel(); } }
+                    if root.some: Button { text: root.ar ? "حذف…" : "Delete…"; clicked => { root.form.asking = true; } }
+                    if root.some: Button { text: root.ar ? "تغيير الاسم" : "Rename"; clicked => { root.run("macro-rename"); } }
+                    Button {
+                        init => { if !root.some { self.focus(); } }
+                        text: root.ar ? "تسجيل ماكرو جديد" : "Record new macro"; primary: !root.some;
+                        clicked => { root.run("macro-record"); }
+                    }
+                    if root.some: Button { text: root.ar ? "تشغيل" : "Play"; primary: true; clicked => { root.run("macro-run"); } }
+                }
+            }
+        }
+    }
+}
