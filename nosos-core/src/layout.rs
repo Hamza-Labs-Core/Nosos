@@ -1552,6 +1552,12 @@ fn lines_with(
             line.range.end == text.len(),
             text[line.range.clone()].to_owned(),
         );
+        if editing
+            && !options.retain_trailing_spaces
+            && (final_line || ends || next_column || row_text.ends_with(['\n', '\r']))
+        {
+            trailing_space_carets(&mut line, &row_text, h);
+        }
         if editing && !gaps.is_empty() {
             // The editor and PDF cluster offsets are in source bytes. Reserve
             // those bytes without exposing the hidden text to either consumer.
@@ -1602,6 +1608,27 @@ fn lines_with(
     }
     Ok(out)
 }
+
+/// Shaping collapses trailing spaces to keep them out of line width and
+/// alignment. At a hard break or paragraph end each typed space still needs
+/// its own caret interval, at the spacing of the editor's formatting dots.
+fn trailing_space_carets(line: &mut Line, text: &str, height: f32) {
+    let shown = text.trim_end_matches(['\n', '\r']);
+    let start = line.range.start + shown.trim_end_matches(' ').len();
+    let end = line.range.start + shown.len();
+    if start == end {
+        return;
+    }
+    let step = (height * 0.72).clamp(6., 18.) * 0.32;
+    let step = if line.rtl { -step } else { step };
+    for caret in &mut line.carets {
+        // Both sides of a line break stay together beyond the last space.
+        if caret.byte > start {
+            caret.x += (caret.byte.min(end) - start) as f32 * step;
+        }
+    }
+}
+
 /// A flowed header or footer: its paragraphs, the column, the direction, the
 /// height it may take and the margin room on each side, which decides how far
 /// an outdent may reach. Sections that agree on all of these share it.

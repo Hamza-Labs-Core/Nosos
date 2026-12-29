@@ -78,7 +78,7 @@ fn fits(tag: &str, arabic: bool) -> bool {
         && word(language, 2..=3)
         && language.bytes().all(|b| b.is_ascii_alphabetic())
         && parts.all(|part| word(part, 1..=8))
-        && (!arabic || ARABIC.contains(&&*language.to_ascii_lowercase()))
+        && (!arabic || ARABIC.iter().any(|tag| language.eq_ignore_ascii_case(tag)))
 }
 
 #[test]

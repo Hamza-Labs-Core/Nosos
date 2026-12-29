@@ -117,8 +117,8 @@ impl EditorController {
                 }
             }
             ("redo", _) => {
-                let made = |gone: &Vec<Recorded>| gone.first().is_some_and(|s| s.after == after);
-                if now.undone.last().is_some_and(made) {
+                let first = now.undone.last().and_then(|gone| gone.first());
+                if first.is_some_and(|s| s.after == after) {
                     now.steps.extend(now.undone.pop().into_iter().flatten());
                 }
             }
@@ -176,7 +176,7 @@ impl EditorController {
                 Step::set("list", kind)
             }
             "to-left" | "to-right" => {
-                let at_end = &*self.paragraph().ok()?.format.align == "end";
+                let at_end = self.paragraph().ok()?.format.align.as_ref() == "end";
                 Step::set(if at_end { "end-align" } else { "start" }, "")
             }
             "font-pick" => {
@@ -225,7 +225,7 @@ impl EditorController {
             return Step::set("style", key);
         };
         let styles = self.edit.styles();
-        if id == &**styles.plain() {
+        if id == styles.plain().as_ref() {
             return Step::set("heading", "0");
         }
         let name = styles.name(id).map(|name| format!("+{name}"));
@@ -329,7 +329,7 @@ impl EditorController {
                     self.restyle(run, Default::default())?
                 }
                 "ink" => {
-                    run.color = Some(match &**value {
+                    run.color = Some(match value.as_str() {
                         "auto" => None,
                         own => Some(inks::read(own).ok_or(inks::BAD_INK)?),
                     });

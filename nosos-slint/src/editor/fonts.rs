@@ -135,9 +135,11 @@ fn other_font(missing: &[&str], large: &[&str], arabic: bool) -> String {
 /// The name of a font as the computer writes it, however it was typed.
 pub(super) fn known_font(typed: &str) -> String {
     let typed = typed.trim();
-    let known = font_names().into_iter().map(|f| f.name);
-    let mut known = known.filter(|name| name.eq_ignore_ascii_case(typed));
-    known.next().unwrap_or_else(|| typed.to_owned())
+    font_names()
+        .into_iter()
+        .map(|f| f.name)
+        .find(|name| name.eq_ignore_ascii_case(typed))
+        .unwrap_or_else(|| typed.to_owned())
 }
 
 /// The fonts whose names have the words that were typed, the ones that begin

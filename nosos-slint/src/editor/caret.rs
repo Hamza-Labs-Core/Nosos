@@ -787,6 +787,26 @@ mod tests {
         assert_eq!(walk(&mut e, "left"), again);
     }
 
+    #[test]
+    fn trailing_spaces_can_be_hit_and_selected_in_both_directions() {
+        for (word, rtl) in [("one", false), ("بحر", true)] {
+            for tail in ["", "\ntwo", "\u{b}two", "\u{c}two"] {
+                let text = format!("{word}   {tail}");
+                let e = pages(&[(&text, rtl)]);
+                let first = e.layout.page_lines(0)[0];
+                let line = &e.line(&first).line;
+                for at in word.len()..word.len() + 3 {
+                    let spans = line.selection(at..at + 1);
+                    assert_eq!(spans.len(), 1, "{text:?} at {at}");
+                    let span = &spans[0];
+                    assert!(span.start < span.end);
+                    let x = if rtl { span.end } else { span.start };
+                    assert_eq!(line.hit(x).byte, at, "{text:?} at {at}");
+                }
+            }
+        }
+    }
+
     /// A space where a line is broken is still passed in one step.
     #[test]
     fn a_space_where_a_line_wraps_is_not_a_stop() {

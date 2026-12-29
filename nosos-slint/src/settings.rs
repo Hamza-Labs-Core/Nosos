@@ -259,7 +259,7 @@ fn keep_changed(folder: &Path, all: &Changed, until: Instant) -> io::Result<()> 
         .iter()
         .map(|(word, (at, keep))| (at, word, keep))
         .collect();
-    newest.sort_unstable_by(|a, b| b.cmp(a));
+    newest.sort_unstable_by_key(|entry| std::cmp::Reverse(*entry));
     let first = newest.first().map_or(0, |(at, ..)| **at);
     let mut text = String::new();
     for (at, word, keep) in newest.into_iter().take(MOST_CHANGES) {
@@ -388,10 +388,10 @@ pub(crate) fn keep_words(
     let gone: HashSet<&str> = settled
         .iter()
         .filter(|(_, keep)| !keep)
-        .map(|(word, _)| &**word)
+        .map(|(word, _)| word.as_str())
         .collect();
     if !gone.is_empty() {
-        all.retain(|w| !gone.contains(&*dictionary_word(w)));
+        all.retain(|w| !gone.contains(dictionary_word(w).as_str()));
     }
     let mut length: usize = all.iter().map(|w| w.len() + 1).sum();
     let mut full = false;

@@ -53,10 +53,11 @@ pub(super) fn marks(
         let size = (row.bounds.h * 0.72).clamp(6., 18.);
         let top = row.baseline() - size * 0.8;
         let start = row.bounds.x;
+        // Typed spaces can have caret stops beyond the measured line.
         let end = if rtl {
-            start - size
+            start + line.carets.first().map_or(0., |c| c.x) - size
         } else {
-            start + line.width
+            start + line.carets.last().map_or(line.width, |c| c.x)
         };
         let mut add = |x, label: &str, rtl, size, y| {
             if marks.len() < LIMIT {
@@ -85,8 +86,7 @@ pub(super) fn marks(
                 b'\t' => "→",
                 _ => continue,
             };
-            // Shaping collapses spaces at a line end. Give each dot a
-            // separate place beyond the ink, before the paragraph sign.
+            // Spaces at a soft wrap have no caret stops of their own.
             if a.x == b.x && *ch == b' ' {
                 let step = size * 0.32;
                 middle += (trailing + step * 0.5) * if rtl { -1. } else { 1. };
