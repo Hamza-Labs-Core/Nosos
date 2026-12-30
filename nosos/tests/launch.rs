@@ -75,7 +75,14 @@ fn the_main_thread_has_the_stack_of_the_other_systems() {
 #[test]
 fn the_command_line_writes_to_its_streams() {
     // The help of the app, wherever it is asked for.
-    let asks: [&[&str]; 3] = [&["--help"], &["--lang=ar", "--help"], &["edit", "-h"]];
+    let asks: [&[&str]; 6] = [
+        &["--help"],
+        &["--lang=ar", "--help"],
+        &["edit", "-h"],
+        &["--hub-select", "--help"],
+        &["--hub-request", "-h"],
+        &["--hub-recent", "--help"],
+    ];
     for args in asks {
         let help = run(args);
         assert!(help.status.success(), "{args:?}");
@@ -121,6 +128,11 @@ fn an_error_reaches_standard_error_and_ends_the_app() {
     let failed = run([missing.as_os_str()]);
     assert!(!failed.status.success());
     assert!(!failed.stderr.is_empty());
+    for flag in ["--hub-select", "--hub-request", "--hub-recent"] {
+        let extra = run([flag, "extra.docx"]);
+        assert!(!extra.status.success());
+        assert!(String::from_utf8_lossy(&extra.stderr).contains("expected one input document"));
+    }
     let twice = run(["a.docx", "b.docx"]);
     assert!(!twice.status.success());
     assert!(String::from_utf8_lossy(&twice.stderr).contains("expected one input document"));
