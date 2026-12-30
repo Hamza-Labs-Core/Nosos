@@ -55,8 +55,10 @@ impl SaveAssessment {
 pub fn assess_save(doc: &Document, format: DocumentFormat) -> SaveAssessment {
     let word = format == DocumentFormat::Word;
     let open = format.is_open_document();
-    let patched = (word && doc.origin.is_some()) || (open && doc.odt_origin.is_some());
-    let route = if patched {
+    let flat = format == DocumentFormat::FlatOpenDocument;
+    // A flat file is always made anew, out of a package that can be patched.
+    let patched = (word && doc.origin.is_some()) || (open && odt::can_patch(doc));
+    let route = if patched && !flat {
         SaveRoute::Patch
     } else if format == doc.format || (open && doc.format.is_open_document()) {
         SaveRoute::Rebuild
@@ -87,7 +89,7 @@ pub fn assess_save(doc: &Document, format: DocumentFormat) -> SaveAssessment {
     };
     let kept = kept.unwrap_or(0);
     let known = found.iter().any(|(i, _)| *i == SaveIssue::UndrawnObjects);
-    if format == DocumentFormat::FlatOpenDocument && kept > 0 && !known {
+    if flat && kept > 0 && !known {
         // One XML file has no room for the parts of an object.
         found.push((SaveIssue::UndrawnObjects, odt::OBJECTS))
     }

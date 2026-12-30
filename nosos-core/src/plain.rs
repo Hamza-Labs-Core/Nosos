@@ -225,6 +225,7 @@ fn alone(doc: &Document) -> (Document, Vec<Lost>) {
     out.unsupported_revisions = false;
     out.deleted_breaks = 0;
     out.note_citations.clear();
+    out.unserializable_notes = false;
     out.undrawn = false;
     out.unpreserved_undrawn = false;
     out.preserved_objects.clear();

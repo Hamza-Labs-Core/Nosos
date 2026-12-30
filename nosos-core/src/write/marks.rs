@@ -92,7 +92,8 @@ pub(super) fn notes_fit(doc: &Document) -> bool {
     let lost = |f: &Format| marked(f) && !reference(f).is_some_and(|id| known.contains(id));
     let aside = running(doc).chain(&doc.footnotes).chain(&doc.endnotes);
     let notes = doc.footnotes.iter().chain(&doc.endnotes);
-    !(paragraphs(doc, true).any(|p| p.runs.iter().any(|r| lost(&r.format)))
+    !(doc.unserializable_notes
+        || paragraphs(doc, true).any(|p| p.runs.iter().any(|r| lost(&r.format)))
         || aside.flat_map(|p| &p.runs).any(|r| marked(&r.format))
         || doc.comments.iter().any(|p| reference(&p.format).is_none())
         || notes
@@ -147,7 +148,7 @@ pub(super) fn parted(doc: &Document) -> Result<Option<Document>> {
                     .iter()
                     .filter(|m| {
                         let first = i == 0 || m.offset >= from;
-                        first && (m.offset < to)
+                        first && m.offset < to
                     })
                     .map(|m| {
                         let mut m = m.clone();

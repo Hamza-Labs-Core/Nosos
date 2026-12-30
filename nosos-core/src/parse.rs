@@ -1237,8 +1237,9 @@ impl<'a> TableStyle<'a> {
         }
     }
 }
-/// The longest mark of a note that is kept.
-const MARK_BYTES: usize = 64;
+/// The longest mark of a note that is kept. A new file is refused for a longer
+/// one, which would be a number there.
+const MARK_BYTES: usize = 1024;
 /// How much reading a document may take: thirty thousand paragraphs with a
 /// thousand units each, which is several lines of text with formatting.
 const MOST_WORK: usize = 30_000_000;
@@ -1746,6 +1747,7 @@ impl<'a> Reader<'a> {
         &mut self,
         at: usize,
         reference: Option<Arc<str>>,
+        preview: usize,
     ) -> Result<Option<Arc<review::Commented>>> {
         let mut changed = false;
         while let Some((_, id, start)) = self
@@ -1774,7 +1776,7 @@ impl<'a> Reader<'a> {
             })
         }
         let joined = self.joined.take();
-        if reference.is_none() && joined.is_none() {
+        if reference.is_none() && joined.is_none() && preview == 0 {
             return Ok(self.commented_here.clone());
         }
         let here = self.commented_here.as_ref();
@@ -1782,6 +1784,7 @@ impl<'a> Reader<'a> {
             ids: here.map(|c| c.ids.clone()).unwrap_or_default(),
             reference,
             joined,
+            preview,
             object: None,
         })))
     }
@@ -1812,6 +1815,7 @@ impl<'a> Reader<'a> {
     fn inline(&mut self, n: Node<'_>, base: &Format, p: &mut Paragraph) -> Result<()> {
         self.charge(8)?;
         let mut mark = None;
+        let mut preview = 0;
         let mut f = base.clone();
         if !self.word {
             if let Some(code) = n
@@ -2331,7 +2335,10 @@ impl<'a> Reader<'a> {
                         // The mark is the text after it, which is read as text.
                         let text = n.next_siblings().skip(1).find(|x| tag(*x) == "t");
                         let text = text.and_then(|t| t.text()).unwrap_or_default();
-                        if !text.is_empty() && text.len() <= MARK_BYTES {
+                        self.charge(text.len())?;
+                        if text.len() > MARK_BYTES {
+                            self.doc.unserializable_notes = true
+                        } else if !text.is_empty() {
                             self.doc.note_citations.insert(id, (text.into(), true));
                         }
                     }
@@ -2477,13 +2484,14 @@ impl<'a> Reader<'a> {
                         let shown = cite.and_then(|c| c.text()).unwrap_or_default().trim();
                         let own = if label.is_empty() { shown } else { label };
                         let counted = label.is_empty() && own.chars().all(char::is_numeric);
-                        if let Some(id) = f
-                            .note
-                            .clone()
-                            .filter(|_| !authored && !counted && own.len() <= MARK_BYTES)
-                        {
-                            let own = (own.into(), !label.is_empty());
-                            self.doc.note_citations.insert(id, own);
+                        self.charge(own.len())?;
+                        if let Some(id) = f.note.clone().filter(|_| !authored && !counted) {
+                            if own.len() > MARK_BYTES {
+                                self.doc.unserializable_notes = true
+                            } else {
+                                let own = (own.into(), !label.is_empty());
+                                self.doc.note_citations.insert(id, own);
+                            }
                         }
                         text = format!("[{number}]")
                     }
@@ -3091,6 +3099,14 @@ impl<'a> Reader<'a> {
                     });
                     let locked =
                         locked && (self.word || floating.is_none() || !odt_shape && data.is_none());
+                    // The picture that the file shows for an object goes where
+                    // the object does, and is not one of the user to change.
+                    let shows = |v: &Node<'_>| tag(*v) == "frame" && child(*v, "object").is_some();
+                    let own = n
+                        .parent_element()
+                        .filter(|v| !self.word && self.in_text && shows(v));
+                    preview = own.map_or(0, |v| v.range().start);
+                    let locked = locked || preview != 0;
                     picture = Some(Picture {
                         effects: if artwork.is_none() {
                             crate::artwork::Effects::parse(n)
@@ -3153,7 +3169,7 @@ impl<'a> Reader<'a> {
                     f.original_style.clone_from(old);
                 }
             }
-            f.commented = self.commented(n.range().start, mark)?;
+            f.commented = self.commented(n.range().start, mark, preview)?;
             if f.change.is_none() {
                 if let Some(info) = self.insertions.values().next() {
                     f.revision_info = Some(info.clone());

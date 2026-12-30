@@ -53,7 +53,7 @@ fn signed(author: &str, time: &str, missing: Option<&str>) -> String {
     let mut out = String::from("<dc:creator>");
     escape_xml_text(author, &mut out);
     out.push_str("</dc:creator>");
-    if let Some(time) = marks::date(time).or(missing.map(Into::into)) {
+    if let Some(time) = marks::date(time).or_else(|| missing.map(Into::into)) {
         write!(out, "<dc:date>{time}</dc:date>").unwrap();
     }
     out
@@ -903,7 +903,7 @@ impl Writer {
                     };
                     let own = self.marks.own_mark(id).filter(|_| !rf.numbered_note);
                     let own = own.map(|(mark, label)| (mark.clone(), label));
-                    let number = attr(own.as_ref().map_or(number, |(mark, _)| &**mark));
+                    let number = attr(own.as_ref().map_or(number, |(mark, _)| mark.as_ref()));
                     let label = match own {
                         Some((_, true)) => format!(r#" text:label="{number}""#),
                         _ => String::new(),
@@ -1993,10 +1993,20 @@ pub fn write_ott(doc: &Document) -> Result<Vec<u8>> {
     write_package(doc, &format!("{MIME}-template"))
 }
 
-fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
-    if doc.incomplete() {
-        return Err("refusing to serialize truncated document");
-    }
+/// What there is of a new package before its text is written.
+struct Prepared {
+    /// The parts of the file the document came in, with the pages it has now.
+    parts: Parts,
+    writer: Writer,
+    /// The text of that file with the changes in it, when they fit there.
+    content: Option<String>,
+}
+/// Whether a save changes the text of the file the document came in, and does
+/// not write it anew.
+pub(super) fn can_patch(doc: &Document) -> bool {
+    doc.odt_origin.is_some() && !doc.incomplete() && prepare(doc).is_ok_and(|p| p.content.is_some())
+}
+fn prepare(doc: &Document) -> Result<Prepared> {
     let mut parts = Parts::new();
     let mut old = None;
     if let Some(origin) = &doc.odt_origin {
@@ -2031,11 +2041,27 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
     writer.names.clear();
     writer.fonts.clear();
     writer.styles.clear();
-    let patched = old
+    let content = old
         .as_ref()
         .filter(|_| keep_content)
         .and_then(|d| patch_text(parts.get("content.xml")?, d, doc));
-    let content = if let Some(xml) = patched {
+    Ok(Prepared {
+        parts,
+        writer,
+        content,
+    })
+}
+
+fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
+    if doc.incomplete() {
+        return Err("refusing to serialize truncated document");
+    }
+    let Prepared {
+        mut parts,
+        mut writer,
+        content,
+    } = prepare(doc)?;
+    let content = if let Some(xml) = content {
         xml
     } else {
         tracing::info!(
@@ -2048,10 +2074,12 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
             return Err(reason);
         }
         // From here on every paragraph and every object has a place of its own.
+        let expected = objects::kept(doc, false);
         let parted = marks::parted(doc).or_else(|_| no_changes())?;
         let doc = parted.as_ref().unwrap_or(doc);
         let placed = objects::place(doc);
         let doc = placed.as_ref().unwrap_or(doc);
+        objects::reserve(doc, &mut writer.pictures);
         writer.marks = marks::Marks::of(doc, false);
         for (name, source) in &doc.bookmarks {
             if doc.inline_names.contains(&name.to_lowercase()) {
@@ -2066,6 +2094,9 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
         let body = writer.body(doc)?;
         if !writer.marks.whole() {
             return no_notes();
+        }
+        if expected != Some(writer.objects.len()) {
+            return Err(OBJECTS);
         }
         let mut declarations = String::new();
         if doc.track_changes || !writer.regions.is_empty() {

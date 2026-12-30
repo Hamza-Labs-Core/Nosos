@@ -924,6 +924,9 @@ pub struct Document {
     /// The marks of notes that are not their number, by the id of the note, and
     /// whether the file says that the mark is the author's own.
     pub note_citations: std::collections::BTreeMap<Arc<str>, (Arc<str>, bool)>,
+    /// The mark of a note is longer than any that is kept. Only the package it
+    /// came in can keep it.
+    pub unserializable_notes: bool,
     /// The undrawn objects that a new file of the same format can have too.
     pub preserved_objects: Vec<Arc<write::PreservedObject>>,
     /// Some undrawn objects are not among those. Only the package they came in

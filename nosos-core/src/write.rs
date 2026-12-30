@@ -1967,6 +1967,31 @@ fn directed(doc: &Document) -> Option<Document> {
     (count > 0).then_some(out)
 }
 
+/// The parts a new Word file has, or can get when its pages, its notes and its
+/// properties are added.
+const OWN_PARTS: [&str; 20] = [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "docProps/app.xml",
+    "docProps/core.xml",
+    "docProps/custom.xml",
+    "word/_rels/document.xml.rels",
+    "word/_rels/numbering.xml.rels",
+    "word/_rels/settings.xml.rels",
+    "word/comments.xml",
+    "word/commentsExtended.xml",
+    "word/document.xml",
+    "word/endnotes.xml",
+    "word/fontTable.xml",
+    "word/footnotes.xml",
+    "word/numbering.xml",
+    "word/settings.xml",
+    "word/styles.xml",
+    "word/stylesWithEffects.xml",
+    "word/theme/theme1.xml",
+    "word/webSettings.xml",
+];
+
 fn serialize(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
@@ -1988,6 +2013,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     );
     validate_lossless_docx_support(doc)?;
     // From here on every paragraph and every object has a place of its own.
+    let expected = objects::kept(doc, true);
     let parted = marks::parted(doc)?;
     let doc = parted.as_ref().unwrap_or(doc);
     let placed = objects::place(doc);
@@ -2109,6 +2135,9 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     if !num.marks.whole() {
         return no_comments();
     }
+    if expected != Some(num.objects.len()) {
+        return Err("refusing lossy docx save: embedded pictures are not yet serializable");
+    }
     let unmarked = marks::without_comment_marks(doc);
     let body = crate::patch::bookmarks::sync(body, None, unmarked.as_ref().unwrap_or(doc))?;
     for story in marks::stories(doc, &mut num) {
@@ -2217,10 +2246,22 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             part.path, part.mime
         );
     }
-    let mut taken: Vec<&str> = body_images.iter().map(|(path, ..)| &**path).collect();
-    taken.extend(num.art.iter().map(|part| &*part.path));
+    // A part of an object can have the name of one the new file has for itself.
+    let written: Vec<String> = stories
+        .iter()
+        .flat_map(|(name, ..)| {
+            [
+                format!("word/{name}.xml"),
+                format!("word/_rels/{name}.xml.rels"),
+            ]
+        })
+        .collect();
+    let mut taken = OWN_PARTS.to_vec();
+    taken.extend(written.iter().map(String::as_str));
+    taken.extend(body_images.iter().map(|(path, ..)| path.as_str()));
+    taken.extend(num.art.iter().map(|part| part.path.as_str()));
     let bullets = doc.picture_bullets.iter().flat_map(|b| &b.images);
-    taken.extend(bullets.map(|image| &*image.path));
+    taken.extend(bullets.map(|image| image.path.as_ref()));
     let object_parts = objects::added(&num.objects, &taken);
     doc_rels.push_str(&object_parts.links);
     story_types.push_str(&object_parts.types);

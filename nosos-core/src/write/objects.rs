@@ -28,13 +28,14 @@ pub struct PreservedObject {
     source: usize,
     /// It is of a Word file, and not of OpenDocument text.
     word: bool,
-    /// The picture that the text shows in its place.
-    shown: Option<Arc<str>>,
+    /// The text shows a picture in its place, and not a placeholder.
+    pictured: bool,
     xml: Arc<str>,
     /// The OpenDocument style of its frame.
     style: Arc<str>,
     links: Vec<Link>,
-    parts: Vec<Part>,
+    /// Two objects with the same part share it.
+    parts: Vec<Arc<Part>>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Link {
@@ -162,6 +163,32 @@ fn types(parts: &Parts, word: bool) -> (HashMap<String, Arc<str>>, HashMap<Strin
     (paths, endings)
 }
 
+/// The elements that run something, or that hold what does.
+fn runs(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "event-listener"
+            | "event-listeners"
+            | "object-ole"
+            | "plugin"
+            | "applet"
+            | "floating-frame"
+    )
+}
+/// Whether a part outside of an object is a picture or the like, which the
+/// object can take with it. XML there is of the file itself.
+fn asset(path: &str) -> bool {
+    let name = path.to_ascii_lowercase();
+    let own = ["meta-inf/", "configurations", "scripts/", "basic/"];
+    !(active(path)
+        || name == "mimetype"
+        || [".xml", ".rdf", ".rels"]
+            .iter()
+            .any(|end| name.ends_with(end))
+        || own.iter().any(|folder| name.starts_with(folder)))
+}
+
 struct Collector<'p> {
     parts: &'p Parts,
     paths: HashMap<String, Arc<str>>,
@@ -169,8 +196,20 @@ struct Collector<'p> {
     main: &'p str,
     /// The bytes that are left for objects.
     left: usize,
+    /// The parts that were taken, by their path, or None for one that cannot
+    /// be. Each is paid for once, whatever the number of objects that use it.
+    taken: HashMap<String, Option<Arc<Part>>>,
+    /// The same for the folders of OpenDocument objects.
+    folders: HashMap<String, Option<Vec<Arc<Part>>>>,
 }
 impl Collector<'_> {
+    fn pay(&mut self, bytes: usize) -> Option<()> {
+        self.left = self.left.checked_sub(bytes)?;
+        Some(())
+    }
+    fn pay_link(&mut self, id: &str, kind: &str, path: &str) -> Option<()> {
+        self.pay(id.len() + kind.len() + path.len() + 64)
+    }
     fn mime(&self, path: &str) -> Option<Arc<str>> {
         let ending = path.rsplit_once('.').map_or("", |(_, e)| e);
         self.paths
@@ -179,45 +218,69 @@ impl Collector<'_> {
             .cloned()
     }
     /// The links of a part. None when one is broken or leads outside.
-    fn links(&self, path: &str) -> Option<Vec<Link>> {
-        let Some(data) = self.parts.get(&part_rels(path)) else {
+    fn links(&mut self, path: &str) -> Option<Vec<Link>> {
+        let parts = self.parts;
+        let Some(data) = parts.get(&part_rels(path)) else {
             return Some(vec![]);
         };
         let tree = package::xml(data).ok()?;
-        let all = tree.root_element().children().filter(|n| n.is_element());
-        all.map(|n| {
-            let kind = attr(n, "Type");
+        let mut out = vec![];
+        for n in tree.root_element().children().filter(|n| n.is_element()) {
+            let (id, kind) = (attr(n, "Id"), attr(n, "Type"));
             let external = !matches!(attr(n, "TargetMode"), "" | "Internal");
             if external || active(kind) {
                 return None;
             }
-            Some(Link {
-                id: attr(n, "Id").into(),
+            let target = inside(&directory(path), attr(n, "Target"))?;
+            self.pay_link(id, kind, &target)?;
+            out.push(Link {
+                id: id.into(),
                 kind: kind.into(),
-                path: inside(&directory(path), attr(n, "Target"))?.into(),
+                path: target.into(),
             })
-        })
-        .collect()
-    }
-    /// Take a part and all that it leads to.
-    fn close(&mut self, path: &str, depth: usize, out: &mut Vec<Part>) -> Option<()> {
-        if out.iter().any(|p| &*p.path == path) {
-            return Some(());
         }
+        Some(out)
+    }
+    /// A part, which another object may have too.
+    fn part(&mut self, path: &str) -> Option<Arc<Part>> {
+        if let Some(known) = self.taken.get(path) {
+            return known.clone();
+        }
+        let part = self.read(path).map(Arc::new);
+        self.taken.insert(path.to_owned(), part.clone());
+        part
+    }
+    fn read(&mut self, path: &str) -> Option<Part> {
         let data = self.parts.get(path)?.clone();
-        let mime = self.mime(path)?;
-        if depth > DEPTH || path == self.main || active(path) || active(&mime) {
+        let word = self.main != "content.xml";
+        // OpenDocument text need not say the type of a part.
+        let mime = match self.mime(path) {
+            Some(mime) => mime,
+            None if word => return None,
+            None => Arc::default(),
+        };
+        if path == self.main || active(path) || active(&mime) {
             return None;
         }
-        self.left = self.left.checked_sub(data.len())?;
-        let links = self.links(path)?;
-        out.push(Part {
+        self.pay(data.len() + path.len() + mime.len())?;
+        Some(Part {
             path: path.into(),
             data,
             mime,
-            links: links.clone(),
-        });
-        for link in links {
+            links: if word { self.links(path)? } else { vec![] },
+        })
+    }
+    /// Take a part and all that it leads to.
+    fn close(&mut self, path: &str, depth: usize, out: &mut Vec<Arc<Part>>) -> Option<()> {
+        if out.iter().any(|p| *p.path == *path) {
+            return Some(());
+        }
+        if depth > DEPTH {
+            return None;
+        }
+        let part = self.part(path)?;
+        out.push(part.clone());
+        for link in &part.links {
             self.close(&link.path, depth + 1, out)?
         }
         Some(())
@@ -261,6 +324,7 @@ impl Collector<'_> {
                         None => {
                             let id = format!("rIdObj{}x{}", index + 1, out.links.len() + 1);
                             self.close(path, 1, &mut out.parts)?;
+                            self.pay_link(&id, &old.kind, path)?;
                             out.links.push(Link {
                                 id: id.as_str().into(),
                                 kind: old.kind.as_str().into(),
@@ -276,7 +340,7 @@ impl Collector<'_> {
             }
         }
         out.xml = alone(n, edits)?.into();
-        self.left = self.left.checked_sub(out.xml.len())?;
+        self.pay(out.xml.len())?;
         Some(out)
     }
     /// A frame of OpenDocument text with an object of its own package.
@@ -289,17 +353,7 @@ impl Collector<'_> {
                 "note" | "annotation" | "text-box" | "tracked-changes" | "header" | "footer"
             )
         };
-        let strange = |x: Node<'_>| {
-            matches!(
-                tag(x),
-                "object-ole"
-                    | "plugin"
-                    | "applet"
-                    | "floating-frame"
-                    | "text-box"
-                    | "event-listeners"
-            )
-        };
+        let strange = |x: Node<'_>| tag(x) == "text-box" || runs(tag(x));
         if tag(n) != "frame"
             || !matches!(tag(owner), "p" | "h")
             || owner.ancestors().any(aside)
@@ -324,35 +378,22 @@ impl Collector<'_> {
             if object {
                 objects += 1;
                 let folder = format!("{path}/");
-                let all: Vec<String> = self
-                    .parts
-                    .keys()
-                    .filter(|name| name.starts_with(&folder))
-                    .cloned()
-                    .collect();
-                if !all.contains(&format!("{folder}content.xml")) {
-                    return None;
-                }
-                for part in all {
-                    let data = &self.parts[&part];
-                    let calls = |word: &str| data.windows(word.len()).any(|w| w == word.as_bytes());
-                    if part.ends_with(".xml") && (calls("event-listener") || calls("object-ole")) {
-                        return None;
-                    }
-                    self.take(&part, &mut out.parts)?
+                for part in self.folder(&folder)? {
+                    add(part, &mut out.parts)
                 }
                 // The folder has a type of its own, and no part.
-                if let Some(mime) = self.paths.get(&folder) {
+                if let Some(mime) = self.paths.get(&folder).cloned() {
+                    self.pay_link("", &mime, &folder)?;
                     out.links.push(Link {
                         path: folder.into(),
-                        kind: mime.clone(),
+                        kind: mime,
                         ..Default::default()
                     })
                 }
             } else {
-                self.take(&path, &mut out.parts)?;
+                add(self.part(&path).filter(|_| asset(&path))?, &mut out.parts);
                 // Two pictures of one object are two pictures in the text.
-                if tag(x) == "image" && out.shown.replace(link.value().into()).is_some() {
+                if tag(x) == "image" && std::mem::replace(&mut out.pictured, true) {
                     return None;
                 }
             }
@@ -393,23 +434,63 @@ impl Collector<'_> {
             }
         }
         out.xml = alone(n, edits)?.into();
-        self.left = self.left.checked_sub(out.xml.len() + out.style.len())?;
+        self.pay(out.xml.len() + out.style.len())?;
         Some(out)
     }
-    /// Take one part of OpenDocument text, which has no links of its own.
-    fn take(&mut self, path: &str, out: &mut Vec<Part>) -> Option<()> {
-        let data = self.parts.get(path)?.clone();
-        if active(path) {
+    /// All that an OpenDocument object needs: what is in its folder, and the
+    /// pictures of the package that it uses.
+    fn folder(&mut self, folder: &str) -> Option<Vec<Arc<Part>>> {
+        if let Some(known) = self.folders.get(folder) {
+            return known.clone();
+        }
+        let all = self.whole(folder);
+        self.folders.insert(folder.to_owned(), all.clone());
+        all
+    }
+    fn whole(&mut self, folder: &str) -> Option<Vec<Arc<Part>>> {
+        let parts = self.parts;
+        if !parts.contains_key(&format!("{folder}content.xml")) {
             return None;
         }
-        self.left = self.left.checked_sub(data.len())?;
-        out.push(Part {
-            path: path.into(),
-            data,
-            mime: self.mime(path).unwrap_or_default(),
-            links: vec![],
-        });
-        Some(())
+        let mut out = vec![];
+        for (path, data) in parts.iter().filter(|(path, _)| path.starts_with(folder)) {
+            add(self.part(path)?, &mut out);
+            if !path.to_ascii_lowercase().ends_with(".xml") {
+                continue;
+            }
+            let tree = package::xml(data).ok()?;
+            for n in tree.descendants().filter(|n| n.is_element()) {
+                if runs(tag(n)) {
+                    return None;
+                }
+                for a in n.attributes().filter(|a| a.name() == "href") {
+                    // An empty one, or a place in the same part, needs nothing.
+                    if a.value().is_empty() || a.value().starts_with('#') {
+                        continue;
+                    }
+                    let target = inside(&directory(path), a.value())?;
+                    if target.starts_with(folder) {
+                        // An object in the object is a folder in the folder.
+                        if !parts.contains_key(&target)
+                            && !parts.contains_key(&format!("{target}/content.xml"))
+                        {
+                            return None;
+                        }
+                    } else if asset(&target) {
+                        add(self.part(&target)?, &mut out)
+                    } else {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+}
+/// Add a part, unless it is there.
+fn add(part: Arc<Part>, out: &mut Vec<Arc<Part>>) {
+    if !out.iter().any(|p| p.path == part.path) {
+        out.push(part)
     }
 }
 /// A link of the main part as the file has it. One that leads outside has no
@@ -439,6 +520,8 @@ pub(crate) fn collect(
         endings,
         main,
         left: BYTES,
+        taken: HashMap::new(),
+        folders: HashMap::new(),
     };
     let mut links = vec![];
     let rels = parts
@@ -475,18 +558,23 @@ pub(crate) fn collect(
     out
 }
 
+/// The place in the source of the object that this run shows a picture of.
+fn preview(r: &Run) -> Option<usize> {
+    let on = r
+        .format
+        .commented
+        .as_ref()
+        .filter(|_| r.picture.is_some())?;
+    (on.preview != 0).then_some(on.preview)
+}
 /// The objects a paragraph still has.
 fn of<'d>(doc: &'d Document, p: &'d Paragraph) -> impl Iterator<Item = &'d Arc<PreservedObject>> {
     doc.preserved_objects.iter().filter(move |object| {
-        let shown = |r: &Run| {
-            let picture = r.picture.as_ref();
-            picture.is_some_and(|i| Some(&i.source) == object.shown.as_ref())
-        };
         let graphics = p.format.graphics.as_deref().unwrap_or_default();
         graphics
             .iter()
             .any(|g| g.placeholder.is_some() && g.source_id == object.source)
-            || p.runs.iter().any(shown)
+            || p.runs.iter().any(|r| preview(r) == Some(object.source))
     })
 }
 /// Whether a graphic is the placeholder of an object a new file can have.
@@ -505,17 +593,33 @@ pub(super) fn kept(doc: &Document, word: bool) -> Option<usize> {
         return None;
     }
     let mut live = BTreeSet::new();
-    let mut orphan = false;
+    let (mut orphan, mut unmarked) = (false, false);
     for p in super::marks::paragraphs(doc, true) {
         let mut empty = true;
         for object in of(doc, p) {
             live.insert(object.source);
             empty = false
         }
-        orphan |= p.format.undrawn && empty
+        if p.format.undrawn && empty {
+            orphan = true;
+            unmarked |= p.runs.iter().any(|r| r.picture.is_some())
+        }
     }
-    // One the user deleted is gone, and leaves no mark in the text.
-    (!orphan || live.len() == all.len()).then_some(live.len())
+    // The writer of OpenDocument text passes over cells that others cover.
+    let places = |merged| {
+        let all = super::marks::paragraphs(doc, merged);
+        all.filter(|p| of(doc, p).next().is_some()).count()
+    };
+    if !word && places(true) != places(false) {
+        return None;
+    }
+    // One the user deleted is gone. Its paragraph still says there was one, so
+    // for one without a picture nothing tells it from one that was lost.
+    let lost = |o: &Arc<PreservedObject>| {
+        let gone = !live.contains(&o.source);
+        gone && if o.pictured { unmarked } else { orphan }
+    };
+    (!all.iter().any(lost)).then_some(live.len())
 }
 
 /// The document with a run where each object goes, for the writers.
@@ -542,14 +646,10 @@ pub(super) fn place(doc: &Document) -> Option<Document> {
     };
     let mut settle = |p: &mut Paragraph| {
         for r in &mut p.runs {
-            let Some(source) = r.picture.as_ref().map(|i| i.source.clone()) else {
-                continue;
-            };
-            let mut objects = doc.preserved_objects.iter();
-            if let Some(object) = objects.find(|o| o.shown.as_ref() == Some(&source)) {
+            if let Some(object) = preview(r).and_then(|source| all.get(&source)) {
                 if done.insert(object.source) {
                     let mut own = r.format.commented.as_deref().cloned().unwrap_or_default();
-                    own.object = Some(object.clone());
+                    own.object = Some((*object).clone());
                     r.format.commented = Some(Arc::new(own));
                     r.picture = None
                 }
@@ -593,6 +693,17 @@ pub(super) fn place(doc: &Document) -> Option<Document> {
         }
     }
     Some(out)
+}
+/// Keep the names of the parts of the placed objects from the pictures that
+/// are written, which use the same one when they are the same.
+pub(super) fn reserve(doc: &Document, pictures: &mut Parts) {
+    for r in super::marks::paragraphs(doc, false).flat_map(|p| &p.runs) {
+        for part in object(r).into_iter().flat_map(|o| &o.parts) {
+            pictures
+                .entry(part.path.to_string())
+                .or_insert_with(|| part.data.clone());
+        }
+    }
 }
 /// Cut the run at this byte of the text, and give the place between.
 pub(super) fn split(runs: &mut Vec<Run>, at: usize) -> usize {
@@ -707,7 +818,7 @@ pub(super) fn added(objects: &[Arc<PreservedObject>], taken: &[&str]) -> Added {
 }
 /// The element of an object of OpenDocument text, and the style it has.
 pub(super) fn frame(object: &PreservedObject) -> (&str, &str) {
-    (&*object.xml, &*object.style)
+    (&object.xml, &object.style)
 }
 /// Put the parts of the objects into a package, and their types into its
 /// manifest.
