@@ -147,10 +147,10 @@ fn parts_share_one_memory_budget() {
     }
     // Written directly so that the figures show in the log of a passing run.
     std::io::stderr().write_all(report.as_bytes()).unwrap();
-    // The main part may take 240 MB and those beside it 16 MB. The unpacked
+    // The main part may take 176 MB and those beside it 16 MB. The unpacked
     // parts and the text kept of each are the rest.
     assert!(
-        worst < 352 * MB,
+        worst < 272 * MB,
         "peak memory during parse was {} MB\n{report}",
         worst / MB
     );

@@ -88,8 +88,8 @@ fn open_document(count: usize) -> Vec<u8> {
     )
 }
 
-/// Open the file, change its first and last paragraph, save it into its own
-/// package and read that back.
+/// Open the file, change its first and last paragraph on their pages, save it
+/// into its own package and read that back.
 fn edits_and_saves(bytes: &[u8], count: usize, save: fn(&Document) -> nosos_core::Result<Vec<u8>>) {
     let doc = parse(bytes).unwrap();
     assert!(!doc.incomplete(), "{} of {count} read", doc.blocks.len());
@@ -107,10 +107,23 @@ fn edits_and_saves(bytes: &[u8], count: usize, save: fn(&Document) -> nosos_core
     assert!(!pages.layout_stopped());
     assert!(!pages.is_finished(), "one edit laid out the whole document");
     assert!(pages.pages()[0].text.starts_with("FIRST "));
-    drop(pages);
-    let end = edit.paragraph_text(count - 1).unwrap().len();
-    edit.insert_text(DocPos::new(count - 1, end), " LAST", None, false)
+
+    pages.ensure_all(edit.document()).unwrap();
+    assert!(pages.is_finished() && !pages.layout_stopped());
+    let last = count - 1;
+    let (page, _) = pages.find_first_line_of_block(last).unwrap();
+    let end = edit.paragraph_text(last).unwrap().len();
+    edit.insert_text(DocPos::new(last, end), " LAST", None, false)
         .unwrap();
+    pages
+        .apply_edit(edit.document(), edit.last_change(), page)
+        .unwrap();
+    assert!(!pages.layout_stopped());
+    let (page, _) = pages.find_line_for_cursor(last, None, end + 5).unwrap();
+    let shown = &pages.pages()[page].text;
+    assert!(shown.contains(&format!("number {last} LAST")));
+    // Not held beside the file that is read back.
+    drop(pages);
 
     let saved = save(edit.document()).unwrap();
     let text = edit.full_text();

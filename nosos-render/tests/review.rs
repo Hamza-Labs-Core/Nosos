@@ -944,7 +944,7 @@ fn huge_xml_keeps_prefix() {
     let mut xml = String::from("<w:p><w:r><w:t>opening</w:t></w:r></w:p>");
     // Over a hundred nodes each: more than one part may have.
     let empty = "<w:r/>".repeat(100);
-    for i in 0..36_000 {
+    for i in 0..26_000 {
         xml.push_str(&format!("<w:p><w:r><w:t>{i}</w:t></w:r>{empty}</w:p>"))
     }
     let pages = rendered(doc(&xml));
@@ -1050,8 +1050,8 @@ fn merged_bottom_border() {
 fn style_parts_are_bounded() {
     let styles = format!(
         "<styles>{}</styles>",
-        (0..700_000)
-            .map(|i| format!("<x id='{i}' a='' b='' c=''/>"))
+        (0..520_000)
+            .map(|i| format!("<x id='{i}'/>"))
             .collect::<String>()
     );
     let pages = rendered(pack(&[

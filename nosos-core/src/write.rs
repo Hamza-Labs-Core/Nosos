@@ -3832,13 +3832,13 @@ mod tests {
         assert!(html.contains("<p dir=\"rtl\">"), "got: {html:?}");
         assert!(html.contains("قسم عربي"), "got: {html:?}");
 
-        // 5. XML node budget (>2_980_000 nodes) fails closed before emitting unreadable DOCX.
+        // 5. XML node budget (>2_380_000 nodes) fails closed before emitting unreadable DOCX.
         let mut big = EditSession::new_blank(false);
         let chunk = "\t".repeat(120_000);
         let mut pos = DocPos::new(0, 0);
-        for i in 0..25 {
+        for i in 0..20 {
             pos = big.insert_text(pos, &chunk, None, false).unwrap();
-            if i < 24 {
+            if i < 19 {
                 pos = big.split_paragraph(pos).unwrap();
             }
         }
@@ -4157,15 +4157,15 @@ mod tests {
         let mut eq_s = EditSession::new_blank(false);
         let eq_chunk = "=".repeat(120_000);
         let mut eq_pos = DocPos::new(0, 0);
-        for i in 0..30 {
+        for i in 0..22 {
             eq_pos = eq_s.insert_text(eq_pos, &eq_chunk, None, false).unwrap();
-            if i < 29 {
+            if i < 21 {
                 eq_pos = eq_s.split_paragraph(eq_pos).unwrap();
             }
         }
         assert!(
             write_docx(eq_s.document()).is_err(),
-            "30x120k '=' exceeding 240 MiB reader attribute budget must fail closed"
+            "22x120k '=' exceeding 176 MiB reader attribute budget must fail closed"
         );
     }
 

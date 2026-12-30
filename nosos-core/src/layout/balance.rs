@@ -491,3 +491,70 @@ fn placed_apart(p: &Paragraph) -> bool {
         })
     })
 }
+
+#[cfg(all(test, feature = "bundled-fonts"))]
+mod tests {
+    use super::*;
+    use crate::{edit::EditSession, layout};
+
+    fn run(text: &str, field: Option<PageField>) -> Run {
+        let mut run = Run {
+            text: text.into(),
+            format: Format::default(),
+            picture: None,
+        };
+        run.format.field = field;
+        run
+    }
+    fn paragraph(runs: Vec<Run>) -> Paragraph {
+        Paragraph {
+            format: Format::default(),
+            runs,
+        }
+    }
+    /// `blocks` in two columns with a line under them.
+    fn document(blocks: Vec<Block>) -> Document {
+        let mut doc = EditSession::new_blank(false).document().clone();
+        let mut section = doc.section.clone();
+        section.columns = Some(2);
+        doc.blocks = blocks;
+        doc.sections = vec![(doc.blocks.len(), section)];
+        let below = paragraph(vec![run("BELOW", None)]);
+        doc.blocks.push(Block::Paragraph(Box::new(below)));
+        doc.section.continuous = true;
+        doc
+    }
+
+    #[test]
+    fn a_total_on_a_later_page_is_not_seen_by_the_first() {
+        let mut blocks: Vec<Block> = (0..200)
+            .map(|_| Block::Paragraph(Box::new(paragraph(vec![run("line", None)]))))
+            .collect();
+        let total = paragraph(vec![run("7", Some(PageField::NumPages))]);
+        blocks.push(Block::Paragraph(Box::new(total)));
+        let doc = document(blocks);
+        let mut pages = DocumentLayout::new(&doc, false).unwrap();
+        assert!(pages.ensure_page(&doc, 0).unwrap());
+        assert!(!pages.is_finished() && !pages.frontier.saw_numpages);
+        pages.ensure_all(&doc).unwrap();
+        assert!(pages.frontier.saw_numpages);
+    }
+
+    #[test]
+    fn a_total_in_a_cell_of_balanced_columns_is_known() {
+        let cell = Cell {
+            span: 1,
+            rows: 1,
+            paragraphs: vec![paragraph(vec![
+                run("total ", None),
+                run("7", Some(PageField::NumPages)),
+            ])],
+            ..Default::default()
+        };
+        let row = vec![cell];
+        let doc = document(vec![Block::Table(vec![row; 6])]);
+        let pages = layout(&doc).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].text.matches("total 1\n").count(), 6);
+    }
+}

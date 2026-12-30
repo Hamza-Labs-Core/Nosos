@@ -58,6 +58,7 @@ impl<'a> Pager<'a> {
                 };
                 (doc, dynamic)
             });
+            let dynamic = *dynamic;
             doc.section = Section {
                 width: s.width,
                 height: s.height,
@@ -88,7 +89,7 @@ impl<'a> Pager<'a> {
                 cost: start.cost,
                 plain: start.plain_cost,
             });
-            if !*dynamic {
+            if !dynamic {
                 self.templates.insert(key, template.clone());
             }
             template

@@ -5,7 +5,8 @@
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession},
     layout, layout_for_editing, Block, Cell, Document, DocumentLayout, Graphic, GraphicPlacement,
-    Item, Page, Paragraph, PathCommand, Picture, Run, TextLine, VectorPath,
+    Item, Page, PageField, Paragraph, PathCommand, Picture, Run, TextLine, TruncationKind,
+    VectorPath,
 };
 
 /// One line of the default text, with room for rounding.
@@ -438,4 +439,251 @@ fn unmeasured_content_is_still_shown_in_full() {
     let pages = layout(&columns(vec![tall, text("end")], 2, &[], false)).unwrap();
     let all: String = pages.iter().map(|p| p.text.as_str()).collect();
     assert!(all.contains("end\nBELOW"), "{all:?}");
+}
+
+/// Words that are all different, so that none is lost or shown twice unseen.
+fn words(range: std::ops::Range<usize>) -> String {
+    range.map(|i| format!("w{i}x ")).collect()
+}
+fn bare(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+fn all_text(pages: &[Page]) -> String {
+    pages.iter().map(|p| p.text.as_str()).collect()
+}
+const UNEVEN: [[(f32, f32); 2]; 2] = [[(140., 24.), (287., 0.)], [(287., 24.), (140., 0.)]];
+
+#[test]
+fn the_end_of_a_paragraph_of_several_pages_balances() {
+    let even: &[(f32, f32)] = &[];
+    let [narrow, wide]: [&[(f32, f32)]; 2] = [&UNEVEN[0], &UNEVEN[1]];
+    for (sizes, most) in [(even, 2.), (narrow, 6.), (wide, 6.)] {
+        for count in [640, 700, 760] {
+            let text = words(0..count);
+            let blocks = vec![block(paragraph(&text))];
+            let pages = layout(&columns(blocks, 2, sizes, false)).unwrap();
+            let label = format!("{count} words, {sizes:?}");
+            assert_eq!(pages.len(), 2, "{label}");
+            let ends = bottoms(&pages[0], 2);
+            assert!((ends[0] - ends[1]).abs() <= 4. * LINE, "{label}: {ends:?}");
+            check(&pages[1], 2, most * LINE, &label);
+            assert_eq!(bare(&all_text(&pages)), bare(&text) + "BELOW", "{label}");
+        }
+    }
+}
+
+#[test]
+fn blocks_after_the_end_of_a_long_paragraph_balance_with_it_and_follow_edits() {
+    let even: &[(f32, f32)] = &[];
+    let uneven: &[(f32, f32)] = &UNEVEN[0];
+    for sizes in [even, uneven] {
+        let mut blocks = vec![block(paragraph(&words(0..700)))];
+        blocks.extend(lines(3));
+        let doc = columns(blocks, 2, sizes, false);
+        let pages = layout(&doc).unwrap();
+        let label = format!("{sizes:?}");
+        assert_eq!(pages.len(), 2, "{label}");
+        check(&pages[1], 2, 6. * LINE, &label);
+
+        let mut edit = EditSession::from_document(doc);
+        let mut engine = DocumentLayout::new(edit.document(), true).unwrap();
+        engine.ensure_all(edit.document()).unwrap();
+        for (step, at) in [(3, 0), (0, 3_600), (1, 4), (0, 10)]
+            .map(|(block, offset)| DocPos::new(block, offset))
+            .into_iter()
+            .enumerate()
+        {
+            let more = "library reading evening ".repeat(4);
+            edit.insert_text(at, &more, None, false).unwrap();
+            engine
+                .apply_edit(edit.document(), edit.last_change(), 0)
+                .unwrap();
+            engine.ensure_all(edit.document()).unwrap();
+            let (fresh, lines) = layout_for_editing(edit.document()).unwrap();
+            assert!(engine.pages() == fresh, "{label}, step {step}");
+            assert_eq!(engine.all_lines(), lines, "{label}, step {step}");
+        }
+    }
+}
+
+/// Every line fits in its column, and those in the wider of the two use it.
+fn check_widths(pages: &[Page], sizes: &[(f32, f32); 2], label: &str) {
+    let mut widest = [0f32; 2];
+    for l in pages.iter().flat_map(|p| &p.lines) {
+        if l.column.1 == 2 {
+            assert!(l.line.width <= l.column.3 + 8., "{label}: {}", l.line.width);
+            widest[l.column.0] = widest[l.column.0].max(l.line.width);
+        }
+    }
+    let wide = usize::from(sizes[1].0 > sizes[0].0);
+    assert!(widest[wide] > 160., "{label}: {widest:?}");
+}
+/// The lines of the first block cover its text from start to end.
+fn check_source(doc: &Document, label: &str) {
+    let Block::Paragraph(p) = &doc.blocks[0] else {
+        panic!("{label}")
+    };
+    let source: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+    let (pages, lines) = layout_for_editing(doc).unwrap();
+    let mut end = 0;
+    for l in lines.iter().filter(|l| l.block == 0) {
+        let line = &pages[l.page].lines[l.line].line;
+        assert_eq!(line.range.start, end, "{label}");
+        end = line.range.end;
+        let inside = |byte: usize| byte >= line.range.start && byte <= line.range.end;
+        assert!(line.carets.iter().all(|c| inside(c.byte)), "{label}");
+        assert!(line.glyphs.iter().all(|g| inside(g.byte)), "{label}");
+        assert!(source.get(line.range.clone()).is_some(), "{label}");
+    }
+    assert_eq!(end, source.len(), "{label}");
+}
+
+#[test]
+fn a_paragraph_with_pictures_goes_on_in_a_column_of_another_width() {
+    let picture = |width: f32| {
+        let mut object = run("\u{fffc}");
+        object.picture = Some(Picture {
+            width,
+            height: 40.,
+            source: "word/media/a.png".into(),
+            ..Default::default()
+        });
+        object
+    };
+    for sizes in UNEVEN {
+        let mut p = paragraph(&words(0..60));
+        p.runs.push(picture(120.));
+        p.runs.push(run(&words(60..200)));
+        p.runs.push(picture(200.));
+        p.runs.push(run(&words(200..260)));
+        let doc = columns(vec![block(p)], 2, &sizes, false);
+        let label = format!("{sizes:?}");
+        let pages = layout(&doc).unwrap();
+        assert_eq!(pages.len(), 1, "{label}");
+        check(&pages[0], 2, 7. * LINE, &label);
+        check_widths(&pages, &sizes, &label);
+        let shown = bare(&pages[0].text).replace('\u{fffc}', "");
+        assert_eq!(shown, bare(&words(0..260)) + "BELOW", "{label}");
+        let drawn: Vec<_> = pages[0]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Image(r, _) => Some(*r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn.len(), 2, "{label}");
+        for r in drawn {
+            let within = |l: &TextLine| {
+                l.column.1 == 2
+                    && r.x >= l.column.2 - 0.5
+                    && r.x + r.w <= l.column.2 + l.column.3 + 0.5
+            };
+            assert!(pages[0].lines.iter().any(within), "{label}: {r:?}");
+        }
+        check_source(&doc, &label);
+    }
+}
+
+#[test]
+fn a_paragraph_with_page_numbers_goes_on_in_a_column_of_another_width() {
+    let field = |kind| {
+        let mut run = run("1");
+        run.format.field = Some(kind);
+        run
+    };
+    for sizes in UNEVEN {
+        let mut hidden = run("HIDDEN");
+        hidden.format.hidden = true;
+        let mut p = paragraph(&(words(0..30) + "page["));
+        p.runs.push(field(PageField::Page));
+        p.runs.push(run("] "));
+        p.runs.push(hidden);
+        p.runs.push(run(&(words(30..200) + "of[")));
+        p.runs.push(field(PageField::NumPages));
+        p.runs.push(run(&("] ".to_owned() + &words(200..260))));
+        let expected = words(0..30) + "page[1]" + &words(30..200) + "of[1]" + &words(200..260);
+        let doc = columns(vec![block(p)], 2, &sizes, false);
+        let label = format!("{sizes:?}");
+        let pages = layout(&doc).unwrap();
+        assert_eq!(pages.len(), 1, "{label}");
+        check(&pages[0], 2, 6. * LINE, &label);
+        check_widths(&pages, &sizes, &label);
+        assert_eq!(bare(&pages[0].text), bare(&expected) + "BELOW", "{label}");
+        check_source(&doc, &label);
+    }
+}
+
+/// The number of the next page can be longer than that of the page the first
+/// lines are on. The text goes on after the last of them all the same.
+#[test]
+fn a_paragraph_goes_on_after_page_nine_where_it_stopped() {
+    for sizes in UNEVEN {
+        let mut blocks = vec![];
+        for _ in 0..8 {
+            blocks.extend([text("before"), Block::Break]);
+        }
+        let mut p = paragraph("");
+        for i in 0..60 {
+            p.runs.push(run(&(words(i * 11..i * 11 + 11) + "p")));
+            let mut number = run("1");
+            number.format.field = Some(PageField::Page);
+            p.runs.push(number);
+            p.runs.push(run(" "));
+        }
+        blocks.push(block(p));
+        let pages = layout(&columns(blocks, 2, &sizes, false)).unwrap();
+        let label = format!("{sizes:?}");
+        assert_eq!(pages.len(), 10, "{label}");
+        check_widths(&pages, &sizes, &label);
+        let shown = bare(&all_text(&pages[8..]));
+        let numbered = bare(&pages[8].text).matches("p9").count();
+        assert!(numbered > 10 && numbered < 60, "{label}: {numbered}");
+        let expected: String = (0..60)
+            .map(|i| {
+                let page = if i < numbered { 9 } else { 10 };
+                bare(&words(i * 11..i * 11 + 11)) + &format!("p{page}")
+            })
+            .collect();
+        assert_eq!(shown, expected + "BELOW", "{label}");
+    }
+}
+
+/// Trying columns out is not work of the document that a limit stops.
+#[test]
+fn a_thousand_balanced_sections_with_notes_are_laid_out() {
+    const COUNT: usize = 1_000;
+    let mut doc = columns(vec![text("first")], 2, &[], false);
+    let (_, section) = doc.sections.remove(0);
+    let mut below = doc.section.clone();
+    below.continuous = true;
+    doc.blocks.clear();
+    for i in 0..COUNT {
+        let id = format!("f{i}");
+        let mut noted = paragraph("noted");
+        let mut mark = run("1");
+        mark.format.note = Some(id.as_str().into());
+        noted.runs.push(mark);
+        doc.blocks.push(block(noted));
+        doc.blocks.extend(lines(23));
+        doc.sections.push((doc.blocks.len(), section.clone()));
+        doc.blocks.push(text("BELOW"));
+        if i + 1 < COUNT {
+            doc.sections.push((doc.blocks.len(), below.clone()));
+        }
+        let mut note = paragraph(&"library reading evening branch ".repeat(22));
+        note.format.note = Some(id.as_str().into());
+        doc.footnotes.push(note);
+    }
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages[0].truncation, TruncationKind::None);
+    assert_eq!(pages.len(), COUNT);
+    for i in [0, COUNT / 2, COUNT - 1] {
+        let below = pages[i]
+            .lines
+            .iter()
+            .find(|l| shown(&pages[i], l) == "BELOW");
+        let below = below.unwrap().bounds.y;
+        assert!(below < pages[i].height / 2., "page {i}: {below}");
+    }
 }
