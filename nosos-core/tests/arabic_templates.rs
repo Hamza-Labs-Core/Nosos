@@ -64,7 +64,7 @@ fn with(package: &[u8], parts: &[(&str, String)]) -> Vec<u8> {
     let mut new = zip::ZipWriter::new(Cursor::new(vec![]));
     for i in 0..old.len() {
         let mut entry = old.by_index(i).unwrap();
-        let name = entry.name().to_owned();
+        let name = entry.name().unwrap().into_owned();
         let mut data = vec![];
         match parts.iter().find(|(part, _)| *part == name) {
             Some((_, other)) => data.extend_from_slice(other.as_bytes()),
