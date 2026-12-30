@@ -158,10 +158,12 @@ fn twenty_thousand_open_document_paragraphs_open_edit_and_save() {
 fn a_new_file_of_dense_paragraphs_can_be_written() {
     let mut doc = parse(&word(20_000, dense)).unwrap();
     doc.origin = None;
-    let saved = write_docx(&doc).unwrap();
-    let again = parse(&saved).unwrap();
-    assert!(!again.incomplete());
-    assert_eq!(again.blocks.len(), 20_000);
+    for save in [write_docx, write_odt] {
+        let saved = save(&doc).unwrap();
+        let again = parse(&saved).unwrap();
+        assert!(!again.incomplete());
+        assert_eq!(again.blocks.len(), 20_000);
+    }
 }
 
 fn run(text: String) -> Run {

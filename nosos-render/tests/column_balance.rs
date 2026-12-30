@@ -687,3 +687,157 @@ fn a_thousand_balanced_sections_with_notes_are_laid_out() {
         assert!(below < pages[i].height / 2., "page {i}: {below}");
     }
 }
+
+/// Only the last page has columns to balance, however many there are before it.
+#[test]
+fn a_paragraph_of_many_pages_fills_all_but_the_last() {
+    let text = words(0..14_000);
+    let doc = columns(vec![block(paragraph(&text))], 2, &[], false);
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages[0].truncation, TruncationKind::None);
+    let (last, full) = pages.split_last().unwrap();
+    assert!(full.len() > 20, "{} pages", pages.len());
+    for (i, page) in full.iter().enumerate() {
+        for end in bottoms(page, 2) {
+            let foot = page.height - 72.;
+            assert!(end > foot - 2. * LINE && end <= foot + 0.1, "{i}: {end}");
+        }
+    }
+    check(last, 2, 2. * LINE, "last page");
+    assert_eq!(bare(&all_text(&pages)), bare(&text) + "BELOW");
+}
+
+/// A note of words that no other text has.
+fn note(id: &str, count: usize) -> Paragraph {
+    let text: String = (0..count).map(|i| format!("n{i}y ")).collect();
+    let mut note = paragraph(&text);
+    note.format.note = Some(id.into());
+    note
+}
+fn mark(id: &str) -> Run {
+    let mut mark = run("*");
+    mark.format.note = Some(id.into());
+    mark
+}
+
+#[test]
+fn a_line_that_goes_to_the_next_column_with_its_note_is_broken_for_it() {
+    const COUNT: usize = 760;
+    let text = words(0..COUNT);
+    let note_text = bare(&note("f1", 60).runs[0].text);
+    for sizes in UNEVEN {
+        let plain = columns(vec![block(paragraph(&text))], 2, &sizes, false);
+        let plain = layout(&plain).unwrap();
+        // The words of the last four lines of the first column.
+        let first: Vec<_> = plain[0]
+            .lines
+            .iter()
+            .filter(|l| l.column.0 == 0 && l.column.1 == 2)
+            .map(|l| l.line.range.clone())
+            .collect();
+        let before = |byte: usize| text[..byte].split_whitespace().count();
+        let from = before(first[first.len() - 4].start);
+        let to = before(first[first.len() - 1].end);
+        assert!(to > from + 4);
+        for at in from..to {
+            let start = format!("{}w{at}x", words(0..at));
+            let offset = start.len();
+            let mut p = paragraph(&start);
+            p.runs.push(mark("f1"));
+            p.runs.push(run(&format!(" {}", words(at + 1..COUNT))));
+            let expected: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+            let mut doc = columns(vec![block(p)], 2, &sizes, false);
+            doc.footnotes.push(note("f1", 60));
+            let pages = layout(&doc).unwrap();
+            let label = format!("{sizes:?}, word {at}");
+
+            let page = &pages[0];
+            let (body, others): (Vec<_>, Vec<_>) = page.lines.iter().partition(|l| l.column.1 == 2);
+            let holds = |l: &&&TextLine| l.line.range.contains(&offset);
+            let marked = body.iter().find(holds).expect("the mark is on the page");
+            assert_eq!(marked.column.0, 1, "{label}");
+            for l in &body {
+                assert!(l.line.width <= l.column.3 + 8., "{label}");
+            }
+            let (_, _, left, width) = marked.column;
+            let second: Vec<_> = body.iter().filter(|l| l.column.0 == 1).collect();
+            let widest = others.iter().map(|l| l.line.width).fold(0., f32::max);
+            assert!(!others.is_empty() && widest <= width + 8., "{label}");
+            if width > 200. {
+                assert!(widest > 160., "{label}: the note takes {widest}");
+                let top = second[0].line.width;
+                assert!(top > 160., "{label}: the first line takes {top}");
+            }
+            let top = others.iter().map(|l| l.bounds.y).fold(f32::MAX, f32::min);
+            for l in &others {
+                assert!(shown(page, l).starts_with('n'), "{label}");
+                assert!(l.bounds.x >= left - 0.5, "{label}");
+            }
+            for l in &second {
+                assert!(l.bounds.y + l.bounds.h <= top + 0.5, "{label}");
+            }
+
+            let all = bare(&all_text(&pages));
+            assert_eq!(all.matches(&note_text).count(), 1, "{label}");
+            let all = all.replace(&note_text, "");
+            assert_eq!(all, bare(&expected) + "BELOW", "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_line_that_goes_to_the_next_page_with_its_note_has_the_number_of_it() {
+    let segment = |i: usize| words(i * 11..i * 11 + 11) + "p";
+    let document = |sizes: &[(f32, f32)], noted: Option<usize>| {
+        let mut blocks = vec![];
+        for _ in 0..8 {
+            blocks.extend([text("before"), Block::Break]);
+        }
+        let mut p = paragraph("");
+        for i in 0..60 {
+            p.runs.push(run(&segment(i)));
+            let mut number = run("1");
+            number.format.field = Some(PageField::Page);
+            p.runs.push(number);
+            if noted == Some(i) {
+                p.runs.push(mark("f1"));
+            }
+            p.runs.push(run(" "));
+        }
+        blocks.push(block(p));
+        let mut doc = columns(blocks, 2, sizes, false);
+        if noted.is_some() {
+            doc.footnotes.push(note("f1", 90));
+        }
+        doc
+    };
+    let note_text = bare(&note("f1", 90).runs[0].text);
+    let all_sizes: [&[(f32, f32)]; 3] = [&[], &UNEVEN[0], &UNEVEN[1]];
+    for sizes in all_sizes {
+        let plain = layout(&document(sizes, None)).unwrap();
+        let on_nine = bare(&plain[8].text).matches("p9").count();
+        assert!(on_nine > 10 && on_nine < 60, "{on_nine}");
+        for noted in on_nine - 2..on_nine {
+            let pages = layout(&document(sizes, Some(noted))).unwrap();
+            let label = format!("{sizes:?}, note at {noted}");
+            assert_eq!(pages.len(), 10, "{label}");
+            assert!(!bare(&pages[8].text).contains(&note_text), "{label}");
+            assert!(bare(&pages[9].text).contains(&note_text), "{label}");
+            let expected: String = (0..60)
+                .map(|i| {
+                    let page = if i < noted { "9" } else { "10" };
+                    let star = if i == noted { "*" } else { "" };
+                    bare(&segment(i)) + page + star
+                })
+                .collect();
+            let all = bare(&all_text(&pages[8..])).replace(&note_text, "");
+            assert_eq!(all, expected + "BELOW", "{label}");
+            // What is left is balanced above the note.
+            let ends = bottoms(&pages[9], 2);
+            assert!(
+                ends[0] > 0. && ends[1] > 0. && (ends[0] - ends[1]).abs() <= 6. * LINE,
+                "{label}: {ends:?}"
+            );
+        }
+    }
+}

@@ -128,7 +128,7 @@ impl<'a> Pager<'a> {
     /// Whether this page has columns to balance that were not looked at yet.
     /// They are looked at once, before the first block that begins in the
     /// first of them.
-    fn untried(&self) -> bool {
+    pub(super) fn untried(&self) -> bool {
         self.trial.is_none()
             && self.columns.len() > 1
             && self.column == 0
