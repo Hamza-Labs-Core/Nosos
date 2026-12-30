@@ -1115,8 +1115,36 @@ fn tracked_changes_even_without_text_are_not_flattened_on_save() {
             .unwrap();
         let saved = parse(&write::write_docx(edit.document()).unwrap()).unwrap();
         assert!(saved.has_revisions, "{revision}");
-        // A file of its own cannot hold it, and is refused.
+        // A file of its own holds it too.
         d.origin = None;
-        assert_eq!(write::write_docx(&d), Err(write::REVISION_SAVE_ERROR));
+        let anew = parse(&write::write_docx(&d).unwrap()).unwrap();
+        assert!(anew.has_revisions, "{revision}");
+    }
+}
+
+#[test]
+fn a_review_written_anew_is_laid_out_the_same_in_every_view() {
+    use nosos_core::review::{Review, View};
+    let text = r#"<w:p><w:r><w:t xml:space="preserve">Kept </w:t></w:r><w:ins w:id="1" w:author="A"><w:r><w:t xml:space="preserve">added </w:t></w:r></w:ins><w:del w:id="2" w:author="B"><w:r><w:delText xml:space="preserve">removed </w:delText></w:r></w:del><w:r><w:rPr><w:b/><w:rPrChange w:id="3" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r></w:p>"#;
+    let old = parse(&doc(text)).unwrap();
+    let mut anew = old.clone();
+    anew.origin = None;
+    let anew = parse(&write::write_docx(&anew).unwrap()).unwrap();
+    for (view, shown) in [
+        (View::All, "Kept added removed bold"),
+        (View::Simple, "Kept added bold"),
+        (View::Final, "Kept added bold"),
+        (View::Original, "Kept removed bold"),
+    ] {
+        for d in [&old, &anew] {
+            let review = Review::new(d, view);
+            assert_eq!(review.entries.len(), 3, "{view:?}");
+            let p = first_para(&review.document);
+            let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(text, shown, "{view:?}");
+            let bold = p.runs.last().unwrap().format.bold;
+            assert_eq!(bold, view != View::Original, "{view:?}");
+            assert_eq!(layout(&review.document).unwrap().len(), 1);
+        }
     }
 }

@@ -985,3 +985,34 @@ fn bilingual_review_keyboard_and_accessibility_actions() {
         ui.hide().unwrap();
     }
 }
+
+#[test]
+fn a_review_without_a_word_package_is_saved_in_both_languages() {
+    i_slint_backend_testing::init_no_event_loop();
+    for rtl in [false, true] {
+        let mut session = EditSession::new_blank(rtl);
+        session
+            .insert_text(Default::default(), "text", None, false)
+            .unwrap();
+        session.set_tracking(true).unwrap();
+        session
+            .insert_text(Default::default(), "new ", None, false)
+            .unwrap();
+        let mut doc = session.document().clone();
+        doc.origin = None;
+        let ui = EditorWindow::new().unwrap();
+        let _editor = EditorController::new(EditSession::from_document(doc), None)
+            .unwrap()
+            .attach(&ui);
+        ui.set_ui_rtl(rtl);
+        let name = format!("nosos-review-save-{}-{rtl}.docx", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        ui.invoke_dispatch("write".into(), path.to_string_lossy().as_ref().into());
+        assert_eq!(ui.get_dialog(), "", "{}", ui.get_notice());
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let saved = EditSession::open(&bytes).unwrap();
+        assert!(saved.document().has_revisions && saved.document().track_changes);
+        assert_eq!(saved.full_text(), "new text");
+    }
+}

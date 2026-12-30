@@ -4250,15 +4250,10 @@ mod tests {
         let comment_doc = crate::parse(&comment_bytes).unwrap();
         assert!(!comment_doc.has_revisions);
         assert!(write_docx(&comment_doc).unwrap() == comment_bytes);
-        let err = write_new(&comment_doc).unwrap_err();
-        assert_ne!(
-            err, REVISION_SAVE_ERROR,
-            "commented doc without revisions must not return REVISION_SAVE_ERROR"
-        );
-        assert!(
-            err.contains("comments"),
-            "expected comments error, got: {err}"
-        );
+        let anew = write_new(&comment_doc).unwrap();
+        let reopened = crate::parse(&anew).unwrap();
+        assert_eq!(reopened.comments.len(), 1);
+        assert!(saved_part(&anew, "word/comments.xml").contains("Note"));
 
         // 3. Programmatic Document with Change::Comment on a body run and empty doc.comments
         //    must still be rejected by the comments guard rather than silently losing metadata.
