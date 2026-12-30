@@ -169,7 +169,9 @@ pub(super) fn paragraph_break(edit: &mut EditSession, pos: DocPos, split: bool) 
             // around that node is around the place too, and not the node itself:
             // a range ends after the closing tag.
             let at = p.descendants().skip(1).find(|n| {
-                let own = n.range();
+                let own = text_range(raw, *n)
+                    .filter(|_| n.is_text())
+                    .unwrap_or_else(|| n.range());
                 (n.is_text() && own.start <= range.start && range.end <= own.end)
                     || (range.is_empty() && (own.start == range.start || own.end == range.start))
             });
@@ -198,6 +200,13 @@ pub(super) fn paragraph_break(edit: &mut EditSession, pos: DocPos, split: bool) 
                 .next_sibling_element()
                 .filter(|n| name(*n) == name(p))
                 .ok_or(BAD)?;
+            // An end that was added cannot be deleted before that is decided:
+            // the marks of the two changes would be in each other.
+            let scopes = mark_scopes(body);
+            let added = |n| matches!(mark(&scopes, n), Some((MarkScope::ParagraphBreak, true)));
+            if open_before(body, next, &scopes) > 0 || p.descendants().any(added) {
+                return Err(BAD);
+            }
             let own = &raw[p.range()];
             let other = &raw[next.range()];
             let style = attribute_value(attribute(next, "style-name"));
@@ -389,14 +398,19 @@ fn open_before(body: Node<'_>, p: Node<'_>, scopes: &HashMap<&str, MarkScope>) -
         .take_while(|n| n.range().start < p.range().start)
         .fold(0, |open, n| still_open(open, mark(scopes, n)))
 }
-/// Where a text ends in the file. The range of one with CDATA in it can end
-/// before that.
-fn text_end(raw: &str, t: Node<'_>) -> Option<usize> {
-    if let Some(next) = t.next_sibling() {
-        return Some(next.range().start);
-    }
-    let own = t.parent()?.range();
-    Some(own.start + raw[own].rfind("</")?)
+/// Where a text is in the file. The reader joins text and CDATA beside it to
+/// one node, whose own range is only that of the first piece.
+fn text_range(raw: &str, t: Node<'_>) -> Option<Range<usize>> {
+    let start = t.range().start;
+    let end = if let Some(next) = t.next_sibling() {
+        next.range().start
+    } else {
+        // The last tag of the parent is the one that closes it, whatever is in
+        // the text.
+        let own = t.parent()?.range();
+        own.start + raw[own].rfind("</")?
+    };
+    (start <= end).then_some(start..end)
 }
 /// Change the text of a range. A place between two characters is outside of the
 /// changes and comments that end or start there. With `apart`, it cannot be in
@@ -473,9 +487,10 @@ fn replace(
         }
         let text = t.text().unwrap_or("");
         let end = offset + text.len();
+        let span = text_range(raw, t).ok_or(BAD)?;
         if a == b && a.offset == end {
             // A mark after this text can end what the text is in.
-            place = Some(text_end(raw, t).ok_or(BAD)?);
+            place = Some(span.end);
         } else if offset <= a.offset && b.offset <= end {
             if apart && open > 0 {
                 return Err(BAD);
@@ -483,12 +498,11 @@ fn replace(
             let lo = a.offset - offset;
             let hi = b.offset - offset;
             let mid = text.get(lo..hi).ok_or(BAD)?;
-            if &raw[t.range()] == text {
-                let at = t.range().start;
-                return Ok((at + lo..at + hi, make(mid)));
+            if &raw[span.start..span.end] == text {
+                return Ok((span.start + lo..span.start + hi, make(mid)));
             }
             return Ok((
-                t.range(),
+                span,
                 escaped(&text[..lo]) + &make(mid) + &escaped(&text[hi..]),
             ));
         }
@@ -643,7 +657,12 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
                 if t.range().start < skip_until {
                     continue;
                 }
-                open = still_open(open, mark(&scopes, t));
+                let mark = mark(&scopes, t);
+                // Neither mark of an insertion is among the deleted words.
+                if a.offset < offset && matches!(mark, Some((MarkScope::Insertion, _))) {
+                    return Err(BAD);
+                }
+                open = still_open(open, mark);
                 if let Some(size) = opaque_size(body, parts, t)? {
                     skip_until = t.range().end;
                     // A deleted break has no text, and still ends the words
@@ -670,8 +689,9 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
                 if mid.is_empty() {
                     continue;
                 }
-                // One insertion is not put in another.
-                if open > 0 && !inserted.is_empty() {
+                // No change is put in an insertion: rejecting that one takes
+                // out all that is between its marks.
+                if open > 0 {
                     return Err(BAD);
                 }
                 let key = format!("{id}del{}", edits.len());
@@ -684,8 +704,13 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
                     escaped(mid)
                 );
                 let marker = format!(r#"<text:change {NS} text:change-id="{key}"/>"#);
+                let span = if t.is_text() {
+                    text_range(raw, t).ok_or(BAD)?
+                } else {
+                    t.range()
+                };
                 edits.push((
-                    t.range(),
+                    span,
                     escaped(&text[..lo]) + &inserted + &marker + &escaped(&text[hi..]),
                 ));
                 inserted.clear();
