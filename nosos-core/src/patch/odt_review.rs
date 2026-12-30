@@ -159,22 +159,20 @@ pub(super) fn paragraph_break(edit: &mut EditSession, pos: DocPos, split: bool) 
         let id = fresh(body);
         let (boundary, kind, payload) = if split {
             let marker = format!(r#"<text:change-start {NS} text:change-id="{id}"/>"#);
-            let (range, content) = replace(body, parts, raw, DocRange::collapsed(pos), |_| {
-                marker.clone()
-            })?;
+            let (range, content) =
+                replace(body, parts, raw, DocRange::collapsed(pos), true, |_| {
+                    marker.clone()
+                })?;
             let mut close = String::new();
             let mut open = String::new();
-            // The place is in a text, or before an element.
-            let at = p
-                .descendants()
-                .find(|n| {
-                    n.is_text() && n.range().start <= range.start && range.end <= n.range().end
-                })
-                .or_else(|| {
-                    p.descendants()
-                        .skip(1)
-                        .find(|n| range.is_empty() && n.range().start == range.start)
-                });
+            // The place is in a text, or right before or after a node. What is
+            // around that node is around the place too, and not the node itself:
+            // a range ends after the closing tag.
+            let at = p.descendants().skip(1).find(|n| {
+                let own = n.range();
+                (n.is_text() && own.start <= range.start && range.end <= own.end)
+                    || (range.is_empty() && (own.start == range.start || own.end == range.start))
+            });
             if let Some(t) = at {
                 for wrapper in t.ancestors().skip(1).take_while(|n| *n != p) {
                     if !matches!(name(wrapper), "span" | "a") {
@@ -334,11 +332,81 @@ fn opaque_size(body: Node<'_>, parts: &Parts, t: Node<'_>) -> Result<Option<usiz
 fn overlaps(a: DocPos, b: DocPos, offset: usize, size: usize) -> bool {
     size > 0 && a.offset < offset + size && offset < b.offset
 }
+/// What the two marks of a change are around.
+#[derive(Clone, Copy)]
+enum MarkScope {
+    /// Words that were added.
+    Insertion,
+    /// Words with a new look.
+    Look,
+    /// The end of a paragraph. The marks are the last thing in it and the first
+    /// in the next one.
+    ParagraphBreak,
+    /// All that is in a paragraph with a new look.
+    ParagraphLook,
+}
+fn mark_scopes<'a>(body: Node<'a>) -> HashMap<&'a str, MarkScope> {
+    let regions = find(body, "tracked-changes");
+    let regions = regions.into_iter().flat_map(|n| n.children());
+    regions
+        .filter(|n| name(*n) == "changed-region")
+        .map(|n| {
+            let scope = if attribute(n, "paragraph-break") == "true" {
+                MarkScope::ParagraphBreak
+            } else if attribute(n, "scope") == "paragraph" {
+                MarkScope::ParagraphLook
+            } else if find(n, "insertion").is_some() {
+                MarkScope::Insertion
+            } else {
+                MarkScope::Look
+            };
+            (attribute(n, "id"), scope)
+        })
+        .collect()
+}
+/// The scope of a mark, and whether it is the first of the two.
+fn mark(scopes: &HashMap<&str, MarkScope>, n: Node<'_>) -> Option<(MarkScope, bool)> {
+    let first = match name(n) {
+        "change-start" => true,
+        "change-end" => false,
+        _ => return None,
+    };
+    // The reader passes over a mark of no change.
+    let scope = scopes.get(attribute(n, "change-id")).copied();
+    Some((scope.unwrap_or(MarkScope::Look), first))
+}
+/// How many insertions are open after this node, from how many before it.
+fn still_open(open: usize, mark: Option<(MarkScope, bool)>) -> usize {
+    match mark {
+        Some((MarkScope::Insertion, true)) => open + 1,
+        Some((MarkScope::Insertion, false)) => open.saturating_sub(1),
+        _ => open,
+    }
+}
+/// How many insertions that started in other paragraphs are open in this one.
+fn open_before(body: Node<'_>, p: Node<'_>, scopes: &HashMap<&str, MarkScope>) -> usize {
+    body.descendants()
+        .take_while(|n| n.range().start < p.range().start)
+        .fold(0, |open, n| still_open(open, mark(scopes, n)))
+}
+/// Where a text ends in the file. The range of one with CDATA in it can end
+/// before that.
+fn text_end(raw: &str, t: Node<'_>) -> Option<usize> {
+    if let Some(next) = t.next_sibling() {
+        return Some(next.range().start);
+    }
+    let own = t.parent()?.range();
+    Some(own.start + raw[own].rfind("</")?)
+}
+/// Change the text of a range. A place between two characters is outside of the
+/// changes and comments that end or start there. With `apart`, it cannot be in
+/// a tracked insertion either.
 fn replace(
     body: Node<'_>,
     parts: &Parts,
     raw: &str,
     range: DocRange,
+    apart: bool,
     make: impl FnOnce(&str) -> String,
 ) -> Result<(Range<usize>, String)> {
     let (a, b) = range.ordered();
@@ -346,24 +414,49 @@ fn replace(
         return Err(BAD);
     }
     let p = paragraph(body, a.block)?;
+    let scopes = mark_scopes(body);
+    let mut open = open_before(body, p, &scopes);
+    // The last place found for a range of no text. It is always beside a node,
+    // so that no tag is cut.
+    let mut place = None;
     let mut offset = 0;
     let mut skip_until = 0;
     for t in p.descendants().skip(1) {
         if t.range().start < skip_until {
             continue;
         }
+        let here = a == b && a.offset == offset;
+        let mark = mark(&scopes, t);
+        if let Some((scope, first)) = mark {
+            let before = match scope {
+                MarkScope::Insertion | MarkScope::Look | MarkScope::ParagraphBreak => first,
+                MarkScope::ParagraphLook => !first,
+            };
+            if here && before {
+                place.get_or_insert(t.range().start);
+                break;
+            }
+            open = still_open(open, mark);
+            if here && matches!(scope, MarkScope::Insertion | MarkScope::Look) {
+                place = Some(t.range().end);
+            }
+            continue;
+        }
+        if here && name(t) == "annotation-end" {
+            place = Some(t.range().end);
+            continue;
+        }
         let whole = if let Some(text) = blank(t) {
             Some((text.len(), true))
         } else {
-            // What has no text is no place: a mark of a change stays the first
-            // in its paragraph.
+            // Nothing is put before what has no text, but for a deletion.
             opaque_size(body, parts, t)?.map(|size| (size, size > 0 || name(t) == "change"))
         };
-        if let Some((size, place)) = whole {
+        if let Some((size, stops)) = whole {
             skip_until = t.range().end;
-            if place && a == b && a.offset == offset {
-                let at = t.range().start;
-                return Ok((at..at, make("")));
+            if here && stops {
+                place.get_or_insert(t.range().start);
+                break;
             }
             if overlaps(a, b, offset, size) {
                 return Err(BAD);
@@ -374,8 +467,19 @@ fn replace(
         if !t.is_text() {
             continue;
         }
+        if here {
+            place.get_or_insert(t.range().start);
+            break;
+        }
         let text = t.text().unwrap_or("");
-        if offset <= a.offset && b.offset <= offset + text.len() {
+        let end = offset + text.len();
+        if a == b && a.offset == end {
+            // A mark after this text can end what the text is in.
+            place = Some(text_end(raw, t).ok_or(BAD)?);
+        } else if offset <= a.offset && b.offset <= end {
+            if apart && open > 0 {
+                return Err(BAD);
+            }
             let lo = a.offset - offset;
             let hi = b.offset - offset;
             let mid = text.get(lo..hi).ok_or(BAD)?;
@@ -388,17 +492,17 @@ fn replace(
                 escaped(&text[..lo]) + &make(mid) + &escaped(&text[hi..]),
             ));
         }
-        offset += text.len()
+        offset = end
     }
-    if a.offset == offset && a == b {
-        let own = &raw[p.range()];
-        if let Some(i) = own.rfind("</") {
-            let at = p.range().start + i;
-            return Ok((at..at, make("")));
-        }
-        return Ok((p.range(), start_tag(own) + &make("") + &end_tag(own)));
+    if a.offset != offset || a != b || (apart && open > 0) {
+        return Err(BAD);
     }
-    Err(BAD)
+    let own = &raw[p.range()];
+    let last = own.rfind("</").map(|i| p.range().start + i);
+    if let Some(at) = place.or(last) {
+        return Ok((at..at, make("")));
+    }
+    Ok((p.range(), start_tag(own) + &make("") + &end_tag(own)))
 }
 pub(super) fn comment(
     edit: &mut EditSession,
@@ -423,7 +527,7 @@ pub(super) fn comment(
             )
         };
         if action == "add" {
-            return Ok(vec![replace(body, parts, raw, range, |mid| {
+            return Ok(vec![replace(body, parts, raw, range, false, |mid| {
                 format!(
                     r#"{}{}<office:annotation-end {NS} office:name="{id}"/>"#,
                     note(""),
@@ -525,9 +629,11 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
             );
         }
         if a == b {
-            edits.push(replace(body, parts, raw, range, |_| inserted)?);
+            edits.push(replace(body, parts, raw, range, true, |_| inserted)?);
         } else {
             let p = paragraph(body, a.block)?;
+            let scopes = mark_scopes(body);
+            let mut open = open_before(body, p, &scopes);
             let mut offset = 0;
             let mut skip_until = 0;
             for t in p.descendants().skip(1) {
@@ -537,6 +643,7 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
                 if t.range().start < skip_until {
                     continue;
                 }
+                open = still_open(open, mark(&scopes, t));
                 if let Some(size) = opaque_size(body, parts, t)? {
                     skip_until = t.range().end;
                     // A deleted break has no text, and still ends the words
@@ -562,6 +669,10 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
                 let mid = text.get(lo..hi).ok_or(BAD)?;
                 if mid.is_empty() {
                     continue;
+                }
+                // One insertion is not put in another.
+                if open > 0 && !inserted.is_empty() {
+                    return Err(BAD);
                 }
                 let key = format!("{id}del{}", edits.len());
                 if raw.contains(&key) {
@@ -816,7 +927,7 @@ pub(crate) fn format(
                 edits.push((last..last, end));
             } else {
                 let selection = DocRange::new(DocPos::new(i, lo), DocPos::new(i, hi));
-                edits.push(replace(body, parts, raw, selection, |mid| {
+                edits.push(replace(body, parts, raw, selection, false, |mid| {
                     format!(
                         r#"{start}<text:span {NS} text:style-name="{id}">{}</text:span>{end}"#,
                         escaped(mid)
