@@ -45,8 +45,8 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 /// Maximum single XML part size (matches `package.rs` 24 MiB cap).
 pub(crate) const MAX_XML_ENTRY_BYTES: usize = 24 * 1024 * 1024;
-/// Maximum XML nodes per part (safely under `package.rs`'s 891,808-node cap).
-pub(crate) const MAX_XML_NODES: u32 = 880_000;
+/// Maximum XML nodes per part (safely under `package.rs`'s 2,991,808-node cap).
+pub(crate) const MAX_XML_NODES: u32 = 2_980_000;
 /// Safe expansion-ratio ceiling below `package.rs`'s 200× bomb cap.
 pub(crate) const MAX_SAFE_RATIO: u64 = 150;
 
@@ -2277,7 +2277,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     } else {
         candidate
     };
-    // Validate full reader compatibility (including package.rs bounded_xml 56 MiB budget) before returning.
+    // Validate full reader compatibility (including package.rs bounded_xml memory budget) before returning.
     let reopened = crate::parse(&final_bytes)?;
     if reopened.truncated {
         return Err("serialized docx exceeds reader budgets");
@@ -3832,19 +3832,19 @@ mod tests {
         assert!(html.contains("<p dir=\"rtl\">"), "got: {html:?}");
         assert!(html.contains("قسم عربي"), "got: {html:?}");
 
-        // 5. XML node budget (>880_000 nodes) fails closed before emitting unreadable DOCX.
+        // 5. XML node budget (>2_980_000 nodes) fails closed before emitting unreadable DOCX.
         let mut big = EditSession::new_blank(false);
-        let chunk = "\t".repeat(100_000);
+        let chunk = "\t".repeat(120_000);
         let mut pos = DocPos::new(0, 0);
-        for i in 0..9 {
+        for i in 0..25 {
             pos = big.insert_text(pos, &chunk, None, false).unwrap();
-            if i < 8 {
+            if i < 24 {
                 pos = big.split_paragraph(pos).unwrap();
             }
         }
         assert!(
             write_docx(big.document()).is_err(),
-            "document exceeding reader 900k XML node cap must fail closed"
+            "document exceeding the reader XML node cap must fail closed"
         );
 
         // 6. No-op formatting patch must not dirty a clean session.
@@ -4157,15 +4157,15 @@ mod tests {
         let mut eq_s = EditSession::new_blank(false);
         let eq_chunk = "=".repeat(120_000);
         let mut eq_pos = DocPos::new(0, 0);
-        for i in 0..9 {
+        for i in 0..30 {
             eq_pos = eq_s.insert_text(eq_pos, &eq_chunk, None, false).unwrap();
-            if i < 8 {
+            if i < 29 {
                 eq_pos = eq_s.split_paragraph(eq_pos).unwrap();
             }
         }
         assert!(
             write_docx(eq_s.document()).is_err(),
-            "9x120k '=' exceeding 56 MiB reader attribute budget must fail closed"
+            "30x120k '=' exceeding 240 MiB reader attribute budget must fail closed"
         );
     }
 

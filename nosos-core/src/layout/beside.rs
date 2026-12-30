@@ -394,7 +394,7 @@ impl Pager<'_> {
                     self.room(top - self.y + h)?;
                 }
                 if self.pages.len() != pages {
-                    self.maybe_stop_at_clean_page()?;
+                    self.clean_page()?;
                     top = self.y + down;
                 }
             }

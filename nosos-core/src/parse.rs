@@ -1162,8 +1162,9 @@ impl<'a> TableStyle<'a> {
         }
     }
 }
-/// How much reading a document may take.
-const MOST_WORK: usize = 20_000_000;
+/// How much reading a document may take: thirty thousand paragraphs with a
+/// thousand units each, which is several lines of text with formatting.
+const MOST_WORK: usize = 30_000_000;
 #[derive(Default)]
 struct Reader<'a> {
     /// The number of the last row and of the last cell read in the main part.

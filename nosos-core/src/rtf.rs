@@ -646,7 +646,7 @@ impl Reader {
 }
 
 pub(crate) fn read(bytes: &[u8]) -> Result<Document> {
-    if bytes.len() > package::MAIN {
+    if bytes.len() > package::INPUT {
         return Err("document text exceeds size limit");
     }
     if !bytes.starts_with(b"{\\rtf1") {
@@ -859,7 +859,7 @@ impl Writer {
                 } else {
                     return Err("invalid image");
                 };
-                if data.len() > package::MAIN / 2 {
+                if data.len() > package::INPUT / 2 {
                     return Err("document work limit");
                 }
                 write!(
@@ -916,7 +916,7 @@ impl Writer {
                 escape(out, &run.text);
                 out.push('}')
             }
-            if out.len() > package::MAIN {
+            if out.len() > package::INPUT {
                 return Err("document work limit");
             }
         }
@@ -1003,7 +1003,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
     }
     out.push_str(&w.body);
     out.push('}');
-    if out.len() > package::MAIN {
+    if out.len() > package::INPUT {
         return Err("document work limit");
     }
     // A save must respect the same complexity limits as a subsequent open.
