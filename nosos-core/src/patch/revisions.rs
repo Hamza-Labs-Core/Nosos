@@ -252,7 +252,7 @@ impl EditSession {
         if self.document().track_changes == on {
             return Ok(());
         }
-        if self.document().odt_origin.is_some() {
+        if self.document().reviewed_as_odt() {
             return odt_review::tracking(self, on);
         }
         let bytes = pages::tracking(&write_docx(self.document())?, on)?;
@@ -315,7 +315,7 @@ impl EditSession {
             return Ok(pos);
         }
 
-        if self.document().odt_origin.is_some() {
+        if self.document().reviewed_as_odt() {
             return odt_review::record(self, range, text);
         }
         let bytes = body_edit(&write_docx(self.document())?, |raw, root| {
@@ -333,7 +333,7 @@ impl EditSession {
     }
     pub fn decide_changes(&mut self, index: Option<usize>, accept: bool) -> Result<()> {
         self.ensure_editable()?;
-        if self.document().odt_origin.is_some() {
+        if self.document().reviewed_as_odt() {
             return odt_review::decide(self, index, accept);
         }
         let bytes = write_docx(self.document())?;
@@ -529,7 +529,7 @@ fn set_props(raw: &str, n: Node<'_>, tag: &str, props: String) -> (Range<usize>,
 impl EditSession {
     pub(crate) fn record_break(&mut self, pos: DocPos, split: bool) -> Result<DocPos> {
         self.ensure_editable()?;
-        if self.document().odt_origin.is_some() {
+        if self.document().reviewed_as_odt() {
             return odt_review::paragraph_break(self, pos, split);
         }
         let mut doc = self.document().clone();
@@ -551,7 +551,14 @@ impl EditSession {
                 if r.children().any(|n| matches!(name(n), "ins" | "del")) {
                     return Err(UNSAFE);
                 }
-                (r.range(), append_child(raw, r, &mark))
+                // The schema wants the change before the look of the mark.
+                let own = &raw[r.range()];
+                if own.ends_with("/>") {
+                    (r.range(), append_child(raw, r, &mark))
+                } else {
+                    let at = r.range().start + start_tag(own).len();
+                    (at..at, mark)
+                }
             } else {
                 let run = format!(r#"<w:rPr xmlns:w="{ns}">{mark}</w:rPr>"#);
                 if let Some(pr) = props {

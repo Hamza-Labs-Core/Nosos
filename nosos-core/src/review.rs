@@ -18,6 +18,49 @@ pub struct Info {
     pub author: Arc<str>,
     pub date: Arc<str>,
 }
+/// What a piece of text has to do with comments, and what stands before it that
+/// has no text of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Commented {
+    /// The comments whose range the text is in, in the order they start. Pieces
+    /// of text in the same comments share it.
+    pub ids: Arc<[Arc<str>]>,
+    /// The comment this is the mark of, or the words of.
+    pub reference: Option<Arc<str>>,
+    /// The end of a paragraph that was deleted right before this text.
+    pub joined: Option<Arc<DeletedBreak>>,
+    /// The place in the source of the undrawn object that this picture is shown
+    /// for, or zero. It says nothing of comments.
+    pub preview: usize,
+    /// The undrawn object this stands for, while a file is written.
+    pub object: Option<Arc<crate::write::PreservedObject>>,
+}
+/// The deleted end of a paragraph, whose text goes on in the same paragraph
+/// until the change is rejected.
+#[derive(Clone, Debug)]
+pub struct DeletedBreak {
+    pub info: Arc<Info>,
+    /// The look of the paragraph that was joined to the one before it.
+    pub next: Arc<crate::Format>,
+}
+impl PartialEq for DeletedBreak {
+    fn eq(&self, other: &Self) -> bool {
+        self.info == other.info
+            && (Arc::ptr_eq(&self.next, &other.next)
+                || (self.next.style_id == other.next.style_id
+                    && crate::edit::formats_match(&self.next, &other.next)))
+    }
+}
+/// What a comment says beside its words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommentInfo {
+    pub author: Arc<str>,
+    pub date: Arc<str>,
+    pub initials: Arc<str>,
+    /// The comment this one answers.
+    pub parent: Option<Arc<str>>,
+    pub resolved: bool,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
     #[default]

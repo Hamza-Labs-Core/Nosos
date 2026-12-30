@@ -1564,7 +1564,7 @@ fn anchored(
     Ok(result)
 }
 
-pub(super) fn tracking(package: &[u8], enabled: bool) -> Result<Vec<u8>> {
+pub(crate) fn tracking(package: &[u8], enabled: bool) -> Result<Vec<u8>> {
     let parts = unpack(package)?;
     let path = main_path(&parts)?;
     let tree = xml(parts.get(&path).ok_or("missing document")?)?;

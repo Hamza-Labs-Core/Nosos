@@ -26,6 +26,9 @@ pub fn write_as(doc: &crate::Document, format: crate::DocumentFormat) -> crate::
     }
     .inspect_err(|error| tracing::warn!(?format, error, "a document could not be written"))
 }
+mod assess;
+mod marks;
+mod objects;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{FileStamp, CHANGED_MEANWHILE};
@@ -33,6 +36,9 @@ use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
 };
+pub use assess::{assess_save, SaveAssessment, SaveIssue, SaveRoute};
+pub(crate) use objects::collect as objects;
+pub use objects::PreservedObject;
 use std::fmt::Write as _;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
@@ -483,62 +489,118 @@ fn serializable(picture: &Picture, odt: bool) -> bool {
             .is_some_and(|d| crate::drawing::kind(d).is_some())
 }
 
-fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
-    let is_revision = |c: Option<&Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
-    if doc.has_revisions
-        || doc.any_paragraph(|p| {
-            is_revision(p.format.change.as_ref())
-                || p.runs.iter().any(|r| is_revision(r.format.change.as_ref()))
-        })
-    {
-        return Err(REVISION_SAVE_ERROR);
-    }
-    let is_comment = |c: Option<&Change>| matches!(c, Some(Change::Comment));
-    if (doc.odt_origin.is_none() && (!doc.header.is_empty() || !doc.footer.is_empty()))
+fn no_comments<T>() -> Result<T> {
+    Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable")
+}
+/// What a new Word file could not keep of `doc`, with the reason a save gives.
+fn docx_issues(doc: &Document) -> Vec<(SaveIssue, &'static str)> {
+    let mut out = vec![];
+    let mut add = |issue, check: Result<()>| {
+        if let Err(reason) = check {
+            out.push((issue, reason))
+        }
+    };
+    let odt = doc.odt_origin.is_some();
+    let parted = || marks::parted(doc).map(|_| ());
+    add(
+        SaveIssue::TrackedChanges,
+        marks::check(doc).and_then(|()| parted()),
+    );
+    if (!odt && (!doc.header.is_empty() || !doc.footer.is_empty()))
         || !doc.running.is_empty()
-        || doc.footnotes.iter().any(|p| !p.format.numbered_note)
-        || !doc.endnotes.is_empty()
-        || !doc.comments.is_empty()
-        || doc.any_paragraph(|p| {
-            is_comment(p.format.change.as_ref())
-                || p.runs.iter().any(|r| is_comment(r.format.change.as_ref()))
-        })
+        || !marks::notes_fit(doc)
     {
-        return Err(
-            "refusing lossy docx save: headers, footers, notes, or comments are not yet serializable",
-        );
+        add(SaveIssue::CommentsAndNotes, no_comments())
     }
-    if doc.odt_origin.is_some()
-        && doc.any_paragraph(|p| {
-            p.runs.iter().any(|r| {
-                r.format
-                    .link
-                    .as_deref()
-                    .is_some_and(|url| !is_safe_link(url))
-            })
-        })
+    let strange = |r: &Run| {
+        let link = r.format.link.as_deref();
+        link.is_some_and(|url| !is_safe_link(url))
+    };
+    if odt && doc.any_paragraph(|p| p.runs.iter().any(strange)) {
+        add(
+            SaveIssue::Links,
+            Err("refusing lossy docx save: unsupported OpenDocument hyperlink target"),
+        )
+    }
+    let objects =
+        || Err("refusing lossy docx save: unsupported OpenDocument objects or hidden text");
+    let pictures = || Err("refusing lossy docx save: embedded pictures are not yet serializable");
+    if odt && doc.any_paragraph(|p| p.runs.iter().any(|r| r.format.equation.is_some())) {
+        add(SaveIssue::Equations, objects())
+    }
+    // A placeholder stands for an object, and is not a picture that is drawn.
+    let lost = |g: &crate::Graphic| g.placeholder.is_some() && !objects::holds(doc, g);
+    let graphics = |p: &Paragraph, test: &dyn Fn(&crate::Graphic) -> bool| {
+        let all = p.format.graphics.as_deref().unwrap_or_default();
+        all.iter().any(test)
+    };
+    if objects::kept(doc, true).is_none() || doc.any_paragraph(|p| graphics(p, &lost)) {
+        add(
+            SaveIssue::UndrawnObjects,
+            if doc.format.is_open_document() {
+                objects()
+            } else {
+                pictures()
+            },
+        )
+    }
+    if doc.any_paragraph(|p| {
+        graphics(p, &|g| g.placeholder.is_none())
+            || p.runs
+                .iter()
+                .filter_map(|r| r.picture.as_ref())
+                .any(|i| !serializable(i, odt))
+    }) {
+        add(SaveIssue::Pictures, pictures())
+    }
+    out
+}
+
+fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
+    let first = docx_issues(doc).into_iter().next();
+    first.map_or(Ok(()), |(_, reason)| Err(reason))
+}
+
+/// The document without its headers and what a new file does not say of its
+/// pages, which are added to a file that has the rest.
+fn without_pages(doc: &Document) -> Option<Document> {
+    let own = |s: &crate::Section| {
+        s.first
+            || s.even
+            || s.headers.iter().chain(&s.footers).any(Option::is_some)
+            || (s.header_distance, s.footer_distance) != (36., 36.)
+    };
+    if !doc
+        .running
+        .keys()
+        .all(|part| doc.stories.contains_key(part))
+        || (doc.compat == Default::default()
+            && doc.hyphenation == Default::default()
+            && !doc
+                .sections
+                .iter()
+                .map(|(_, s)| s)
+                .chain([&doc.section])
+                .any(own))
     {
-        return Err("refusing lossy docx save: unsupported OpenDocument hyperlink target");
+        return None;
     }
-    if doc.odt_origin.is_some()
-        && doc.any_paragraph(|p| {
-            p.format.undrawn || p.runs.iter().any(|r| r.format.equation.is_some())
-        })
+    let mut text = doc.clone();
+    text.compat = Default::default();
+    text.hyphenation = Default::default();
+    text.running.clear();
+    text.stories.clear();
+    for s in text
+        .sections
+        .iter_mut()
+        .map(|(_, s)| s)
+        .chain([&mut text.section])
     {
-        return Err("refusing lossy docx save: unsupported OpenDocument objects or hidden text");
+        (s.first, s.even) = (false, false);
+        (s.headers, s.footers) = Default::default();
+        (s.header_distance, s.footer_distance) = (36., 36.)
     }
-    if doc.undrawn
-        || doc.any_paragraph(|p| {
-            p.format.graphics.is_some()
-                || p.runs
-                    .iter()
-                    .filter_map(|r| r.picture.as_ref())
-                    .any(|i| !serializable(i, doc.odt_origin.is_some()))
-        })
-    {
-        return Err("refusing lossy docx save: embedded pictures are not yet serializable");
-    }
-    Ok(())
+    Some(text)
 }
 
 pub(crate) fn infer_list_abstract_kind(p: &Paragraph, lists: &Lists) -> u8 {
@@ -638,6 +700,9 @@ struct Numbering<'d> {
     sheet: styled::Sheet<'d>,
     references: String,
     odt_styles: Option<StyleIds>,
+    marks: marks::Marks,
+    /// The undrawn objects written so far.
+    objects: Vec<std::sync::Arc<PreservedObject>>,
 }
 impl Numbering<'_> {
     fn odt_style(&mut self, kind: &'static str, name: &std::sync::Arc<str>) -> Option<usize> {
@@ -850,8 +915,22 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     } else {
         ""
     };
+    let mut notes = String::new();
+    let usual = crate::scholar::default_notes();
+    for ((kind, own), usual) in ["footnotePr", "endnotePr"]
+        .into_iter()
+        .zip(&s.notes)
+        .zip(&usual)
+    {
+        if own != usual {
+            notes.push_str(&format!(
+                r#"<w:{kind}><w:pos w:val="{}"/><w:numFmt w:val="{}"/><w:numStart w:val="{}"/><w:numRestart w:val="{}"/></w:{kind}>"#,
+                own.position, own.format, own.start, own.restart
+            ))
+        }
+    }
     out.push_str(&format!(
-        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orientation}/>\
+        "<w:sectPr>{references}{notes}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orientation}/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
     out.push_str(&s.numbering_xml("w").unwrap_or_default());
@@ -908,6 +987,18 @@ pub(crate) fn write_tabs(f: &Format, ppr: &mut String) {
             ));
         }
         ppr.push_str("</w:tabs>");
+    }
+}
+
+/// The look of a paragraph, or the one it had before a tracked change.
+fn paragraph_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
+    let f = &p.format;
+    if f.restyled {
+        let listed = !f.list.is_empty() && !is_zero_list_id(&f.list);
+        let number = listed.then(|| resolve_num_id(p, num));
+        ppr.push_str(&num.sheet.paragraph(f, number))
+    } else {
+        write_look(p, num, ppr)
     }
 }
 
@@ -1090,18 +1181,28 @@ fn write_para_xml(
     out.push_str("<w:p>");
     let f = &p.format;
     let mut ppr = String::new();
-    if f.restyled {
-        let listed = !f.list.is_empty() && !is_zero_list_id(&f.list);
-        let number = listed.then(|| resolve_num_id(p, num));
-        ppr = num.sheet.paragraph(f, number)
+    paragraph_look(p, num, &mut ppr);
+    let look = f.mark.as_ref().map(|mark| mark.xml()).unwrap_or_default();
+    if let Some(change) = num.marks.paragraph_mark(f) {
+        // Its change goes before its look.
+        let rest = look.strip_prefix("<w:rPr>").unwrap_or("</w:rPr>");
+        ppr.push_str(&format!("<w:rPr>{change}{rest}"))
     } else {
-        write_look(p, num, &mut ppr)
-    }
-    if let Some(mark) = &f.mark {
-        ppr.push_str(&mark.xml());
+        ppr.push_str(&look)
     }
     if let Some(sec) = trailing_section {
         write_sect_pr_xml(sec, &num.references, &mut ppr);
+    }
+    if let Some(info) = marks::formatting(&Format::default(), f) {
+        // What it looked like is not in every file. Then it did as it does.
+        let old = Paragraph {
+            format: f.original_style.as_deref().unwrap_or(f).clone(),
+            runs: vec![],
+        };
+        ppr.push_str(&num.marks.stamp("pPrChange", info));
+        ppr.push_str("><w:pPr>");
+        paragraph_look(&old, num, &mut ppr);
+        ppr.push_str("</w:pPr></w:pPrChange>");
     }
     if !ppr.is_empty() {
         out.push_str("<w:pPr>");
@@ -1110,6 +1211,7 @@ fn write_para_xml(
     }
     let mut ends = String::new();
     let mut caption_end = String::new();
+    out.push_str(&std::mem::take(&mut num.marks.lead));
     if f.contents {
         out.push_str(crate::edit::references::BEGIN);
     }
@@ -1129,9 +1231,50 @@ fn write_para_xml(
         }
     }
 
+    let mut after = String::new();
+    // One change can be on many runs. They stay in one element, unless a
+    // comment, a link or a field starts or ends between them.
+    let mut group = None;
+    let mut group_end = "";
+    let mut cited: Option<&Format> = None;
     for run in &p.runs {
-        if run.format.generated_marker {
+        if marks::passed(&run.format, true) {
             continue;
+        }
+        let mut before = String::new();
+        let next = if num.marks.body {
+            num.marks.comment(run, &mut before)
+        } else {
+            String::new()
+        };
+        let own = marks::change(&run.format);
+        let alone = run.format.link.is_some()
+            || run.format.field.is_some()
+            || run.format.field_code.is_some();
+        if group.is_some() && (alone || group != own || !after.is_empty() || !before.is_empty()) {
+            out.push_str(group_end);
+            group = None
+        }
+        out.push_str(&std::mem::replace(&mut after, next));
+        out.push_str(&before);
+        if num.marks.body && num.marks.knows(&run.format) {
+            continue;
+        }
+        if cited
+            .take()
+            .is_some_and(|note| num.marks.repeats(note, run))
+        {
+            continue;
+        }
+        let deleted = own.is_some_and(|(kind, _)| *kind == Change::Deletion);
+        let (mut change, mut changed) = (String::new(), "");
+        if group.is_none() {
+            (change, changed) = num.marks.around(&run.format);
+            if !alone && own.is_some() {
+                out.push_str(&std::mem::take(&mut change));
+                group_end = std::mem::take(&mut changed);
+                group = own
+            }
         }
         let safe_link = run.format.link.as_deref().filter(|u| is_safe_link(u));
         match safe_link.map(|url| (url, url.strip_prefix('#'))) {
@@ -1147,16 +1290,45 @@ fn write_para_xml(
             }
             None => {}
         }
+        if let Some(object) = objects::object(run) {
+            out.push_str(&change);
+            out.push_str("<w:r>");
+            out.push_str(&objects::drawing(object, &mut num.drawings));
+            out.push_str("</w:r>");
+            out.push_str(changed);
+            num.objects.push(object.clone());
+            if safe_link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
+            continue;
+        }
         if run.format.numbered_note {
             if let Some(id) = run.format.note.as_deref() {
+                out.push_str(&change);
                 out.push_str(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id=""#);
                 escape_xml_attr(id, out);
                 out.push_str(r#""/></w:r>"#);
+                out.push_str(changed);
                 if safe_link.is_some() {
                     out.push_str("</w:hyperlink>");
                 }
                 continue;
             }
+        }
+        let citation = if num.marks.body {
+            num.marks.citation(&run.format)
+        } else {
+            None
+        };
+        if let Some(citation) = citation {
+            cited = Some(&run.format);
+            out.push_str(&change);
+            out.push_str(&citation);
+            out.push_str(changed);
+            if safe_link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
+            continue;
         }
         let field = run.format.field.filter(|_| run.picture.is_none());
         if let Some(code) = run
@@ -1177,16 +1349,19 @@ fn write_para_xml(
             };
             out.push_str(&format!(r#"<w:fldSimple w:instr="{instr}">"#));
         }
+        out.push_str(&change);
         out.push_str("<w:r>");
-        if f.restyled || run.format.restyled {
-            out.push_str(&num.sheet.text(f, &run.format))
-        } else {
-            write_run_props(
-                &run.format,
-                num.odt_style("character", &run.format.char_style),
-                out,
-            )
+        let mut props = text_look(f, &run.format, num);
+        if let Some(info) = marks::formatting(f, &run.format) {
+            let old = run.format.original_style.as_deref();
+            let old = text_look(f, old.unwrap_or(&run.format), num);
+            let old = if old.is_empty() { "<w:rPr/>" } else { &old };
+            let stamp = num.marks.stamp("rPrChange", info);
+            let head = props.strip_suffix("</w:rPr>").unwrap_or("<w:rPr>");
+            props = format!("{head}{stamp}>{old}</w:rPrChange></w:rPr>");
         }
+        out.push_str(&props);
+        let words = if deleted { "delText" } else { "t" };
         if let Some(picture) = &run.picture {
             num.drawings += 1;
             let id = if picture.art.is_some() {
@@ -1207,6 +1382,7 @@ fn write_para_xml(
             };
             out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
             out.push_str("</w:r>");
+            out.push_str(changed);
             if safe_link.is_some() {
                 out.push_str("</w:hyperlink>");
             }
@@ -1218,6 +1394,7 @@ fn write_para_xml(
             num.drawings += 1;
             out.push_str(&crate::typography::drawing(warp, &escaped, num.drawings));
             out.push_str("</w:r>");
+            out.push_str(changed);
             if safe_link.is_some() {
                 out.push_str("</w:hyperlink>");
             }
@@ -1227,9 +1404,9 @@ fn write_para_xml(
         let mut seg = String::new();
         let flush_seg = |buf: &mut String, dest: &mut String| {
             if !buf.is_empty() {
-                dest.push_str("<w:t xml:space=\"preserve\">");
+                let _ = write!(dest, "<w:{words} xml:space=\"preserve\">");
                 escape_xml_text(buf, dest);
-                dest.push_str("</w:t>");
+                let _ = write!(dest, "</w:{words}>");
                 buf.clear();
             }
         };
@@ -1273,6 +1450,7 @@ fn write_para_xml(
         }
         flush_seg(&mut seg, out);
         out.push_str("</w:r>");
+        out.push_str(changed);
         if field.is_some() || (run.format.field_code.is_some() && run.picture.is_none()) {
             out.push_str("</w:fldSimple>")
         }
@@ -1284,6 +1462,10 @@ fn write_para_xml(
             caption_end.clear();
         }
     }
+    if group.is_some() {
+        out.push_str(group_end)
+    }
+    out.push_str(&after);
     out.push_str(&caption_end);
     out.push_str(&ends);
     if f.contents {
@@ -1293,6 +1475,16 @@ fn write_para_xml(
         out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#)
     }
     out.push_str("</w:p>");
+}
+
+/// The look of text, or the one it had before a tracked change.
+fn text_look(paragraph: &Format, f: &Format, num: &mut Numbering<'_>) -> String {
+    if paragraph.restyled || f.restyled {
+        return num.sheet.text(paragraph, f);
+    }
+    let mut out = String::new();
+    write_run_props(f, num.odt_style("character", &f.char_style), &mut out);
+    out
 }
 
 /// The sign a character of a text stands for, as the file named it.
@@ -1715,7 +1907,10 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     let directed = directed(doc);
     let doc = directed.as_ref().unwrap_or(doc);
     let bytes = crate::patch::pages::decorate(serialize(doc)?, doc)?;
-    let bytes = crate::patch::pages::footnotes(bytes, doc)?;
+    let mut bytes = crate::patch::pages::footnotes(bytes, doc)?;
+    if doc.track_changes && doc.origin.is_none() {
+        bytes = crate::patch::pages::tracking(&bytes, true)?;
+    }
     let bytes = crate::properties::docx(bytes, doc)?;
     let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
     if doc.blocks.iter().any(|b| match b {
@@ -1777,6 +1972,31 @@ fn directed(doc: &Document) -> Option<Document> {
     (count > 0).then_some(out)
 }
 
+/// The parts a new Word file has, or can get when its pages, its notes and its
+/// properties are added.
+const OWN_PARTS: [&str; 20] = [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "docProps/app.xml",
+    "docProps/core.xml",
+    "docProps/custom.xml",
+    "word/_rels/document.xml.rels",
+    "word/_rels/numbering.xml.rels",
+    "word/_rels/settings.xml.rels",
+    "word/comments.xml",
+    "word/commentsExtended.xml",
+    "word/document.xml",
+    "word/endnotes.xml",
+    "word/fontTable.xml",
+    "word/footnotes.xml",
+    "word/numbering.xml",
+    "word/settings.xml",
+    "word/styles.xml",
+    "word/stylesWithEffects.xml",
+    "word/theme/theme1.xml",
+    "word/webSettings.xml",
+];
+
 fn serialize(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
@@ -1787,45 +2007,22 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     if let Some(origin) = &doc.origin {
         return crate::patch::save(doc, origin);
     }
-    // Headers and what a new file does not say of its pages are added to one
-    // that has the rest.
-    let own = |s: &crate::Section| {
-        s.first
-            || s.even
-            || s.headers.iter().chain(&s.footers).any(Option::is_some)
-            || (s.header_distance, s.footer_distance) != (36., 36.)
-    };
-    if doc
-        .running
-        .keys()
-        .all(|part| doc.stories.contains_key(part))
-        && (doc.compat != Default::default()
-            || doc.hyphenation != Default::default()
-            || doc
-                .sections
-                .iter()
-                .map(|(_, s)| s)
-                .chain([&doc.section])
-                .any(own))
-    {
-        let mut text = doc.clone();
-        text.compat = Default::default();
-        text.hyphenation = Default::default();
-        text.running.clear();
-        text.stories.clear();
-        for s in text
-            .sections
-            .iter_mut()
-            .map(|(_, s)| s)
-            .chain([&mut text.section])
-        {
-            (s.first, s.even) = (false, false);
-            (s.headers, s.footers) = Default::default();
-            (s.header_distance, s.footer_distance) = (36., 36.)
-        }
+    if let Some(text) = without_pages(doc) {
         return crate::patch::pages::finish(serialize(&text)?, doc);
     }
+    tracing::info!(
+        event = "document.save.rebuild",
+        blocks = doc.blocks.len(),
+        objects = doc.preserved_objects.len(),
+        "writing a new Word file"
+    );
     validate_lossless_docx_support(doc)?;
+    // From here on every paragraph and every object has a place of its own.
+    let expected = objects::kept(doc, true);
+    let parted = marks::parted(doc)?;
+    let doc = parted.as_ref().unwrap_or(doc);
+    let placed = objects::place(doc);
+    let doc = placed.as_ref().unwrap_or(doc);
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
     let sheet = styled::of(doc);
     let sheet_tree = sheet.tree()?;
@@ -1841,6 +2038,8 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         pictures: vec![],
         drawings: 0,
         art: vec![],
+        marks: marks::Marks::of(doc, true),
+        objects: vec![],
     };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.
@@ -1891,8 +2090,9 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         story_rels.push_str(&format!(
             r#"<Relationship Id="rId{kind}" Type="{R_NS}/{kind}" Target="{kind}1.xml"/>"#
         ));
-        stories.push((kind, xml, links));
+        stories.push((format!("{kind}1"), xml, links));
     }
+    num.marks.body = true;
     for (block_idx, block) in doc.blocks.iter().enumerate() {
         if body.len() > MAX_XML_ENTRY_BYTES {
             return Err("serialized document.xml exceeds reader 24 MiB part limit");
@@ -1936,7 +2136,35 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
 
     write_sect_pr_xml(&doc.section, &num.references, &mut body);
     body.push_str("</w:body></w:document>");
-    let body = crate::patch::bookmarks::sync(body, None, doc)?;
+    num.marks.body = false;
+    if !num.marks.whole() {
+        return no_comments();
+    }
+    if expected != Some(num.objects.len()) {
+        return Err("refusing lossy docx save: embedded pictures are not yet serializable");
+    }
+    let unmarked = marks::without_comment_marks(doc);
+    let body = crate::patch::bookmarks::sync(body, None, unmarked.as_ref().unwrap_or(doc))?;
+    for story in marks::stories(doc, &mut num) {
+        let kind = &story.0;
+        if story.1.contains("rIdArtwork") {
+            return no_comments();
+        }
+        let _ = write!(
+            story_types,
+            r#"<Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
+        );
+        let scope = if kind == "commentsExtended" {
+            "http://schemas.microsoft.com/office/2011/relationships"
+        } else {
+            R_NS
+        };
+        let _ = write!(
+            story_rels,
+            r#"<Relationship Id="rId{kind}" Type="{scope}/{kind}" Target="{kind}.xml"/>"#
+        );
+        stories.push(story);
+    }
 
     let root_rels = root_relationships(APP_REL);
     let mut doc_rels = format!(
@@ -2001,6 +2229,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             path.trim_start_matches("word/")
         ));
     }
+    let image_end = doc_rels.len();
     for part in &num.art {
         let rel = if part.relationship.starts_with("http") {
             part.relationship.to_owned()
@@ -2022,16 +2251,35 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             part.path, part.mime
         );
     }
+    // A part of an object can have the name of one the new file has for itself.
+    let written: Vec<String> = stories
+        .iter()
+        .flat_map(|(name, ..)| {
+            [
+                format!("word/{name}.xml"),
+                format!("word/_rels/{name}.xml.rels"),
+            ]
+        })
+        .collect();
+    let mut taken = OWN_PARTS.to_vec();
+    taken.extend(written.iter().map(String::as_str));
+    taken.extend(body_images.iter().map(|(path, ..)| path.as_str()));
+    taken.extend(num.art.iter().map(|part| part.path.as_str()));
+    let bullets = doc.picture_bullets.iter().flat_map(|b| &b.images);
+    taken.extend(bullets.map(|image| image.path.as_ref()));
+    let object_parts = objects::added(&num.objects, &taken);
+    doc_rels.push_str(&object_parts.links);
+    story_types.push_str(&object_parts.types);
     let mut story_parts = Vec::new();
     for (kind, xml, links) in stories {
         let mut rels = format!(r#"<Relationships xmlns="{REL_NS}">"#);
         link_relationships(&links, &mut rels);
         if xml.contains("rIdPicture") {
-            rels.push_str(&doc_rels[image_start..]);
+            rels.push_str(&doc_rels[image_start..image_end]);
         }
         rels.push_str("</Relationships>");
-        story_parts.push((format!("word/{kind}1.xml"), xml));
-        story_parts.push((format!("word/_rels/{kind}1.xml.rels"), rels));
+        story_parts.push((format!("word/{kind}.xml"), xml));
+        story_parts.push((format!("word/_rels/{kind}.xml.rels"), rels));
     }
     doc_rels.push_str("</Relationships>");
 
@@ -2214,6 +2462,9 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     for part in &num.art {
         entries.push((&part.path, &part.bytes));
     }
+    for (path, bytes) in &object_parts.parts {
+        entries.push((path, bytes));
+    }
     for (path, _, _, bytes) in &body_images {
         entries.push((path, bytes));
     }
@@ -2282,6 +2533,11 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     if reopened.truncated {
         return Err("serialized docx exceeds reader budgets");
     }
+    tracing::info!(
+        event = "document.save.verify",
+        bytes = final_bytes.len(),
+        "read a new Word file back"
+    );
     Ok(final_bytes)
 }
 
@@ -4250,15 +4506,16 @@ mod tests {
         let comment_doc = crate::parse(&comment_bytes).unwrap();
         assert!(!comment_doc.has_revisions);
         assert!(write_docx(&comment_doc).unwrap() == comment_bytes);
-        let err = write_new(&comment_doc).unwrap_err();
-        assert_ne!(
-            err, REVISION_SAVE_ERROR,
-            "commented doc without revisions must not return REVISION_SAVE_ERROR"
-        );
-        assert!(
-            err.contains("comments"),
-            "expected comments error, got: {err}"
-        );
+        let anew = write_new(&comment_doc).unwrap();
+        // The Open XML SDK checks it in CI.
+        if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = std::path::Path::new(&folder).join("review-unit-comment.docx");
+            std::fs::write(path, &anew).unwrap();
+        }
+        let reopened = crate::parse(&anew).unwrap();
+        assert_eq!(reopened.comments.len(), 1);
+        assert!(saved_part(&anew, "word/comments.xml").contains("Note"));
 
         // 3. Programmatic Document with Change::Comment on a body run and empty doc.comments
         //    must still be rejected by the comments guard rather than silently losing metadata.

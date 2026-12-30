@@ -2,6 +2,7 @@
 //! OpenDocument Text serialization.
 use super::*;
 use crate::package::{self, Parts};
+use crate::review::{Info, Kind};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -10,7 +11,216 @@ pub(crate) const MIME: &str = "application/vnd.oasis.opendocument.text";
 pub(crate) const MANIFEST: &str = "META-INF/manifest.xml";
 pub(crate) const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
 const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3""#;
+const DC: &str = "http://purl.org/dc/elements/1.1/";
+const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 const LIMIT: &str = "expanded size limit";
+pub(super) const OBJECTS: &str = "an object cannot be saved into this file yet";
+/// When a change was made that has no time. The schema wants one.
+const NEVER: &str = "1970-01-01T00:00:00";
+
+fn no_changes<T>() -> Result<T> {
+    Err("tracked changes cannot be saved into this file yet")
+}
+fn no_notes<T>() -> Result<T> {
+    Err("header, footer, note or comment changes cannot be saved into this file yet")
+}
+/// What a new file could not keep of `doc`, with the reason a save gives.
+pub(super) fn issues(doc: &Document) -> Vec<(SaveIssue, &'static str)> {
+    let mut out = vec![];
+    let mut add = |issue, check: Result<()>| {
+        if let Err(reason) = check {
+            out.push((issue, reason))
+        }
+    };
+    let changes = marks::check(doc).is_ok()
+        && marks::parted(doc).is_ok_and(|parted| {
+            let doc = parted.as_ref().unwrap_or(doc);
+            let placed = objects::place(doc);
+            let doc = placed.as_ref().unwrap_or(doc);
+            mark_revisions_fit(doc) && deleted_runs_fit(doc)
+        });
+    if !changes {
+        add(SaveIssue::TrackedChanges, no_changes())
+    }
+    if !marks::notes_fit(doc) {
+        add(SaveIssue::CommentsAndNotes, no_notes())
+    }
+    let foreign = |r: &Run| r.format.equation.as_ref().is_some_and(|m| m.odf.is_none());
+    if marks::paragraphs(doc, false).any(|p| p.runs.iter().any(foreign)) {
+        add(SaveIssue::Equations, Err(OBJECTS))
+    }
+    if objects::kept(doc, false).is_none() {
+        add(SaveIssue::UndrawnObjects, Err(OBJECTS))
+    }
+    out
+}
+
+/// Who did something, and when.
+fn signed(author: &str, time: &str, missing: Option<&str>) -> String {
+    let mut out = String::from("<dc:creator>");
+    escape_xml_text(author, &mut out);
+    out.push_str("</dc:creator>");
+    if let Some(time) = marks::date(time).or_else(|| missing.map(Into::into)) {
+        write!(out, "<dc:date>{time}</dc:date>").unwrap();
+    }
+    out
+}
+/// The name of a comment, for the numbers of a Word file too.
+fn annotation_name(id: &str) -> String {
+    if id.bytes().all(|b| b.is_ascii_digit() || b == b'#') {
+        format!("NososComment{}", id.trim_start_matches('#'))
+    } else {
+        attr(id)
+    }
+}
+/// Whether a paragraph can be written as one with that beside it.
+fn joins(p: &Paragraph) -> bool {
+    let f = &p.format;
+    let figures = |r: &Run| matches!(r.format.reference, Some(crate::Reference::Figures(_)));
+    (f.list.is_empty() || &*f.list == "0")
+        && f.heading == 0
+        && !f.contents
+        && !p.runs.iter().any(figures)
+        && marks::formatting(&Format::default(), f).is_none()
+}
+
+/// Whether the change of the end of a paragraph can be written, before the
+/// paragraph `next`. `last` is for the last ones of the text or of a cell.
+fn end_fits(p: &Paragraph, next: Option<&Paragraph>, last: bool) -> bool {
+    match (&p.format.mark_revision, next) {
+        (None, _) => true,
+        (Some(info), Some(_)) if matches!(info.kind, Kind::Insertion | Kind::To) => true,
+        // The two are one until the change is rejected.
+        (Some(_), Some(next)) => joins(p) && joins(next),
+        // The last end of the text, or of a cell, cannot go.
+        (Some(_), None) => last,
+    }
+}
+fn ends_fit<'a>(ps: impl IntoIterator<Item = &'a Paragraph>, last: bool) -> bool {
+    let mut ps = ps.into_iter().peekable();
+    while let Some(p) = ps.next() {
+        if !end_fits(p, ps.peek().copied(), last) {
+            return false;
+        }
+    }
+    true
+}
+/// The same for the cells of a table, in the order of `Writer::table`.
+fn cells_fit<'a>(rows: &'a [Vec<Cell>], mut rest: &'a [Paragraph]) -> bool {
+    for c in rows.iter().flatten().filter(|c| !c.continuation) {
+        let mut parts = c.content(c.take_text(&mut rest)).peekable();
+        while let Some((ps, grid)) = parts.next() {
+            let fits = match grid {
+                Some(inner) => cells_fit(inner, ps),
+                None => ends_fit(ps, parts.peek().is_none()),
+            };
+            if !fits {
+                return false;
+            }
+        }
+    }
+    true
+}
+/// Whether every change of the end of a paragraph can be written. The
+/// paragraphs beside each other are those of `Writer::body`.
+fn mark_revisions_fit(doc: &Document) -> bool {
+    let mut start = 0;
+    let ends = doc.sections.iter().map(|(end, _)| *end);
+    for end in ends.chain([doc.blocks.len()]) {
+        // The writer has an error of its own for a section that is not there.
+        let blocks = doc.blocks.get(start..end).unwrap_or_default();
+        let mut done = start;
+        start = end;
+        for chunk in blocks.chunk_by(beside) {
+            done += chunk.len();
+            let fits = match &chunk[0] {
+                Block::Paragraph(_) => ends_fit(texts(chunk), done == doc.blocks.len()),
+                Block::Table(rows) => cells_fit(rows, &[]),
+                Block::Break => true,
+            };
+            if !fits {
+                return false;
+            }
+        }
+    }
+    true
+}
+fn beside(a: &Block, b: &Block) -> bool {
+    matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_)))
+}
+fn texts(blocks: &[Block]) -> impl Iterator<Item = &Paragraph> {
+    blocks.iter().filter_map(|b| match b {
+        Block::Paragraph(p) => Some(&**p),
+        _ => None,
+    })
+}
+/// Whether the list of changes cannot have this run, which has more than words.
+fn unsupported_deleted_run(r: &Run) -> bool {
+    let f = &r.format;
+    r.picture.is_some()
+        || f.note.is_some()
+        || f.comment_reference
+        || f.equation.is_some()
+        || f.reference.is_some()
+        || f.field.is_some()
+        || f.field_code.is_some()
+        || f.ruby.is_some()
+        || f.art.is_some()
+        || objects::object(r).is_some()
+}
+/// Whether a paragraph of a note or a comment has no change of its own end or
+/// look, for which there is no place there.
+fn aside_para_fits(p: &Paragraph) -> bool {
+    p.format.mark_revision.is_none() && marks::formatting(&Format::default(), &p.format).is_none()
+}
+/// Whether the list of changes can have all that is deleted in the text, and
+/// all the changes in the notes and comments that are written with it.
+fn deleted_runs_fit(doc: &Document) -> bool {
+    let marks = marks::Marks::of(doc, false);
+    let fits = |r: &Run| {
+        let deleted = matches!(marks::change(&r.format), Some((Change::Deletion, _)));
+        !deleted || marks::passed(&r.format, false) || !unsupported_deleted_run(r)
+    };
+    let mut notes = std::collections::HashSet::new();
+    for p in marks::paragraphs(doc, false) {
+        let mut cited: Option<&Format> = None;
+        for r in &p.runs {
+            // What `Writer::paragraph` passes over before it asks for changes.
+            if marks::passed(&r.format, false)
+                || marks.knows(&r.format)
+                || cited.take().is_some_and(|note| marks.repeats(note, r))
+            {
+                continue;
+            }
+            if !fits(r) {
+                return false;
+            }
+            if let Some(id) = r.format.note.as_deref() {
+                cited = Some(&r.format);
+                notes.insert(id);
+            }
+        }
+    }
+    let aside = doc.footnotes.iter().chain(&doc.endnotes);
+    let cited = |p: &&Paragraph| {
+        let id = p.format.note.as_deref();
+        id.is_some_and(|id| notes.contains(id))
+    };
+    // The mark the reader put before the words of a note is not written.
+    let own = |p: &Paragraph| {
+        usize::from(p.format.numbered_note || (doc.directed_runs && marks.labelled(p)))
+    };
+    let mut aside = aside.filter(cited);
+    if !aside.all(|p| aside_para_fits(p) && p.runs.iter().skip(own(p)).all(fits)) {
+        return false;
+    }
+    let mut comments = marks.written().into_iter();
+    comments.all(|id| {
+        marks::words(doc, &id)
+            .iter()
+            .all(|p| aside_para_fits(p) && p.runs.iter().all(fits))
+    })
+}
 
 fn attr(s: &str) -> String {
     let mut escaped = String::new();
@@ -310,6 +520,13 @@ pub(crate) fn paragraph_properties(f: &Format, rtl: bool) -> String {
     s
 }
 
+/// The change that is on the text being written, which can be many runs.
+#[derive(Default)]
+struct Group<'a> {
+    of: Option<(&'a Change, &'a Arc<Info>)>,
+    /// The words that were deleted, or the name of what was added.
+    text: String,
+}
 #[derive(Default)]
 struct Writer {
     master: Option<(usize, Option<u32>)>,
@@ -317,7 +534,17 @@ struct Writer {
     fonts: std::collections::BTreeSet<Arc<str>>,
     names: std::collections::HashMap<(&'static str, String), String>,
     pictures: Parts,
-    comments: usize,
+    /// The undrawn objects written so far.
+    objects: Vec<Arc<PreservedObject>>,
+    /// Where the comments go, and the tracked changes the text refers to.
+    marks: marks::Marks,
+    regions: String,
+    /// Marks of a change that crosses the end of the paragraph being written:
+    /// one at its end, and one at the start of the next.
+    ending: String,
+    opening: String,
+    /// Nothing comes after these paragraphs where they are.
+    last: bool,
     indexes: usize,
     source_marks: std::collections::HashMap<u32, Vec<Arc<str>>>,
     sequences: std::collections::BTreeSet<String>,
@@ -507,6 +734,73 @@ impl Writer {
         Ok(())
     }
 
+    /// Note a tracked change, and give the name its marks have.
+    fn region(&mut self, kind: &str, info: &Info, more: &str, payload: &str) -> String {
+        let id = format!("nososct{}", self.marks.next_change());
+        let who = signed(&info.author, &info.date, Some(NEVER));
+        write!(
+            self.regions,
+            r#"<text:changed-region xml:id="{id}" text:id="{id}"{more}><text:{kind}><office:change-info>{who}</office:change-info>{payload}</text:{kind}></text:changed-region>"#
+        )
+        .unwrap();
+        id
+    }
+    /// Write a comment, and the answers that go where it does.
+    fn annotation(&mut self, doc: &Document, id: &Arc<str>, out: &mut String) -> Result<()> {
+        let none = Default::default();
+        for id in self.marks.thread(id) {
+            let info = doc.comment_info.get(&id).unwrap_or(&none);
+            write!(
+                out,
+                r#"<office:annotation xmlns:dc="{DC}" xmlns:loext="{LOEXT}" office:name="{}""#,
+                annotation_name(&id)
+            )
+            .unwrap();
+            if let Some(parent) = info.parent.as_ref().filter(|p| self.marks.has(p)) {
+                write!(out, r#" loext:parent-name="{}""#, annotation_name(parent)).unwrap();
+            }
+            if info.resolved {
+                out.push_str(r#" loext:resolved="true""#);
+            }
+            write!(out, ">{}", signed(&info.author, &info.date, None)).unwrap();
+            for p in marks::words(doc, &id) {
+                self.paragraph(doc, &p, out, false)?;
+            }
+            out.push_str("</office:annotation>");
+        }
+        Ok(())
+    }
+    /// Text that was deleted, for the list of changes.
+    fn deleted(&mut self, r: &Run) -> Result<String> {
+        let f = &r.format;
+        if unsupported_deleted_run(r) {
+            return no_changes();
+        }
+        let props = text_properties(f, &mut self.fonts);
+        let mut out = format!(
+            r#"<text:span text:style-name="{}">"#,
+            self.style("text", props)
+        );
+        words(&r.text, &mut out);
+        out.push_str("</text:span>");
+        Ok(out)
+    }
+    /// End the change that the text before this has.
+    fn end_change(&mut self, group: &mut Group<'_>, out: &mut String) {
+        let Some((kind, info)) = group.of.take() else {
+            return;
+        };
+        if *kind == Change::Deletion {
+            // Only the list of changes has the text.
+            let payload = format!("<text:p>{}</text:p>", std::mem::take(&mut group.text));
+            let id = self.region("deletion", info, "", &payload);
+            write!(out, r#"<text:change text:change-id="{id}"/>"#).unwrap()
+        } else {
+            let id = std::mem::take(&mut group.text);
+            write!(out, r#"<text:change-end text:change-id="{id}"/>"#).unwrap()
+        }
+    }
+
     fn paragraph(
         &mut self,
         doc: &Document,
@@ -514,6 +808,9 @@ impl Writer {
         out: &mut String,
         body: bool,
     ) -> Result<()> {
+        if !body && !self.page && !aside_para_fits(p) {
+            return no_changes();
+        }
         let f = &p.format;
         let index = p.runs.iter().find_map(|r| match &r.format.reference {
             Some(crate::Reference::Figures(label)) => Some(label),
@@ -554,6 +851,21 @@ impl Writer {
             write!(out, " text:outline-level=\"{}\"", f.heading.min(10)).unwrap()
         }
         out.push('>');
+        // Headers have changes of their own, which are not written.
+        let review = !self.page;
+        out.push_str(&std::mem::take(&mut self.opening));
+        // A note in this paragraph has ends of its own.
+        let ending = std::mem::take(&mut self.ending);
+        let mut close = String::new();
+        if let Some(info) = marks::formatting(&Format::default(), f).filter(|_| review && body) {
+            let old = f.original_style.as_deref().unwrap_or(f);
+            let props = paragraph_properties(old, doc.section.rtl == Some(true));
+            let old = self.style("paragraph", props);
+            let more = format!(r#" nr:scope="paragraph" nr:previous-style="{old}""#);
+            let id = self.region("format-change", info, &more, "");
+            write!(out, r#"<text:change-start text:change-id="{id}"/>"#).unwrap();
+            close = format!(r#"<text:change-end text:change-id="{id}"/>"#);
+        }
         let source_marks = if body {
             self.source_marks.remove(&f.source).unwrap_or_default()
         } else {
@@ -621,30 +933,81 @@ impl Writer {
         }
         offset = 0;
         let runs = if split.is_empty() { &p.runs } else { &split };
+        // What goes after the run before this one.
+        let mut after = String::new();
+        let mut group = Group::default();
+        let mut cited: Option<&Format> = None;
         for (i, r) in runs.iter().enumerate() {
-            emit(out, offset);
+            let at = offset;
             offset += r.text.len();
             let rf = &r.format;
-            if rf.generated_marker || rf.field_continuation {
+            if marks::passed(rf, false) {
                 continue;
             }
-            if !body && i == 0 && f.numbered_note {
-                continue;
-            }
-            if !body
-                && i == 0
-                && doc.origin.is_some()
-                && (f.note.is_some() || rf.change == Some(Change::Comment))
-                && r.text.starts_with('[')
-                && r.text.ends_with("] ")
+            // The mark the reader put before the words of a note.
+            if !body && i == 0 && (f.numbered_note || (doc.directed_runs && self.marks.labelled(p)))
             {
                 continue;
             }
+            let mut before = String::new();
+            emit(&mut before, at);
+            let mut next = String::new();
+            if body && review {
+                let edges = self.marks.edges(r);
+                for id in edges.starts.iter().chain(&edges.point) {
+                    self.annotation(doc, id, &mut before)?;
+                }
+                for id in &edges.ends {
+                    write!(
+                        next,
+                        r#"<office:annotation-end office:name="{}"/>"#,
+                        annotation_name(id)
+                    )
+                    .unwrap();
+                }
+            }
+            let own = marks::change(rf).filter(|_| review);
+            // Deleted text is in one place, which nothing can be in the middle of.
+            let whole = after.is_empty() && before.is_empty();
+            let deleted = group.of.is_some_and(|(kind, _)| *kind == Change::Deletion);
+            if group.of != own || (deleted && !whole) {
+                self.end_change(&mut group, out)
+            }
+            out.push_str(&std::mem::replace(&mut after, next));
+            out.push_str(&before);
+            if body && review && self.marks.knows(rf) {
+                continue;
+            }
+            if cited.take().is_some_and(|note| self.marks.repeats(note, r)) {
+                continue;
+            }
+            if let Some((kind, info)) = own {
+                let new = group.of.is_none();
+                group.of = own;
+                if *kind == Change::Deletion {
+                    let words = self.deleted(r)?;
+                    group.text.push_str(&words);
+                    continue;
+                }
+                if new {
+                    group.text = self.region("insertion", info, "", "");
+                    write!(
+                        out,
+                        r#"<text:change-start text:change-id="{}"/>"#,
+                        group.text
+                    )
+                    .unwrap()
+                }
+            }
+            if let Some(object) = objects::object(r) {
+                let (frame, style) = objects::frame(object);
+                out.push_str(frame);
+                self.styles.push_str(style);
+                self.objects.push(object.clone());
+                continue;
+            }
             if let Some(m) = &rf.equation {
-                let source = m
-                    .odf
-                    .as_deref()
-                    .ok_or("an object cannot be saved into this file yet")?;
+                let source = m.odf.as_deref().ok_or(OBJECTS)?;
                 out.push_str(source);
                 continue;
             }
@@ -654,6 +1017,7 @@ impl Writer {
             }
             if body {
                 if let Some(id) = rf.note.as_deref() {
+                    cited = Some(rf);
                     let (class, notes, number) = match id.strip_prefix("end:") {
                         Some(n) => ("endnote", &doc.endnotes, n),
                         None => ("footnote", &doc.footnotes, id),
@@ -675,25 +1039,25 @@ impl Writer {
                     } else {
                         number
                     };
-                    write!(out,r#"<text:note text:note-class="{class}"{note_id}><text:note-citation>{}</text:note-citation><text:note-body>"#,attr(number)).unwrap();
-                    for note in notes
+                    let own = self.marks.own_mark(id).filter(|_| !rf.numbered_note);
+                    let own = own.map(|(mark, label)| (mark.clone(), label));
+                    let number = attr(own.as_ref().map_or(number, |(mark, _)| mark.as_ref()));
+                    let label = match own {
+                        Some((_, true)) => format!(r#" text:label="{number}""#),
+                        _ => String::new(),
+                    };
+                    write!(out,r#"<text:note text:note-class="{class}"{note_id}><text:note-citation{label}>{number}</text:note-citation><text:note-body>"#).unwrap();
+                    for (i, note) in notes
                         .iter()
                         .filter(|n| n.format.note.as_deref() == Some(id))
+                        .enumerate()
                     {
-                        self.paragraph(doc, note, out, false)?;
+                        // A Word file has such a mark in the words too.
+                        let own = own.as_ref().filter(|_| i == 0 && doc.directed_runs);
+                        let words = own.map(|(mark, _)| marks::unmarked(note, mark));
+                        self.paragraph(doc, words.as_ref().unwrap_or(note), out, false)?;
                     }
                     out.push_str("</text:note-body></text:note>");
-                    continue;
-                }
-                if let Some(comment) = doc
-                    .comments
-                    .get(self.comments)
-                    .filter(|_| rf.comment_reference)
-                {
-                    self.comments += 1;
-                    out.push_str("<office:annotation>");
-                    self.paragraph(doc, comment, out, false)?;
-                    out.push_str("</office:annotation>");
                     continue;
                 }
             }
@@ -705,6 +1069,21 @@ impl Writer {
                     attr(url)
                 )
                 .unwrap()
+            }
+            // The look it had is around the change, and the new one inside.
+            let mut restore = String::new();
+            if let Some(info) = marks::formatting(f, rf).filter(|_| review) {
+                let old = rf.original_style.as_deref().unwrap_or(rf);
+                let props = text_properties(old, &mut self.fonts);
+                let old = self.style("text", props);
+                let more = r#" nr:scope="text" nr:previous-style="""#;
+                let id = self.region("format-change", info, more, "");
+                write!(
+                    out,
+                    r#"<text:span text:style-name="{old}"><text:change-start text:change-id="{id}"/>"#
+                )
+                .unwrap();
+                restore = format!(r#"<text:change-end text:change-id="{id}"/></text:span>"#);
             }
             let props = text_properties(rf, &mut self.fonts);
             let name = self.style("text", props);
@@ -792,6 +1171,7 @@ impl Writer {
                 write!(out, "</text:{tag}>").unwrap()
             }
             out.push_str("</text:span>");
+            out.push_str(&restore);
             if link.is_some() {
                 out.push_str("</text:a>")
             }
@@ -799,6 +1179,8 @@ impl Writer {
                 return Err(LIMIT);
             }
         }
+        self.end_change(&mut group, out);
+        out.push_str(&after);
         emit(out, usize::MAX);
         for bookmark in f
             .bookmarks
@@ -819,6 +1201,8 @@ impl Writer {
             )
             .unwrap();
         }
+        out.push_str(&close);
+        out.push_str(&ending);
         write!(out, "</text:{tag}>").unwrap();
         if f.contents {
             out.push_str("</text:index-body></text:table-of-content>");
@@ -837,7 +1221,9 @@ impl Writer {
     ) -> Result<()> {
         let mut current = None;
         let mut depth = 0;
-        for p in ps {
+        let mut joined: Option<Arc<Info>> = None;
+        let mut ps = ps.into_iter().peekable();
+        while let Some(p) = ps.next() {
             let f = &p.format;
             let listed = !f.list.is_empty() && &*f.list != "0";
             let level = if listed { f.level.min(8) + 1 } else { 0 };
@@ -877,7 +1263,39 @@ impl Writer {
                 depth += 1;
             }
             current = Some(key);
+            let next = ps.peek().copied();
+            let ends = f.mark_revision.clone().filter(|_| !self.page);
+            if ends.is_some() && !end_fits(p, next, self.last) {
+                return no_changes();
+            }
+            let mut following = String::new();
+            let mut join = None;
+            match (ends, next) {
+                (Some(info), Some(_)) if matches!(info.kind, Kind::Insertion | Kind::To) => {
+                    let more = r#" nr:paragraph-break="true""#;
+                    let id = self.region("insertion", &info, more, "");
+                    self.ending = format!(r#"<text:change-start text:change-id="{id}"/>"#);
+                    following = format!(r#"<text:change-end text:change-id="{id}"/>"#);
+                }
+                (Some(info), Some(_)) => join = Some(info),
+                _ => {}
+            }
+            let start = out.len();
             self.paragraph(doc, p, out, true)?;
+            self.opening = following;
+            if let Some(info) = joined.take() {
+                let own = out.split_off(start);
+                let Some((head, rest)) = own.split_once('>') else {
+                    return no_changes();
+                };
+                let style = head.split('"').nth(1).unwrap_or_default();
+                let payload = format!(r#"<text:p/><text:p text:style-name="{style}"/>"#);
+                let more = r#" nr:paragraph-break="true""#;
+                let id = self.region("deletion", &info, more, &payload);
+                out.truncate(out.len() - "</text:p>".len());
+                write!(out, r#"<text:change text:change-id="{id}"/>{rest}"#).unwrap();
+            }
+            joined = join;
         }
         for _ in 0..depth {
             out.push_str("</text:list-item></text:list>")
@@ -1000,7 +1418,9 @@ impl Writer {
                     props.push_str("/>");
                     let style = self.style("table-cell", props);
                     write!(out,r#"<table:table-cell table:style-name="{style}" table:number-columns-spanned="{span}" table:number-rows-spanned="{}">"#,c.rows.max(1)).unwrap();
-                    for (ps, grid) in c.content(c.take_text(&mut rest)) {
+                    let mut parts = c.content(c.take_text(&mut rest)).peekable();
+                    while let Some((ps, grid)) = parts.next() {
+                        self.last = parts.peek().is_none();
                         if let Some(inner) = grid {
                             self.table(doc, inner, ps, out)?;
                         } else {
@@ -1030,6 +1450,7 @@ impl Writer {
             .enumerate()
         {
             let blocks = doc.blocks.get(start..end).ok_or("invalid section")?;
+            let mut done = start;
             start = end;
             if !s.continuous
                 && (!doc.sections.is_empty()
@@ -1051,18 +1472,11 @@ impl Writer {
                 )
                 .unwrap();
             }
-            for chunk in
-                blocks.chunk_by(|a, b| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))))
-            {
+            for chunk in blocks.chunk_by(beside) {
+                done += chunk.len();
+                self.last = done == doc.blocks.len();
                 match &chunk[0] {
-                    Block::Paragraph(_) => self.paragraphs(
-                        doc,
-                        chunk.iter().filter_map(|b| match b {
-                            Block::Paragraph(p) => Some(&**p),
-                            _ => None,
-                        }),
-                        &mut out,
-                    )?,
+                    Block::Paragraph(_) => self.paragraphs(doc, texts(chunk), &mut out)?,
                     Block::Table(rows) => self.table(doc, rows, &[], &mut out)?,
                     Block::Break => self.paragraph(
                         doc,
@@ -1703,10 +2117,24 @@ pub fn write_ott(doc: &Document) -> Result<Vec<u8>> {
     write_package(doc, &format!("{MIME}-template"))
 }
 
-fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
-    if doc.incomplete() {
-        return Err("refusing to serialize truncated document");
+/// What there is of a new package before its text is written.
+struct Prepared {
+    /// The parts of the file the document came in, with the pages it has now.
+    parts: Parts,
+    writer: Writer,
+    /// The text of that file with the changes in it, when they fit there.
+    content: Option<String>,
+}
+/// The parts and the text of a save that changes the file the document came in.
+/// Nothing when that file has to be written anew.
+pub(super) fn prepared_patch(doc: &Document) -> Option<(Parts, String)> {
+    if doc.odt_origin.is_none() || doc.incomplete() {
+        return None;
     }
+    let Prepared { parts, content, .. } = prepare(doc).ok()?;
+    Some((parts, content?))
+}
+fn prepare(doc: &Document) -> Result<Prepared> {
     let mut parts = Parts::new();
     let mut old = None;
     if let Some(origin) = &doc.odt_origin {
@@ -1741,25 +2169,46 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
     writer.names.clear();
     writer.fonts.clear();
     writer.styles.clear();
-    let patched = old
+    let content = old
         .as_ref()
         .filter(|_| keep_content)
         .and_then(|d| patch_text(parts.get("content.xml")?, d, doc));
-    let content = if let Some(xml) = patched {
+    Ok(Prepared {
+        parts,
+        writer,
+        content,
+    })
+}
+
+fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
+    if doc.incomplete() {
+        return Err("refusing to serialize truncated document");
+    }
+    let Prepared {
+        mut parts,
+        mut writer,
+        content,
+    } = prepare(doc)?;
+    let content = if let Some(xml) = content {
         xml
     } else {
-        if doc.has_revisions
-            || doc.any_paragraph(|p| {
-                p.runs
-                    .iter()
-                    .any(|r| matches!(r.format.change, Some(Change::Insertion | Change::Deletion)))
-            })
-        {
-            return Err("tracked changes cannot be saved into this file yet");
+        tracing::info!(
+            event = "document.save.rebuild",
+            blocks = doc.blocks.len(),
+            objects = doc.preserved_objects.len(),
+            "writing the text of an OpenDocument file anew"
+        );
+        if let Some((_, reason)) = issues(doc).first() {
+            return Err(reason);
         }
-        if old.is_some() && (doc.undrawn || doc.any_paragraph(|p| p.format.undrawn)) {
-            return Err("an object cannot be saved into this file yet");
-        }
+        // From here on every paragraph and every object has a place of its own.
+        let expected = objects::kept(doc, false);
+        let parted = marks::parted(doc).or_else(|_| no_changes())?;
+        let doc = parted.as_ref().unwrap_or(doc);
+        let placed = objects::place(doc);
+        let doc = placed.as_ref().unwrap_or(doc);
+        objects::reserve(doc, &mut writer.pictures);
+        writer.marks = marks::Marks::of(doc, false);
         for (name, source) in &doc.bookmarks {
             if doc.inline_names.contains(&name.to_lowercase()) {
                 continue;
@@ -1771,7 +2220,21 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
                 .push(name.clone());
         }
         let body = writer.body(doc)?;
+        if !writer.marks.whole() {
+            return no_notes();
+        }
+        if expected != Some(writer.objects.len()) {
+            return Err(OBJECTS);
+        }
         let mut declarations = String::new();
+        if doc.track_changes || !writer.regions.is_empty() {
+            write!(
+                declarations,
+                r#"<text:tracked-changes xmlns:dc="{DC}" xmlns:nr="urn:nosos:review:1" text:track-changes="{}">{}</text:tracked-changes>"#,
+                doc.track_changes, writer.regions
+            )
+            .unwrap();
+        }
         if !writer.sequences.is_empty() {
             declarations.push_str("<text:sequence-decls>");
             for name in &writer.sequences {
@@ -1783,14 +2246,19 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
             }
             declarations.push_str("</text:sequence-decls>");
         }
-        format!(
+        let xml = format!(
             r#"{XML}<office:document-content {NS} xmlns:math="http://www.w3.org/1998/Math/MathML" xmlns:ooow="http://openoffice.org/2004/writer">{}<office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{declarations}{body}</office:text></office:body></office:document-content>"#,
             writer.font_faces(),
             writer.styles,
             list_styles()
-        )
+        );
+        let all = &doc.preserved_objects;
+        objects::prune(all, &writer.objects, &mut parts, &mut writer.pictures, &xml);
+        xml
     };
+    let changes = writer.regions.matches("<text:changed-region ").count();
     parts.extend(writer.pictures);
+    objects::insert(&writer.objects, &mut parts)?;
     parts.insert("content.xml".into(), Arc::from(content.into_bytes()));
     parts.entry("meta.xml".into()).or_insert_with(|| {
         Arc::from(
@@ -1808,7 +2276,14 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
         return Err(LIMIT);
     }
     tracing::info!(
+        event = "document.save.verify",
+        bytes = bytes.len(),
+        "read a new OpenDocument file back"
+    );
+    tracing::info!(
         blocks = doc.blocks.len(),
+        changes,
+        comments = doc.comment_info.len(),
         template = kind != MIME,
         "wrote an OpenDocument text package"
     );

@@ -147,17 +147,19 @@ pub(crate) fn sync(
         block = at.0;
         let p = *nodes.get(i + skipped).ok_or("invalid selection")?;
         let mut points = by_para.remove(&i).unwrap_or_default();
-        let mut notes = paragraph.runs.iter().filter(|r| {
-            r.format
-                .note
-                .as_deref()
-                .is_some_and(|id| !id.starts_with("end:"))
-        });
+        let mut notes = paragraph.runs.iter().filter(|r| r.format.note.is_some());
         let mut offset = 0;
         for t in p.descendants().filter(|n| {
             matches!(
                 name(*n),
-                "t" | "delText" | "tab" | "br" | "drawing" | "pict" | "sym" | "footnoteReference"
+                "t" | "delText"
+                    | "tab"
+                    | "br"
+                    | "drawing"
+                    | "pict"
+                    | "sym"
+                    | "footnoteReference"
+                    | "endnoteReference"
             )
         }) {
             if points.is_empty() {
@@ -168,7 +170,9 @@ pub(crate) fn sync(
             };
             let text = match name(t) {
                 "t" | "delText" => t.text().unwrap_or_default(),
-                "footnoteReference" => notes.next().ok_or("invalid selection")?.text.as_str(),
+                "footnoteReference" | "endnoteReference" => {
+                    notes.next().ok_or("invalid selection")?.text.as_str()
+                }
                 "drawing" | "pict" => "\u{fffc}",
                 _ => " ",
             };

@@ -2469,6 +2469,9 @@ impl EditSession {
                 .sum();
             let mut moved = vec![];
             next_fmt.anchors = None;
+            // The end of the paragraph, and what happened to it, is in the
+            // second half now.
+            next_fmt.mark_revision = para.format.mark_revision.take();
             if let Some(marks) = para.format.anchors.as_mut() {
                 Arc::make_mut(marks).retain(|m| {
                     if m.offset < clamped.offset
@@ -2632,6 +2635,7 @@ impl EditSession {
             prev.format.graphics = Some(Arc::from(all));
         }
         prev.format.fields_out = removed.format.fields_out.clone();
+        prev.format.mark_revision = removed.format.mark_revision.clone();
         prev.format.undrawn |= removed.format.undrawn;
         prev.runs.extend(
             removed
@@ -2689,7 +2693,7 @@ impl EditSession {
         if start == end {
             return Ok(());
         }
-        if self.doc.track_changes && self.doc.odt_origin.is_some() {
+        if self.doc.track_changes && self.doc.reviewed_as_odt() {
             return crate::patch::odt_review::format(
                 self,
                 DocRange::new(start, end),
@@ -2697,7 +2701,7 @@ impl EditSession {
                 None,
             );
         }
-        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+        if self.doc.track_changes && !self.doc.reviewed_as_odt() {
             return self.record_format(start.block, end.block, false, |e| {
                 e.apply_run_format(range, patch)
             });
@@ -2861,7 +2865,7 @@ impl EditSession {
         } else {
             (end_block, start_block)
         };
-        if self.doc.track_changes && self.doc.odt_origin.is_some() && !patch.is_empty() {
+        if self.doc.track_changes && self.doc.reviewed_as_odt() && !patch.is_empty() {
             return crate::patch::odt_review::format(
                 self,
                 DocRange::new(DocPos::new(lo, 0), DocPos::new(hi, 0)),
@@ -2869,7 +2873,7 @@ impl EditSession {
                 Some(patch),
             );
         }
-        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+        if self.doc.track_changes && !self.doc.reviewed_as_odt() {
             return self.record_format(lo, hi, true, |e| e.apply_paragraph_format(lo, hi, patch));
         }
         if hi >= self.doc.blocks.len() {
@@ -4226,6 +4230,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.change_author == b.change_author
         && a.revision_info == b.revision_info
         && a.format_revision == b.format_revision
+        && a.commented == b.commented
         && a.hidden == b.hidden
         && a.column_break == b.column_break
         && a.language == b.language
@@ -4249,7 +4254,12 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
     for run in runs {
-        if run.text.is_empty() && run.picture.is_none() {
+        // An empty one can be all that is left of a deleted paragraph.
+        let joins = |c: &crate::review::Commented| c.joined.is_some();
+        if run.text.is_empty()
+            && run.picture.is_none()
+            && !run.format.commented.as_deref().is_some_and(joins)
+        {
             continue;
         }
         if let Some(prev) = out.last_mut() {

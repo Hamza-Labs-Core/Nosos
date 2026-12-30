@@ -412,6 +412,7 @@ pub(crate) fn like(cell: &Cell, new_row: bool) -> Cell {
     format.undrawn = false;
     format.bookmarks = None;
     format.anchors = None;
+    format.mark_revision = None;
     Cell {
         column: cell.column,
         mirrored: cell.mirrored,
