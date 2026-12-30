@@ -168,8 +168,13 @@ fn unsupported_deleted_run(r: &Run) -> bool {
         || f.art.is_some()
         || objects::object(r).is_some()
 }
-/// Whether the list of changes can have all that is deleted in the text, and in
-/// the notes and comments that are written with it.
+/// Whether a paragraph of a note or a comment has no change of its own end or
+/// look, for which there is no place there.
+fn aside_para_fits(p: &Paragraph) -> bool {
+    p.format.mark_revision.is_none() && marks::formatting(&Format::default(), &p.format).is_none()
+}
+/// Whether the list of changes can have all that is deleted in the text, and
+/// all the changes in the notes and comments that are written with it.
 fn deleted_runs_fit(doc: &Document) -> bool {
     let marks = marks::Marks::of(doc, false);
     let fits = |r: &Run| {
@@ -206,14 +211,14 @@ fn deleted_runs_fit(doc: &Document) -> bool {
         usize::from(p.format.numbered_note || (doc.directed_runs && marks.labelled(p)))
     };
     let mut aside = aside.filter(cited);
-    if !aside.all(|p| p.runs.iter().skip(own(p)).all(fits)) {
+    if !aside.all(|p| aside_para_fits(p) && p.runs.iter().skip(own(p)).all(fits)) {
         return false;
     }
     let mut comments = marks.written().into_iter();
     comments.all(|id| {
         marks::words(doc, &id)
             .iter()
-            .all(|p| p.runs.iter().all(fits))
+            .all(|p| aside_para_fits(p) && p.runs.iter().all(fits))
     })
 }
 
@@ -803,6 +808,9 @@ impl Writer {
         out: &mut String,
         body: bool,
     ) -> Result<()> {
+        if !body && !self.page && !aside_para_fits(p) {
+            return no_changes();
+        }
         let f = &p.format;
         let index = p.runs.iter().find_map(|r| match &r.format.reference {
             Some(crate::Reference::Figures(label)) => Some(label),

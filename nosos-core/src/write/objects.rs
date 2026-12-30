@@ -836,7 +836,8 @@ pub(super) fn frame(object: &PreservedObject) -> (&str, &str) {
 }
 /// Take out of the package of a document what only its deleted objects had: their
 /// folders, their pictures and what the manifest says of both. A part that
-/// `content`, the new text, or another part still links to stays.
+/// `content`, the new text, or another part still links to stays, and so does
+/// all that such a part links to.
 pub(super) fn prune(
     all: &[Arc<PreservedObject>],
     kept: &[Arc<PreservedObject>],
@@ -862,28 +863,41 @@ pub(super) fn prune(
         let mut folders = gone.iter().filter(|f| f.ends_with('/'));
         gone.contains(path) || folders.any(|f| path.starts_with(*f))
     };
+    let within = |path: &str, link: &str| {
+        let rest = path.strip_prefix(link);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
     let main = "content.xml";
-    let others = parts
+    // Those of the deleted objects wait until something links to them.
+    type Texts<'t> = Vec<(&'t str, &'t [u8])>;
+    let (mut waiting, mut queue): (Texts<'_>, Texts<'_>) = parts
         .iter()
-        .filter(|(path, _)| path.ends_with(".xml") && *path != main && !inner(path))
-        .map(|(path, data)| (path.as_str(), &**data));
-    let mut used = HashSet::new();
-    for (path, data) in others.chain([(main, content.as_bytes())]) {
+        .filter(|(path, _)| path.ends_with(".xml") && *path != main)
+        .map(|(path, data)| (path.as_str(), &**data))
+        .partition(|(path, _)| inner(path));
+    queue.push((main, content.as_bytes()));
+    let mut used: HashSet<String> = HashSet::new();
+    while let Some((path, data)) = queue.pop() {
         let Ok(tree) = package::xml(data) else {
             continue;
         };
         let links = tree.descendants().flat_map(|n| n.attributes());
         for link in links.filter(|a| a.name() == "href") {
-            used.extend(inside(&directory(path), link.value()))
+            let target = inside(&directory(path), link.value());
+            let Some(target) = target.filter(|t| !used.contains(t)) else {
+                continue;
+            };
+            waiting.retain(|part| {
+                let found = within(part.0, &target);
+                if found {
+                    queue.push(*part)
+                }
+                !found
+            });
+            used.insert(target);
         }
     }
-    let held = |path: &str| {
-        let within = |link: &String| {
-            let rest = path.strip_prefix(link.as_str());
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        live.contains(path) || used.iter().any(within)
-    };
+    let held = |path: &str| live.contains(path) || used.iter().any(|link| within(path, link));
     let dead = |path: &str| inner(path) && !held(path);
     parts.retain(|path, _| !dead(path));
     pictures.retain(|path, _| !dead(path));
