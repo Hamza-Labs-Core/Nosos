@@ -125,6 +125,8 @@ fn detached(format: &mut Format, lost: &mut Vec<Lost>) {
     format.revision_info = None;
     format.format_revision = None;
     format.original_style = None;
+    format.mark_revision = None;
+    format.commented = None;
     format.change_author = None;
     format.note = None;
     format.theme = None;

@@ -18,6 +18,24 @@ pub struct Info {
     pub author: Arc<str>,
     pub date: Arc<str>,
 }
+/// What a piece of text has to do with comments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commented {
+    /// The comments whose range the text is in, in the order they start.
+    pub ids: Vec<Arc<str>>,
+    /// The comment this is the mark of, or the words of.
+    pub reference: Option<Arc<str>>,
+}
+/// What a comment says beside its words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommentInfo {
+    pub author: Arc<str>,
+    pub date: Arc<str>,
+    pub initials: Arc<str>,
+    /// The comment this one answers.
+    pub parent: Option<Arc<str>>,
+    pub resolved: bool,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
     #[default]

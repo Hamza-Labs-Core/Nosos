@@ -51,10 +51,9 @@ pub(super) fn notes(doc: &Document) -> Result<Vec<Comment>> {
             text: n
                 .children()
                 .filter(|p| name(*p) == "p")
-                .flat_map(|p| p.descendants())
-                .filter(|t| t.is_text())
-                .filter_map(|t| t.text())
-                .collect(),
+                .map(crate::parse::odt_words)
+                .collect::<Vec<_>>()
+                .join("\n"),
             parent: ids.get(attribute(n, "parent-name")).copied(),
             resolved: matches!(attribute(n, "resolved"), "true" | "1"),
         })
@@ -217,12 +216,7 @@ fn replace(
             let region = find(body, "tracked-changes")
                 .and_then(|n| n.children().find(|x| attribute(*x, "id") == id))
                 .ok_or(BAD)?;
-            offset += region
-                .descendants()
-                .filter(|n| n.is_text() && n.ancestors().any(|p| name(p) == "p"))
-                .filter_map(|n| n.text())
-                .map(str::len)
-                .sum::<usize>();
+            offset += crate::parse::odt_words(region).len();
             continue;
         }
         if matches!(name(t), "s" | "tab" | "line-break") {
@@ -577,13 +571,7 @@ pub(super) fn decide(edit: &mut EditSession, index: Option<usize>, accept: bool)
                     }
                 }
                 ("deletion", [at]) => {
-                    let words = kind
-                        .children()
-                        .filter(|p| name(*p) == "p")
-                        .flat_map(|p| p.descendants())
-                        .filter(|n| n.is_text())
-                        .filter_map(|n| n.text())
-                        .collect::<String>();
+                    let words = crate::parse::odt_words(kind);
                     edits.push((
                         at.range(),
                         if accept {

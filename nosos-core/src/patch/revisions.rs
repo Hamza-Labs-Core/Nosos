@@ -551,7 +551,14 @@ impl EditSession {
                 if r.children().any(|n| matches!(name(n), "ins" | "del")) {
                     return Err(UNSAFE);
                 }
-                (r.range(), append_child(raw, r, &mark))
+                // The schema wants the change before the look of the mark.
+                let own = &raw[r.range()];
+                if own.ends_with("/>") {
+                    (r.range(), append_child(raw, r, &mark))
+                } else {
+                    let at = r.range().start + start_tag(own).len();
+                    (at..at, mark)
+                }
             } else {
                 let run = format!(r#"<w:rPr xmlns:w="{ns}">{mark}</w:rPr>"#);
                 if let Some(pr) = props {

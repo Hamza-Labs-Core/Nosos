@@ -2469,6 +2469,9 @@ impl EditSession {
                 .sum();
             let mut moved = vec![];
             next_fmt.anchors = None;
+            // The end of the paragraph, and what happened to it, is in the
+            // second half now.
+            next_fmt.mark_revision = para.format.mark_revision.take();
             if let Some(marks) = para.format.anchors.as_mut() {
                 Arc::make_mut(marks).retain(|m| {
                     if m.offset < clamped.offset
@@ -2632,6 +2635,7 @@ impl EditSession {
             prev.format.graphics = Some(Arc::from(all));
         }
         prev.format.fields_out = removed.format.fields_out.clone();
+        prev.format.mark_revision = removed.format.mark_revision.clone();
         prev.format.undrawn |= removed.format.undrawn;
         prev.runs.extend(
             removed
@@ -4226,6 +4230,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.change_author == b.change_author
         && a.revision_info == b.revision_info
         && a.format_revision == b.format_revision
+        && a.commented == b.commented
         && a.hidden == b.hidden
         && a.column_break == b.column_break
         && a.language == b.language

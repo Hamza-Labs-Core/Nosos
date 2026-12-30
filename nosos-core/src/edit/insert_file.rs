@@ -69,6 +69,8 @@ fn detach(f: &mut Format) {
     f.revision_info = None;
     f.format_revision = None;
     f.original_style = None;
+    f.mark_revision = None;
+    f.commented = None;
     f.graphics = None;
     f.undrawn = false;
     f.under = None;

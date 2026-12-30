@@ -30,7 +30,7 @@ In a Markdown file, the parts you did not change are written back exactly as the
 2. Your system's own window opens and suggests a name. For a new document it is `Untitled` in your Documents folder, in the [format you chose for new documents](08-settings-and-themes.md#format-of-new-documents). For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
 3. Choose the format in the file type list, or end the name with it, such as `.odt` or `.md`. The format of the open document comes first. Press <kbd>Enter</kbd> to save.
 
-When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. A conversion that would lose tracked changes is refused.
+When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. Tracked changes to text and paragraphs, comments with their replies, footnotes and endnotes go with it, in both directions. A conversion that would lose a tracked change, such as an added table row, is refused.
 
 If there is already a file with that name, the system asks before it is replaced. **Cancel** changes nothing.
 

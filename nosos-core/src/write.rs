@@ -26,6 +26,7 @@ pub fn write_as(doc: &crate::Document, format: crate::DocumentFormat) -> crate::
     }
     .inspect_err(|error| tracing::warn!(?format, error, "a document could not be written"))
 }
+mod marks;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{FileStamp, CHANGED_MEANWHILE};
@@ -484,30 +485,13 @@ fn serializable(picture: &Picture, odt: bool) -> bool {
 }
 
 fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
-    let is_revision = |c: Option<&Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
-    if doc.has_revisions
-        || doc.any_paragraph(|p| {
-            is_revision(p.format.change.as_ref())
-                || p.runs.iter().any(|r| is_revision(r.format.change.as_ref()))
-        })
-    {
-        return Err(REVISION_SAVE_ERROR);
-    }
-    let is_comment = |c: Option<&Change>| matches!(c, Some(Change::Comment));
+    marks::check(doc)?;
     if (doc.odt_origin.is_none() && (!doc.header.is_empty() || !doc.footer.is_empty()))
         || !doc.running.is_empty()
-        || doc.footnotes.iter().any(|p| !p.format.numbered_note)
-        || !doc.endnotes.is_empty()
-        || !doc.comments.is_empty()
-        || doc.any_paragraph(|p| {
-            is_comment(p.format.change.as_ref())
-                || p.runs.iter().any(|r| is_comment(r.format.change.as_ref()))
-        })
     {
-        return Err(
-            "refusing lossy docx save: headers, footers, notes, or comments are not yet serializable",
-        );
+        return Err(marks::COMMENTS_ERROR);
     }
+    marks::check_notes(doc)?;
     if doc.odt_origin.is_some()
         && doc.any_paragraph(|p| {
             p.runs.iter().any(|r| {
@@ -638,6 +622,7 @@ struct Numbering<'d> {
     sheet: styled::Sheet<'d>,
     references: String,
     odt_styles: Option<StyleIds>,
+    marks: marks::Marks,
 }
 impl Numbering<'_> {
     fn odt_style(&mut self, kind: &'static str, name: &std::sync::Arc<str>) -> Option<usize> {
@@ -850,8 +835,22 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     } else {
         ""
     };
+    let mut notes = String::new();
+    let usual = crate::scholar::default_notes();
+    for ((kind, own), usual) in ["footnotePr", "endnotePr"]
+        .into_iter()
+        .zip(&s.notes)
+        .zip(&usual)
+    {
+        if own != usual {
+            notes.push_str(&format!(
+                r#"<w:{kind}><w:pos w:val="{}"/><w:numFmt w:val="{}"/><w:numStart w:val="{}"/><w:numRestart w:val="{}"/></w:{kind}>"#,
+                own.position, own.format, own.start, own.restart
+            ))
+        }
+    }
     out.push_str(&format!(
-        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orientation}/>\
+        "<w:sectPr>{references}{notes}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orientation}/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
     out.push_str(&s.numbering_xml("w").unwrap_or_default());
@@ -908,6 +907,18 @@ pub(crate) fn write_tabs(f: &Format, ppr: &mut String) {
             ));
         }
         ppr.push_str("</w:tabs>");
+    }
+}
+
+/// The look of a paragraph, or the one it had before a tracked change.
+fn paragraph_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
+    let f = &p.format;
+    if f.restyled {
+        let listed = !f.list.is_empty() && !is_zero_list_id(&f.list);
+        let number = listed.then(|| resolve_num_id(p, num));
+        ppr.push_str(&num.sheet.paragraph(f, number))
+    } else {
+        write_look(p, num, ppr)
     }
 }
 
@@ -1090,18 +1101,28 @@ fn write_para_xml(
     out.push_str("<w:p>");
     let f = &p.format;
     let mut ppr = String::new();
-    if f.restyled {
-        let listed = !f.list.is_empty() && !is_zero_list_id(&f.list);
-        let number = listed.then(|| resolve_num_id(p, num));
-        ppr = num.sheet.paragraph(f, number)
+    paragraph_look(p, num, &mut ppr);
+    let look = f.mark.as_ref().map(|mark| mark.xml()).unwrap_or_default();
+    if let Some(change) = num.marks.paragraph_mark(f) {
+        // Its change goes before its look.
+        let rest = look.strip_prefix("<w:rPr>").unwrap_or("</w:rPr>");
+        ppr.push_str(&format!("<w:rPr>{change}{rest}"))
     } else {
-        write_look(p, num, &mut ppr)
-    }
-    if let Some(mark) = &f.mark {
-        ppr.push_str(&mark.xml());
+        ppr.push_str(&look)
     }
     if let Some(sec) = trailing_section {
         write_sect_pr_xml(sec, &num.references, &mut ppr);
+    }
+    if let Some(info) = marks::formatting(&Format::default(), f) {
+        // What it looked like is not in every file. Then it did as it does.
+        let old = Paragraph {
+            format: f.original_style.as_deref().unwrap_or(f).clone(),
+            runs: vec![],
+        };
+        ppr.push_str(&num.marks.stamp("pPrChange", info));
+        ppr.push_str("><w:pPr>");
+        paragraph_look(&old, num, &mut ppr);
+        ppr.push_str("</w:pPr></w:pPrChange>");
     }
     if !ppr.is_empty() {
         out.push_str("<w:pPr>");
@@ -1110,6 +1131,7 @@ fn write_para_xml(
     }
     let mut ends = String::new();
     let mut caption_end = String::new();
+    out.push_str(&std::mem::take(&mut num.marks.lead));
     if f.contents {
         out.push_str(crate::edit::references::BEGIN);
     }
@@ -1129,10 +1151,19 @@ fn write_para_xml(
         }
     }
 
+    let mut after = String::new();
     for run in &p.runs {
+        out.push_str(&std::mem::take(&mut after));
         if run.format.generated_marker {
             continue;
         }
+        if num.marks.body {
+            after = num.marks.comment(run, out);
+            if num.marks.knows(&run.format) {
+                continue;
+            }
+        }
+        let (change, changed) = num.marks.around(&run.format);
         let safe_link = run.format.link.as_deref().filter(|u| is_safe_link(u));
         match safe_link.map(|url| (url, url.strip_prefix('#'))) {
             Some((_, Some(name))) => {
@@ -1149,14 +1180,30 @@ fn write_para_xml(
         }
         if run.format.numbered_note {
             if let Some(id) = run.format.note.as_deref() {
+                out.push_str(&change);
                 out.push_str(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id=""#);
                 escape_xml_attr(id, out);
                 out.push_str(r#""/></w:r>"#);
+                out.push_str(changed);
                 if safe_link.is_some() {
                     out.push_str("</w:hyperlink>");
                 }
                 continue;
             }
+        }
+        let citation = if num.marks.body {
+            num.marks.citation(&run.format)
+        } else {
+            None
+        };
+        if let Some(citation) = citation {
+            out.push_str(&change);
+            out.push_str(&citation);
+            out.push_str(changed);
+            if safe_link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
+            continue;
         }
         let field = run.format.field.filter(|_| run.picture.is_none());
         if let Some(code) = run
@@ -1177,16 +1224,23 @@ fn write_para_xml(
             };
             out.push_str(&format!(r#"<w:fldSimple w:instr="{instr}">"#));
         }
+        out.push_str(&change);
         out.push_str("<w:r>");
-        if f.restyled || run.format.restyled {
-            out.push_str(&num.sheet.text(f, &run.format))
-        } else {
-            write_run_props(
-                &run.format,
-                num.odt_style("character", &run.format.char_style),
-                out,
-            )
+        let mut props = text_look(f, &run.format, num);
+        if let Some(info) = marks::formatting(f, &run.format) {
+            let old = run.format.original_style.as_deref();
+            let old = text_look(f, old.unwrap_or(&run.format), num);
+            let old = if old.is_empty() { "<w:rPr/>" } else { &old };
+            let stamp = num.marks.stamp("rPrChange", info);
+            let head = props.strip_suffix("</w:rPr>").unwrap_or("<w:rPr>");
+            props = format!("{head}{stamp}>{old}</w:rPrChange></w:rPr>");
         }
+        out.push_str(&props);
+        let words = if run.format.change == Some(Change::Deletion) && !changed.is_empty() {
+            "delText"
+        } else {
+            "t"
+        };
         if let Some(picture) = &run.picture {
             num.drawings += 1;
             let id = if picture.art.is_some() {
@@ -1207,6 +1261,7 @@ fn write_para_xml(
             };
             out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
             out.push_str("</w:r>");
+            out.push_str(changed);
             if safe_link.is_some() {
                 out.push_str("</w:hyperlink>");
             }
@@ -1218,6 +1273,7 @@ fn write_para_xml(
             num.drawings += 1;
             out.push_str(&crate::typography::drawing(warp, &escaped, num.drawings));
             out.push_str("</w:r>");
+            out.push_str(changed);
             if safe_link.is_some() {
                 out.push_str("</w:hyperlink>");
             }
@@ -1227,9 +1283,9 @@ fn write_para_xml(
         let mut seg = String::new();
         let flush_seg = |buf: &mut String, dest: &mut String| {
             if !buf.is_empty() {
-                dest.push_str("<w:t xml:space=\"preserve\">");
+                let _ = write!(dest, "<w:{words} xml:space=\"preserve\">");
                 escape_xml_text(buf, dest);
-                dest.push_str("</w:t>");
+                let _ = write!(dest, "</w:{words}>");
                 buf.clear();
             }
         };
@@ -1273,6 +1329,7 @@ fn write_para_xml(
         }
         flush_seg(&mut seg, out);
         out.push_str("</w:r>");
+        out.push_str(changed);
         if field.is_some() || (run.format.field_code.is_some() && run.picture.is_none()) {
             out.push_str("</w:fldSimple>")
         }
@@ -1284,6 +1341,7 @@ fn write_para_xml(
             caption_end.clear();
         }
     }
+    out.push_str(&after);
     out.push_str(&caption_end);
     out.push_str(&ends);
     if f.contents {
@@ -1293,6 +1351,16 @@ fn write_para_xml(
         out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#)
     }
     out.push_str("</w:p>");
+}
+
+/// The look of text, or the one it had before a tracked change.
+fn text_look(paragraph: &Format, f: &Format, num: &mut Numbering<'_>) -> String {
+    if paragraph.restyled || f.restyled {
+        return num.sheet.text(paragraph, f);
+    }
+    let mut out = String::new();
+    write_run_props(f, num.odt_style("character", &f.char_style), &mut out);
+    out
 }
 
 /// The sign a character of a text stands for, as the file named it.
@@ -1715,7 +1783,10 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     let directed = directed(doc);
     let doc = directed.as_ref().unwrap_or(doc);
     let bytes = crate::patch::pages::decorate(serialize(doc)?, doc)?;
-    let bytes = crate::patch::pages::footnotes(bytes, doc)?;
+    let mut bytes = crate::patch::pages::footnotes(bytes, doc)?;
+    if doc.track_changes && doc.origin.is_none() {
+        bytes = crate::patch::pages::tracking(&bytes, true)?;
+    }
     let bytes = crate::properties::docx(bytes, doc)?;
     let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
     if doc.blocks.iter().any(|b| match b {
@@ -1841,6 +1912,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         pictures: vec![],
         drawings: 0,
         art: vec![],
+        marks: marks::Marks::of(doc, true),
     };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.
@@ -1891,8 +1963,9 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         story_rels.push_str(&format!(
             r#"<Relationship Id="rId{kind}" Type="{R_NS}/{kind}" Target="{kind}1.xml"/>"#
         ));
-        stories.push((kind, xml, links));
+        stories.push((format!("{kind}1"), xml, links));
     }
+    num.marks.body = true;
     for (block_idx, block) in doc.blocks.iter().enumerate() {
         if body.len() > MAX_XML_ENTRY_BYTES {
             return Err("serialized document.xml exceeds reader 24 MiB part limit");
@@ -1936,7 +2009,32 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
 
     write_sect_pr_xml(&doc.section, &num.references, &mut body);
     body.push_str("</w:body></w:document>");
-    let body = crate::patch::bookmarks::sync(body, None, doc)?;
+    num.marks.body = false;
+    if !num.marks.whole() {
+        return Err(marks::COMMENTS_ERROR);
+    }
+    let unmarked = marks::without_comment_marks(doc);
+    let body = crate::patch::bookmarks::sync(body, None, unmarked.as_ref().unwrap_or(doc))?;
+    for story in marks::stories(doc, &mut num) {
+        let kind = &story.0;
+        if story.1.contains("rIdArtwork") {
+            return Err(marks::COMMENTS_ERROR);
+        }
+        let _ = write!(
+            story_types,
+            r#"<Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
+        );
+        let scope = if kind == "commentsExtended" {
+            "http://schemas.microsoft.com/office/2011/relationships"
+        } else {
+            R_NS
+        };
+        let _ = write!(
+            story_rels,
+            r#"<Relationship Id="rId{kind}" Type="{scope}/{kind}" Target="{kind}.xml"/>"#
+        );
+        stories.push(story);
+    }
 
     let root_rels = root_relationships(APP_REL);
     let mut doc_rels = format!(
@@ -2030,8 +2128,8 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             rels.push_str(&doc_rels[image_start..]);
         }
         rels.push_str("</Relationships>");
-        story_parts.push((format!("word/{kind}1.xml"), xml));
-        story_parts.push((format!("word/_rels/{kind}1.xml.rels"), rels));
+        story_parts.push((format!("word/{kind}.xml"), xml));
+        story_parts.push((format!("word/_rels/{kind}.xml.rels"), rels));
     }
     doc_rels.push_str("</Relationships>");
 

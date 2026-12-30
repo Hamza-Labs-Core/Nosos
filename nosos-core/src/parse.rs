@@ -417,6 +417,63 @@ fn revision(n: Node<'_>) -> Arc<review::Info> {
     })
 }
 
+/// Whether an element of a Word file records a change that this app shows but
+/// can keep only in the file it came in.
+fn unsupported_revision(n: Node<'_>) -> bool {
+    let change = |a: Node<'_>| matches!(tag(a), "ins" | "del" | "moveFrom" | "moveTo");
+    match tag(n) {
+        "rPrChange" | "pPrChange" | "delText" | "moveFromRangeStart" | "moveToRangeStart" => false,
+        _ if change(n) => {
+            n.ancestors()
+                .skip(1)
+                .any(|a| change(a) || matches!(tag(a), "trPr" | "numPr"))
+                || n.next_siblings()
+                    .skip(1)
+                    .any(|a| change(a) && tag(a.parent().unwrap_or(a)) == "rPr")
+        }
+        _ => true,
+    }
+}
+/// The same for a change of OpenDocument text: what was deleted is more than
+/// words in one paragraph.
+fn unsupported_region(region: Node<'_>) -> bool {
+    let Some(deleted) = child(region, "deletion") else {
+        return false;
+    };
+    let mut parts = deleted
+        .children()
+        .filter(|n| n.is_element() && tag(*n) != "change-info");
+    let plain = parts.next().is_some_and(|p| {
+        tag(p) == "p"
+            && p.descendants()
+                .skip(1)
+                .filter(|n| n.is_element())
+                .all(|n| matches!(tag(n), "span" | "s" | "tab" | "line-break"))
+    });
+    !plain || parts.next().is_some() || attr(region, "paragraph-break") == "true"
+}
+/// The words in the paragraphs of a part of OpenDocument text, with its spaces,
+/// tabs and line breaks.
+pub(crate) fn odt_words(n: Node<'_>) -> String {
+    let mut out = String::new();
+    for x in n
+        .descendants()
+        .filter(|x| x.ancestors().any(|a| tag(a) == "p"))
+    {
+        match tag(x) {
+            "s" => {
+                let count = attr(x, "c").parse::<usize>().unwrap_or(1).min(256);
+                out.extend(std::iter::repeat_n(' ', count))
+            }
+            "tab" => out.push('\t'),
+            "line-break" => out.push('\n'),
+            _ if x.is_text() => out.push_str(x.text().unwrap_or_default()),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn properties(n: Node<'_>, f: &mut Format, theme: &Theme) {
     apply(n, f, None, theme)
 }
@@ -1182,7 +1239,14 @@ struct Reader<'a> {
 
     revisions: HashMap<&'a str, Node<'a>>,
     insertions: std::collections::BTreeMap<String, Arc<review::Info>>,
-    format_changes: std::collections::BTreeMap<String, Arc<review::Info>>,
+    /// With the look the text had, where the file says it.
+    format_changes: std::collections::BTreeMap<String, (Arc<review::Info>, Option<Arc<Format>>)>,
+    /// Where the range of each comment starts and ends in the main part, in
+    /// document order, and how many of those places were passed.
+    comment_edges: Vec<(usize, Arc<str>, bool)>,
+    comment_edge: usize,
+    /// The comments on the text being read.
+    comments_here: Vec<Arc<str>>,
     default_style: &'a str,
     /// What tables say of the text in their cells, by the style of the table
     /// and its parts that are for the cell.
@@ -1422,9 +1486,11 @@ impl<'a> Reader<'a> {
                 if self.word =>
             {
                 self.doc.has_revisions = true;
+                self.doc.unsupported_revisions |= unsupported_revision(n);
             }
             "changed-region" => {
                 self.doc.has_revisions = true;
+                self.doc.unsupported_revisions |= unsupported_region(n);
                 self.revisions.insert(attr(n, "id"), n);
             }
             "numeral" | "arabicNumeral" => {
@@ -1605,8 +1671,72 @@ impl<'a> Reader<'a> {
         id
     }
 
+    /// Find the ranges of the comments in the main part. One that has no end,
+    /// or no start, is a point: its mark says where.
+    fn comment_ranges(&mut self, main: Node<'_>) {
+        let raw = main.document().input_text();
+        let end = if self.word {
+            "commentRangeEnd"
+        } else {
+            "annotation-end"
+        };
+        if !raw.contains(end) {
+            return;
+        }
+        let mut edges = vec![];
+        let mut found: HashMap<&str, [bool; 2]> = HashMap::new();
+        for n in main.descendants() {
+            // The words of an OpenDocument comment are not in its range.
+            let (at, id, start) = match (self.word, tag(n)) {
+                (true, "commentRangeStart") => (n.range().start, attr(n, "id"), true),
+                (true, "commentRangeEnd") => (n.range().start, attr(n, "id"), false),
+                (false, "annotation") => (n.range().end, attr(n, "name"), true),
+                (false, "annotation-end") => (n.range().start, attr(n, "name"), false),
+                _ => continue,
+            };
+            let seen = found.entry(id).or_default();
+            // Neither a second place nor an end before the start counts.
+            if id.is_empty() || seen[usize::from(start)] || !(start || seen[1]) {
+                continue;
+            }
+            seen[usize::from(start)] = true;
+            edges.push((at, id, start));
+        }
+        edges.retain(|(_, id, _)| found.get(id) == Some(&[true; 2]));
+        self.comment_edges = edges
+            .into_iter()
+            .map(|(at, id, start)| (at, id.into(), start))
+            .collect();
+    }
+    /// What the text at this place has to do with comments.
+    fn commented(
+        &mut self,
+        at: usize,
+        reference: Option<Arc<str>>,
+    ) -> Option<Arc<review::Commented>> {
+        while let Some((_, id, start)) = self
+            .comment_edges
+            .get(self.comment_edge)
+            .filter(|(edge, ..)| *edge <= at)
+        {
+            if *start {
+                self.comments_here.push(id.clone())
+            } else {
+                self.comments_here.retain(|open| open != id)
+            }
+            self.comment_edge += 1;
+        }
+        (reference.is_some() || !self.comments_here.is_empty()).then(|| {
+            Arc::new(review::Commented {
+                ids: self.comments_here.clone(),
+                reference,
+            })
+        })
+    }
+
     fn inline(&mut self, n: Node<'_>, base: &Format, p: &mut Paragraph) -> Result<()> {
         self.charge(8)?;
+        let mut mark = None;
         let mut f = base.clone();
         if !self.word {
             if let Some(code) = n
@@ -1907,7 +2037,11 @@ impl<'a> Reader<'a> {
                         if let Some(change) = child(*region, "insertion") {
                             self.insertions.insert(id.to_owned(), revision(change));
                         } else if let Some(change) = child(*region, "format-change") {
-                            self.format_changes.insert(id.to_owned(), revision(change));
+                            // The style around the change is what it replaced.
+                            let old =
+                                (attr(*region, "scope") == "text").then(|| Arc::new(base.clone()));
+                            self.format_changes
+                                .insert(id.to_owned(), (revision(change), old));
                         }
                     }
                     return Ok(());
@@ -1985,14 +2119,8 @@ impl<'a> Reader<'a> {
                         .get(attr(n, "change-id"))
                         .and_then(|r| child(*r, "deletion"))
                     {
-                        for node in deleted.descendants() {
-                            self.charge(1)?;
-                            if node.is_text() && node.ancestors().any(|a| tag(a) == "p") {
-                                let s = node.text().unwrap_or_default();
-                                self.charge(s.len())?;
-                                text.push_str(s)
-                            }
-                        }
+                        self.charge(deleted.descendants().count())?;
+                        text = odt_words(deleted);
                         f.revision_info = Some(revision(deleted));
                         f.change = Some(Change::Deletion);
                     }
@@ -2068,6 +2196,9 @@ impl<'a> Reader<'a> {
                 }
                 "commentReference" | "footnoteReference" | "endnoteReference" => {
                     f.comment_reference = tag(n) == "commentReference";
+                    if f.comment_reference {
+                        mark = Some(attr(n, "id").into())
+                    }
                     if tag(n) == "footnoteReference" {
                         f.note = Some(attr(n, "id").into())
                     } else if tag(n) == "endnoteReference" {
@@ -2146,9 +2277,39 @@ impl<'a> Reader<'a> {
                     }
                     if comment {
                         let mut note = Paragraph::default();
-                        for mut p in paragraphs {
+                        for (i, mut p) in paragraphs.into_iter().enumerate() {
+                            if i > 0 {
+                                note.runs.push(Run {
+                                    text: "\n".into(),
+                                    format: Format::default(),
+                                    picture: None,
+                                })
+                            }
                             note.runs.append(&mut p.runs)
                         }
+                        let id: Arc<str> = match attr(n, "name") {
+                            "" => format!("#{}", n.range().start).into(),
+                            name => name.into(),
+                        };
+                        let said = |k| child(n, k).and_then(|x| x.text()).unwrap_or_default();
+                        self.doc.comment_info.insert(
+                            id.clone(),
+                            review::CommentInfo {
+                                author: said("creator").into(),
+                                date: said("date").into(),
+                                initials: said("creator-initials").into(),
+                                parent: Some(attr(n, "parent-name"))
+                                    .filter(|name| !name.is_empty())
+                                    .map(Into::into),
+                                resolved: on(attr(n, "resolved"))
+                                    && !attr(n, "resolved").is_empty(),
+                            },
+                        );
+                        note.format.commented = Some(Arc::new(review::Commented {
+                            ids: vec![],
+                            reference: Some(id.clone()),
+                        }));
+                        mark = Some(id);
                         f.comment_reference = true;
                         self.doc.comments.push(note);
                         text.push_str("[*]")
@@ -2165,9 +2326,12 @@ impl<'a> Reader<'a> {
                             .unwrap_or(0)
                             .saturating_add(1);
                         f.note = Some(format!("{prefix}{number}").into());
+                        // One with more paragraphs was gone on with elsewhere.
+                        let authored =
+                            paragraphs.len() == 1 && attr(n, "id").starts_with("NososFootnote");
                         for mut note in paragraphs {
                             note.format.note = f.note.clone();
-                            if attr(n, "id").starts_with("NososFootnote") {
+                            if authored {
                                 note.format.numbered_note = true;
                                 note.runs.insert(
                                     0,
@@ -2826,9 +2990,13 @@ impl<'a> Reader<'a> {
                 self.object += 1;
                 f.object = self.object
             }
-            if let Some(info) = self.format_changes.values().next() {
+            if let Some((info, old)) = self.format_changes.values().next() {
                 f.format_revision = Some(info.clone());
+                if old.is_some() {
+                    f.original_style.clone_from(old);
+                }
             }
+            f.commented = self.commented(n.range().start, mark);
             if f.change.is_none() {
                 if let Some(info) = self.insertions.values().next() {
                     f.revision_info = Some(info.clone());
@@ -3329,6 +3497,13 @@ impl<'a> Reader<'a> {
         }
         f.indent_set = [false; 3];
         f.mark = None;
+        let ends = prop
+            .and_then(|pr| child(pr, "rPr"))
+            .and_then(|r| {
+                r.children()
+                    .find(|n| matches!(tag(*n), "ins" | "del" | "moveFrom" | "moveTo"))
+            })
+            .map(revision);
         if let Some(pr) = prop {
             if let Some(mark) = child(pr, "rPr")
                 .and_then(|r| r.children().find(|n| matches!(tag(*n), "ins" | "del")))
@@ -3347,16 +3522,24 @@ impl<'a> Reader<'a> {
             self.mark_style(pr, &mut f)?
         }
         if !self.word {
-            if let Some(kind) = n
+            let region = n
                 .children()
                 .filter(|x| matches!(tag(*x), "change" | "change-start"))
-                .filter_map(|x| self.revisions.get(attr(x, "change-id")))
+                .filter_map(|x| self.revisions.get(attr(x, "change-id")).copied())
                 .find(|r| {
-                    attr(**r, "paragraph-break") == "true" || attr(**r, "scope") == "paragraph"
-                })
-                .and_then(|r| r.children().find(|n| n.is_element()))
-            {
-                f.format_revision = Some(revision(kind));
+                    attr(*r, "paragraph-break") == "true" || attr(*r, "scope") == "paragraph"
+                });
+            if let Some(region) = region {
+                if let Some(kind) = region.children().find(|n| n.is_element()) {
+                    f.format_revision = Some(revision(kind));
+                }
+                if attr(region, "scope") == "paragraph" {
+                    let mut prior = self.default.clone();
+                    let name = attr(region, "previous-style");
+                    self.style(name, &mut prior, false)?;
+                    prior.style_id = name.into();
+                    f.original_style = Some(Arc::new(prior));
+                }
             }
         }
         // An ODF heading says its level, or is of the first one.
@@ -3500,6 +3683,18 @@ impl<'a> Reader<'a> {
         // A field that goes on in the next paragraph stays, whatever goes in
         // this one.
         p.format.fields_out = crossing(&self.fields);
+        p.format.mark_revision = if self.word {
+            ends
+        } else {
+            // Its place in a list is not in the style it had.
+            if let Some(old) = &mut p.format.original_style {
+                let old = Arc::make_mut(old);
+                old.list = f.list.clone();
+                (old.level, old.heading) = (f.level, f.heading);
+            }
+            // An insertion that goes on after this paragraph has its end too.
+            self.insertions.values().next().cloned()
+        };
         for (instr, _, emitted, number) in &mut self.fields {
             instr.clear();
             *emitted = true;
@@ -4115,7 +4310,9 @@ impl<'a> Reader<'a> {
                     for r in runs {
                         if r.text == "\u{c}" {
                             if !p.runs.is_empty() {
-                                self.doc.blocks.push(Block::Paragraph(Box::new(p.clone())));
+                                let mut head = p.clone();
+                                head.format.mark_revision = None;
+                                self.doc.blocks.push(Block::Paragraph(Box::new(head)));
                                 p.runs.clear()
                             }
                             self.doc.blocks.push(Block::Break)
@@ -4774,6 +4971,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         }
     }
     reader.main = word;
+    reader.comment_ranges(main.root_element());
     if let Err(e) = reader.body(body) {
         if e == "document work limit" {
             reader.doc.truncated = true
@@ -4782,6 +4980,8 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         }
     }
     reader.main = false;
+    reader.comment_edges.clear();
+    reader.comments_here.clear();
     if word {
         if let Some(last) = child(body, "sectPr") {
             reader.doc.section = reader.section(last)
@@ -4817,6 +5017,8 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         .flatten()
         .cloned()
         .collect();
+    // The comment each paragraph id is of, which is how threads name them.
+    let mut said: HashMap<String, Arc<str>> = HashMap::new();
     for (name, data) in &parts {
         let running = refs.contains(name);
         let comments = name == "word/comments.xml";
@@ -4871,6 +5073,11 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             reader.doc.has_revisions |= tree
                 .descendants()
                 .any(|n| matches!(tag(n), "ins" | "del" | "moveTo" | "moveFrom"));
+            reader.doc.unsupported_revisions |= tree.descendants().any(|n| {
+                (matches!(tag(n), "ins" | "del" | "moveTo" | "moveFrom")
+                    || tag(n).ends_with("Change"))
+                    && (running || unsupported_revision(n))
+            });
             inventory_fields(&tree, &mut reader.doc.external);
             let mut nodes = vec![];
             if running {
@@ -4898,7 +5105,28 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                         .ancestors()
                         .find(|a| matches!(tag(*a), "comment" | "footnote" | "endnote"))
                         .map_or("", |a| attr(a, "id"));
-                    if !comments {
+                    if comments {
+                        let own: Arc<str> = id.into();
+                        if let Some(note) = n.ancestors().find(|a| tag(*a) == "comment") {
+                            reader
+                                .doc
+                                .comment_info
+                                .entry(own.clone())
+                                .or_insert_with(|| review::CommentInfo {
+                                    author: attr(note, "author").into(),
+                                    date: attr(note, "date").into(),
+                                    initials: attr(note, "initials").into(),
+                                    ..Default::default()
+                                });
+                        }
+                        if !attr(n, "paraId").is_empty() {
+                            said.insert(attr(n, "paraId").to_owned(), own.clone());
+                        }
+                        p.format.commented = Some(Arc::new(review::Commented {
+                            ids: vec![],
+                            reference: Some(own),
+                        }));
+                    } else {
                         p.format.numbered_note = name == "word/footnotes.xml"
                             && n.descendants()
                                 .any(|x| tag(x) == "pStyle" && attr(x, "val") == "NososFootnote");
@@ -4928,6 +5156,27 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 } else {
                     reader.doc.footnotes.push(p)
                 }
+            }
+        }
+    }
+    if let Some(data) = parts
+        .get("word/commentsExtended.xml")
+        .filter(|_| word && !said.is_empty())
+    {
+        let mut allowance = spare;
+        let (bytes, truncated) = package::bounded_xml(data, &mut allowance)?;
+        reader.doc.truncated |= truncated;
+        let tree = xml(&bytes)?;
+        for n in tree.descendants().filter(|n| tag(*n) == "commentEx") {
+            let Some(id) = said.get(attr(n, "paraId")) else {
+                continue;
+            };
+            if let Some(info) = reader.doc.comment_info.get_mut(id) {
+                info.resolved = matches!(attr(n, "done"), "1" | "true" | "on");
+                info.parent = said
+                    .get(attr(n, "paraIdParent"))
+                    .filter(|parent| *parent != id && !attr(n, "paraIdParent").is_empty())
+                    .cloned();
             }
         }
     }

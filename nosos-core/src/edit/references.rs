@@ -452,6 +452,7 @@ pub(crate) fn renumber(doc: &mut Document) -> bool {
         }
     }
     let mut seen = HashSet::new();
+    let numbered = doc.directed_runs;
     for p in &mut doc.footnotes {
         let first_part = p
             .format
@@ -459,7 +460,9 @@ pub(crate) fn renumber(doc: &mut Document) -> bool {
             .as_ref()
             .is_some_and(|id| seen.insert(id.clone()));
         if let Some((authored, label)) = p.format.note.as_ref().and_then(|id| labels.get(id)) {
-            if !authored && (label.is_empty() || !first_part) {
+            // Notes of OpenDocument text have no run for their number: the
+            // first one is what they say.
+            if !authored && (label.is_empty() || !first_part || !numbered) {
                 continue;
             }
             if let Some(first) = p.runs.first_mut() {

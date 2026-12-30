@@ -205,6 +205,11 @@ pub struct Format {
     pub revision_info: Option<Arc<review::Info>>,
     pub format_revision: Option<Arc<review::Info>>,
     pub original_style: Option<Arc<Format>>,
+    /// Who added or deleted the end of this paragraph, apart from a change of
+    /// its look, which [`format_revision`](Self::format_revision) has.
+    pub mark_revision: Option<Arc<review::Info>>,
+    /// The comments on this text, and the one whose mark or words this is.
+    pub commented: Option<Arc<review::Commented>>,
     /// Author active when this run was typed or inserted, so later author
     /// changes never reattribute earlier edits on save.
     pub change_author: Option<Arc<str>>,
@@ -893,6 +898,9 @@ pub struct Document {
     pub theme_colors: Arc<[ThemeColor]>,
     /// The input contains tracked changes, including revisions with no visible run.
     pub has_revisions: bool,
+    /// Some of those changes are not on text, a paragraph or its look, such as
+    /// a new table row. Only the package they came in can keep them.
+    pub unsupported_revisions: bool,
     pub track_changes: bool,
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
@@ -910,6 +918,8 @@ pub struct Document {
     pub footer: Vec<Paragraph>,
     pub footnotes: Vec<Paragraph>,
     pub comments: Vec<Paragraph>,
+    /// Who wrote each comment, and its place in a thread, by its id.
+    pub comment_info: std::collections::BTreeMap<Arc<str>, review::CommentInfo>,
     pub external: Vec<Arc<str>>,
     /// The source records a direction for every run (DOCX `w:rtl`). A run
     /// without it that holds only Latin text or numbers then stays a

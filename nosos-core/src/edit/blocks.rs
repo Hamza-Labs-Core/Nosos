@@ -45,6 +45,7 @@ impl EditSession {
             p.format.list = list_kind(&doc, p).into();
             p.format.source = 0;
             p.format.bookmarks = None;
+            p.format.mark_revision = None;
             p.runs.retain(|r| !r.format.generated_marker);
             for r in &mut p.runs {
                 let f = &mut r.format;
@@ -54,6 +55,7 @@ impl EditSession {
                 f.control = 0;
                 f.complex_field = 0;
                 f.anchors = None;
+                f.commented = None;
             }
         };
         for b in &mut blocks {

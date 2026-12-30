@@ -566,8 +566,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Paste first, then choose a paste option.",
         ),
         nosos_core::write::REVISION_SAVE_ERROR => (
-            "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا.",
-            "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first.",
+            "في هذا المستند تغييرات من المراجعة على الجداول أو الترقيم أو الترويسات، ولا يمكن نقلها إلى ملف جديد. اقبلها أو ارفضها في المستند الأصلي أولًا.",
+            "This document has tracked changes to tables, numbering or headers, which can't be moved to a new file. Accept or reject them in the original document first.",
         ),
         store::CHANGED_ERROR => (
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
