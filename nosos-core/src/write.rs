@@ -4349,6 +4349,12 @@ mod tests {
         assert!(!comment_doc.has_revisions);
         assert!(write_docx(&comment_doc).unwrap() == comment_bytes);
         let anew = write_new(&comment_doc).unwrap();
+        // The Open XML SDK checks it in CI.
+        if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = std::path::Path::new(&folder).join("review-unit-comment.docx");
+            std::fs::write(path, &anew).unwrap();
+        }
         let reopened = crate::parse(&anew).unwrap();
         assert_eq!(reopened.comments.len(), 1);
         assert!(saved_part(&anew, "word/comments.xml").contains("Note"));

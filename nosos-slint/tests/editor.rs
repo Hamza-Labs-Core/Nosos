@@ -1016,3 +1016,58 @@ fn a_review_without_a_word_package_is_saved_in_both_languages() {
         assert_eq!(saved.full_text(), "new text");
     }
 }
+
+#[test]
+fn a_save_that_would_lose_an_object_writes_nothing() {
+    i_slint_backend_testing::init_no_event_loop();
+    let source = {
+        use std::io::{Cursor, Write};
+        let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, text) in [
+            ("mimetype", "application/vnd.oasis.opendocument.text"),
+            (
+                "content.xml",
+                r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text><text:p>text <draw:frame><draw:object xlink:href="./Object 1"/></draw:frame></text:p></office:text></office:body></office:document-content>"#,
+            ),
+            (
+                "Object 1/content.xml",
+                r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:chart/></office:body></office:document-content>"#,
+            ),
+        ] {
+            zip.start_file(name, stored).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let folder = std::env::temp_dir().join(format!("nosos-object-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (own, there) = (folder.join("own.odt"), folder.join("there.docx"));
+    std::fs::write(&own, &source).unwrap();
+    std::fs::write(&there, "what was there").unwrap();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::from_file(&own, &source, false, false)
+        .unwrap()
+        .attach(&ui);
+    ui.set_ui_rtl(false);
+    assert!(editor.borrow().session().document().undrawn);
+    ui.invoke_dispatch("text".into(), "new ".into());
+    assert!(ui.get_state().dirty);
+    let text = editor.borrow().session().full_text();
+    for path in [folder.join("new.docx"), there.clone()] {
+        ui.set_dialog("save-as".into());
+        ui.invoke_dispatch("write".into(), path.to_string_lossy().as_ref().into());
+        assert!(!ui.get_notice().is_empty());
+        assert!(ui.get_state().dirty);
+        assert_eq!(ui.get_state().name, "own.odt");
+        assert_eq!(editor.borrow().session().full_text(), text);
+    }
+    assert!(!folder.join("new.docx").exists());
+    assert_eq!(std::fs::read(&there).unwrap(), b"what was there");
+    assert!(std::fs::read(&own).unwrap() == source);
+    // Nothing else was left beside them.
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    std::fs::remove_dir_all(folder).unwrap();
+}

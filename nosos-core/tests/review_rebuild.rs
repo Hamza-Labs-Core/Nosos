@@ -7,9 +7,12 @@ use nosos_core::{
     edit::{DocPos, EditSession},
     parse,
     review::{Kind, Review, View},
-    write::{write_docx, write_odt},
+    rtf::RtfLoss,
+    write::{assess_save, write_docx, write_odt, SaveIssue, SaveRoute, REVISION_SAVE_ERROR},
+    Block, Change, Document, DocumentFormat, Format, Paragraph, Run,
 };
 use std::io::{Cursor, Read, Write};
+use std::sync::Arc;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
@@ -91,6 +94,55 @@ fn keep(name: &str, bytes: &[u8]) {
         let path = std::path::Path::new(&folder).join(format!("review-{name}.docx"));
         std::fs::write(path, bytes).unwrap();
     }
+}
+/// The words in each of these elements.
+fn said(xml: &str, tag: (&str, &str)) -> Vec<String> {
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    let words = |n: roxmltree::Node<'_, '_>| -> String {
+        let all = n.descendants().filter(|x| x.is_text());
+        all.map(|x| x.text().unwrap()).collect()
+    };
+    let all = tree.descendants().filter(|n| n.has_tag_name(tag));
+    all.map(words).collect()
+}
+/// The package with these parts added, or in the place of its own.
+fn with_parts(bytes: &[u8], changes: &[(&str, String)]) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut files: Vec<(String, String)> = vec![];
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        files.push((file.name().to_owned(), text));
+    }
+    for (name, text) in changes {
+        files.retain(|(old, _)| old != name);
+        files.push((name.to_string(), text.clone()))
+    }
+    let files: Vec<_> = files.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+    zipped(&files)
+}
+/// The document of a file, as if it had none.
+fn alone(bytes: &[u8]) -> Document {
+    let mut doc = parse(bytes).unwrap();
+    assert!(!doc.incomplete());
+    (doc.origin, doc.odt_origin) = (None, None);
+    doc
+}
+fn typed(doc: Document, block: usize) -> Document {
+    let mut edit = EditSession::from_document(doc);
+    edit.insert_text(DocPos::new(block, 0), "Now ", None, false)
+        .unwrap();
+    edit.document().clone()
+}
+fn runs(doc: &Document) -> Vec<&Run> {
+    let mut all = vec![];
+    for block in &doc.blocks {
+        if let Block::Paragraph(p) = block {
+            all.extend(&p.runs)
+        }
+    }
+    all
 }
 fn kinds(edit: &EditSession) -> Vec<Kind> {
     Review::new(edit.document(), View::All)
@@ -204,7 +256,14 @@ fn foreign_notes_get_parts_with_separators_in_schema_order() {
         assert_eq!(ids[0], (Some("separator"), "-1"));
         assert_eq!(ids[1], (Some("continuationSeparator"), "0"));
         assert_eq!(ids[2], (None, "1"));
-        assert!(xml.contains(text) && xml.contains(&format!("<w:{kind}Ref/>")));
+        // The mark of the endnote is a letter, and not its number.
+        let mark = if kind == "endnote" {
+            r#"<w:t xml:space="preserve">i</w:t>"#
+        } else {
+            "<w:footnoteRef/>"
+        };
+        assert!(xml.contains(mark), "{xml}");
+        assert!(said(&xml, (W, kind)).iter().any(|n| n.contains(text)));
         roxmltree::Document::parse(&part(&saved, "word/document.xml"))
             .unwrap()
             .descendants()
@@ -242,8 +301,12 @@ fn an_authored_footnote_leaves_open_document_comments_and_notes_whole() {
     // The two kinds of footnote share one part of a Word file.
     let word = write_docx(edit.document()).unwrap();
     keep("both-footnotes", &word);
-    let notes = part(&word, "word/footnotes.xml");
-    assert!(notes.contains("Foreign words") && notes.contains("authored"));
+    // OpenDocument text has an element for each space, so the words of a note
+    // can be in more than one run.
+    let notes = said(&part(&word, "word/footnotes.xml"), (W, "footnote"));
+    let count = |words: &str| notes.iter().filter(|n| n.contains(words)).count();
+    assert_eq!(notes.len(), 4, "{notes:?}");
+    assert_eq!((count("Foreign words"), count("authored")), (1, 1));
 }
 
 fn word(body: &str) -> Vec<u8> {
@@ -370,10 +433,7 @@ fn changes_of_a_table_are_still_refused_when_a_file_is_written_anew() {
         assert!(write_docx(&doc).unwrap() == source);
         assert!(write_odt(&doc).unwrap_err().contains("tracked changes"));
         doc.origin = None;
-        assert_eq!(
-            write_docx(&doc),
-            Err(nosos_core::write::REVISION_SAVE_ERROR)
-        );
+        assert_eq!(write_docx(&doc), Err(REVISION_SAVE_ERROR));
     }
 }
 
@@ -409,4 +469,551 @@ fn a_recorded_paragraph_mark_goes_first_in_its_properties() {
         .unwrap();
     assert!(mark.prev_sibling_element().is_none(), "{xml}");
     keep("paragraph-mark", &saved);
+}
+
+const CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+const DC: &str = "http://purl.org/dc/elements/1.1/";
+
+/// A chart of a kind that is not drawn.
+fn chart_part() -> String {
+    let values = r#"<c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit>"#;
+    let axis = |id: u8, side: &str, other: u8| {
+        format!(
+            r#"<c:valAx><c:axId val="{id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="{side}"/><c:crossAx val="{other}"/></c:valAx>"#
+        )
+    };
+    format!(
+        r#"<c:chartSpace xmlns:c="{CHART}"><c:chart><c:plotArea><c:layout/><c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:xVal>{values}</c:xVal><c:yVal>{values}</c:yVal></c:ser><c:axId val="1"/><c:axId val="2"/></c:scatterChart>{}{}</c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#,
+        axis(1, "b", 2),
+        axis(2, "l", 1)
+    )
+}
+fn drawn_chart(number: usize) -> String {
+    format!(
+        r#"<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="2540000" cy="1270000"/><wp:docPr id="{number}" name="Chart {number}"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="{CHART}"><c:chart xmlns:c="{CHART}" xmlns:r="{REL}" r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    )
+}
+/// A Word file whose main part has a link `rIdChart`, and a chart part.
+fn linked(body: &str, link: &str) -> Vec<u8> {
+    let source = word(body);
+    let rels = part(&source, "word/_rels/document.xml.rels");
+    let types = part(&source, "[Content_Types].xml");
+    with_parts(
+        &source,
+        &[
+            (
+                "word/_rels/document.xml.rels",
+                rels.replace("</Relationships>", &format!("{link}</Relationships>")),
+            ),
+            (
+                "[Content_Types].xml",
+                types.replace("</Types>", r#"<Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>"#),
+            ),
+            ("word/charts/chart1.xml", chart_part()),
+        ],
+    )
+}
+fn chart_link() -> String {
+    format!(r#"<Relationship Id="rIdChart" Type="{REL}/chart" Target="charts/chart1.xml"/>"#)
+}
+fn charted_word() -> Vec<u8> {
+    let body = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r>{}<w:r><w:t xml:space="preserve"> after</w:t></w:r></w:p><w:p><w:r><w:t>Other</w:t></w:r></w:p>"#,
+        drawn_chart(1)
+    );
+    linked(&body, &chart_link())
+}
+fn framed(link: &str) -> String {
+    format!(
+        r#"<text:p>Before <draw:frame xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" draw:name="Object1" text:anchor-type="as-char" svg:width="2in" svg:height="1in">{link}</draw:frame> after</text:p><text:p>Other</text:p>"#
+    )
+}
+fn charted_odt(link: &str) -> Vec<u8> {
+    let source = odt("", &framed(link));
+    let manifest = part(&source, "META-INF/manifest.xml");
+    let object = format!(
+        r#"<office:document-content {ODT}><office:body><office:chart/></office:body></office:document-content>"#
+    );
+    with_parts(
+        &source,
+        &[
+            (
+                "META-INF/manifest.xml",
+                manifest.replace("</manifest:manifest>", r#"<manifest:file-entry manifest:full-path="Object 1/" manifest:media-type="application/vnd.oasis.opendocument.chart"/><manifest:file-entry manifest:full-path="Object 1/content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#),
+            ),
+            ("Object 1/content.xml", object),
+        ],
+    )
+}
+const OBJECT: &str =
+    r#"<draw:object xlink:href="./Object 1" xlink:type="simple" xlink:show="embed"/>"#;
+
+#[test]
+fn an_undrawn_chart_goes_into_a_new_word_file_whole() {
+    let mut source = charted_word();
+    for round in 0..2 {
+        let doc = alone(&source);
+        assert!(doc.undrawn);
+        let doc = typed(doc, 1);
+        let found = assess_save(&doc, DocumentFormat::Word);
+        assert_eq!(found.route, SaveRoute::Rebuild);
+        assert_eq!((found.issues, found.preserved_objects), (vec![], 1));
+        let saved = write_docx(&doc).unwrap();
+        keep(&format!("chart-{round}"), &saved);
+        assert_eq!(part(&saved, "word/charts/chart1.xml"), chart_part());
+        let types = part(&saved, "[Content_Types].xml");
+        assert!(types.contains("/word/charts/chart1.xml") && types.contains("drawingml.chart+xml"));
+        let xml = part(&saved, "word/document.xml");
+        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let chart = tree
+            .descendants()
+            .find(|n| n.has_tag_name((CHART, "chart")));
+        let id = chart.unwrap().attribute((REL, "id")).unwrap();
+        let rels = part(&saved, "word/_rels/document.xml.rels");
+        let tree = roxmltree::Document::parse(&rels).unwrap();
+        let link = tree.descendants().find(|n| n.attribute("Id") == Some(id));
+        assert!(link
+            .unwrap()
+            .attribute("Target")
+            .unwrap()
+            .ends_with("charts/chart1.xml"));
+        // It is where it was in the text.
+        assert!(at(&xml, "Before ") < at(&xml, "<w:drawing"));
+        assert!(at(&xml, "<w:drawing") < at(&xml, " after"));
+        assert!(said(&xml, (W, "p"))[1].contains("Now "));
+        source = saved
+    }
+}
+
+#[test]
+fn an_undrawn_object_goes_into_a_new_open_document_file_whole() {
+    let mut source = charted_odt(OBJECT);
+    let object = part(&source, "Object 1/content.xml");
+    for _ in 0..2 {
+        let doc = typed(alone(&source), 1);
+        let found = assess_save(&doc, DocumentFormat::OpenDocument);
+        assert_eq!(found.route, SaveRoute::Rebuild);
+        assert_eq!((found.issues, found.preserved_objects), (vec![], 1));
+        let saved = write_odt(&doc).unwrap();
+        assert_eq!(part(&saved, "Object 1/content.xml"), object);
+        let manifest = part(&saved, "META-INF/manifest.xml");
+        for name in ["Object 1/", "Object 1/content.xml"] {
+            let entry = format!(r#"manifest:full-path="{name}""#);
+            assert_eq!(manifest.matches(&entry).count(), 1, "{manifest}");
+        }
+        assert!(manifest.contains("opendocument.chart"));
+        let xml = part(&saved, "content.xml");
+        assert_eq!(xml.matches("./Object 1").count(), 1, "{xml}");
+        assert!(at(&xml, "Before") < at(&xml, "<draw:object"));
+        assert!(at(&xml, "<draw:object") < at(&xml, "/>after"));
+        source = saved
+    }
+    // One flat file has no room for the parts of an object.
+    let found = assess_save(&alone(&source), DocumentFormat::FlatOpenDocument);
+    assert_eq!(found.issues, [SaveIssue::UndrawnObjects]);
+}
+
+#[test]
+fn an_undrawn_object_never_goes_unsaid_into_another_format() {
+    let word = parse(&charted_word()).unwrap();
+    let odt = parse(&charted_odt(OBJECT)).unwrap();
+    for (doc, format) in [
+        (&word, DocumentFormat::OpenDocument),
+        (&odt, DocumentFormat::Word),
+    ] {
+        let found = assess_save(doc, format);
+        assert_eq!(found.route, SaveRoute::Convert);
+        assert!(found.issues.contains(&SaveIssue::UndrawnObjects));
+        assert_eq!(found.preserved_objects, 0);
+        let written = if format == DocumentFormat::Word {
+            write_docx(doc)
+        } else {
+            write_odt(doc)
+        };
+        assert_eq!(written.err(), found.refusal());
+        assert!(found.refusal().is_some());
+    }
+}
+
+#[test]
+fn objects_that_run_or_lead_outside_are_refused() {
+    let chart = |link: &str| linked(&format!("<w:p>{}</w:p>", drawn_chart(1)), link);
+    let to = |kind: &str, target: &str, more: &str| {
+        format!(r#"<Relationship Id="rIdChart" Type="{REL}/{kind}" Target="{target}"{more}/>"#)
+    };
+    let control = format!(
+        r#"<w:p><w:r><w:object><w:control xmlns:r="{REL}" r:id="rIdChart"/></w:object></w:r></w:p>"#
+    );
+    let macros = with_parts(
+        &chart(&chart_link()),
+        &[
+            (
+                "word/charts/_rels/chart1.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/package" Target="../embeddings/book.xlsm"/></Relationships>"#
+                ),
+            ),
+            ("word/embeddings/book.xlsm", "book".into()),
+        ],
+    );
+    let many: String = (1..=257).map(drawn_chart).collect();
+    let words = [
+        chart(&to(
+            "chart",
+            "https://example.org/chart.xml",
+            r#" TargetMode="External""#,
+        )),
+        chart(&to("chart", "../../../chart1.xml", "")),
+        chart(&to("chart", "charts/missing.xml", "")),
+        linked(&control, &to("control", "activeX/activeX1.xml", "")),
+        macros,
+        linked(&format!("<w:p>{many}</w:p>"), &chart_link()),
+    ];
+    let odts = [
+        r#"<draw:object xlink:href="https://example.org/Object 1"/>"#,
+        r#"<draw:object xlink:href="../../Object 1"/>"#,
+        r#"<draw:object xlink:href="./Object 2"/>"#,
+        r#"<draw:object-ole xlink:href="./Object 1"/>"#,
+    ]
+    .map(charted_odt);
+    for (i, bytes) in words.iter().chain(&odts).enumerate() {
+        let doc = alone(bytes);
+        assert!(doc.undrawn, "{i}");
+        for format in [DocumentFormat::Word, DocumentFormat::OpenDocument] {
+            let found = assess_save(&doc, format);
+            assert!(found.issues.contains(&SaveIssue::UndrawnObjects), "{i}");
+            assert!(found.refusal().is_some(), "{i}");
+        }
+        assert!(write_docx(&doc).is_err(), "{i}");
+        assert!(write_odt(&doc).is_err(), "{i}");
+    }
+}
+
+#[test]
+fn a_save_is_assessed_as_the_writers_do_it() {
+    let source = charted_word();
+    let mut doc = parse(&source).unwrap();
+    let found = assess_save(&doc, DocumentFormat::Word);
+    assert_eq!(found.route, SaveRoute::Patch);
+    assert!(found.issues.is_empty());
+    assert_eq!(found.refusal(), None);
+    assert!(write_docx(&doc).unwrap() == source);
+    let found = assess_save(&doc, DocumentFormat::RichText);
+    assert_eq!(found.route, SaveRoute::Convert);
+    assert!(found.rtf_losses.contains(&RtfLoss::Drawings));
+    assert_eq!(found.refusal(), None);
+    doc.truncated = true;
+    for format in [DocumentFormat::Word, DocumentFormat::OpenDocument] {
+        assert_eq!(assess_save(&doc, format).issues[0], SaveIssue::Truncated);
+    }
+    let odt = parse(&reviewed_odt()).unwrap();
+    let found = assess_save(&odt, DocumentFormat::OpenDocument);
+    assert_eq!(found.route, SaveRoute::Patch);
+    assert!(found.rtf_losses.is_empty());
+}
+
+#[test]
+fn a_change_without_a_date_is_still_valid_open_document_text() {
+    let body = r#"<w:p><w:r><w:t>Start </w:t></w:r><w:ins w:id="1" w:author="Mona"><w:r><w:t>new</w:t></w:r></w:ins><w:del w:id="2" w:author="Mona"><w:r><w:delText>old</w:delText></w:r></w:del></w:p>"#;
+    let saved = write_odt(&parse(&word(body)).unwrap()).unwrap();
+    let xml = part(&saved, "content.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let regions: Vec<_> = tree
+        .descendants()
+        .filter(|n| n.has_tag_name((TEXT, "changed-region")))
+        .collect();
+    assert_eq!(regions.len(), 2);
+    for region in regions {
+        let id = region.attribute(("http://www.w3.org/XML/1998/namespace", "id"));
+        assert_eq!(id, region.attribute((TEXT, "id")));
+        assert!(id.unwrap().starts_with(|c: char| c.is_ascii_alphabetic()));
+        let info = region
+            .descendants()
+            .find(|n| n.has_tag_name((OFFICE, "change-info")))
+            .unwrap();
+        let names: Vec<_> = info.children().map(|n| n.tag_name().name()).collect();
+        assert_eq!(names, ["creator", "date"]);
+        let date = info.children().find(|n| n.has_tag_name((DC, "date")));
+        assert_eq!(date.unwrap().text(), Some("1970-01-01T00:00:00"));
+    }
+}
+
+#[test]
+fn a_deleted_paragraph_end_survives_a_second_new_file() {
+    let first = write_odt(&parse(&reviewed_word()).unwrap()).unwrap();
+    let doc = alone(&first);
+    assert!(!doc.unsupported_revisions);
+    let second = write_odt(&doc).unwrap();
+    let mut edit = EditSession::open(&second).unwrap();
+    assert_eq!(edit.block_count(), 2);
+    edit.decide_changes(None, false).unwrap();
+    assert_eq!(edit.block_count(), 3);
+    assert_eq!(edit.paragraph_text(0).unwrap(), "Keep old  text");
+    assert_eq!(edit.paragraph_text(1).unwrap(), "strong");
+    let word = write_docx(&doc).unwrap();
+    keep("deleted-mark", &word);
+    let xml = part(&word, "word/document.xml");
+    assert!(xml.contains("<w:rPr><w:del "), "{xml}");
+    let told = |bytes: &[u8]| -> Vec<_> {
+        let edit = EditSession::open(bytes).unwrap();
+        let entries = Review::new(edit.document(), View::All).entries;
+        entries
+            .iter()
+            .map(|e| (e.info.kind, e.info.author.clone(), e.sample.clone()))
+            .collect()
+    };
+    assert_eq!(told(&word), told(&reviewed_word()));
+}
+
+#[test]
+fn much_commented_text_shares_its_comments() {
+    let mark = |kind: &str, id: usize| format!(r#"<w:commentRange{kind} w:id="{id}"/>"#);
+    let all = |kind: &str, count: usize| -> String { (0..count).map(|i| mark(kind, i)).collect() };
+    let text = "<w:r><w:t>x</w:t></w:r>";
+    let body = format!(
+        "<w:p>{}{}{}</w:p>",
+        all("Start", 1_500),
+        text.repeat(1_000),
+        all("End", 1_500)
+    );
+    let doc = parse(&word(&body)).unwrap();
+    assert!(!doc.truncated);
+    let runs = runs(&doc);
+    assert_eq!(runs.len(), 1_000);
+    let ids = |r: &Run| r.format.commented.as_ref().unwrap().ids.clone();
+    assert_eq!(ids(runs[0]).len(), 1_500);
+    for pair in runs.windows(2) {
+        assert!(Arc::ptr_eq(&ids(pair[0]), &ids(pair[1])));
+    }
+    // One comment ends after each piece of text, so nothing can be shared.
+    let ends: String = (0..4_000)
+        .map(|i| format!("{text}{}", mark("End", i)))
+        .collect();
+    let body = format!("<w:p>{}{ends}</w:p>", all("Start", 4_000));
+    assert!(parse(&word(&body)).unwrap().truncated);
+}
+
+/// The marks of the notes in OpenDocument text, with the ones it says itself.
+fn citations(bytes: &[u8]) -> Vec<String> {
+    said(&part(bytes, "content.xml"), (TEXT, "note-citation"))
+}
+
+#[test]
+fn the_marks_of_notes_stay_what_the_author_chose() {
+    let note = |class: &str, mark: &str, words: &str| {
+        format!(
+            r#"<text:note text:id="{class}1" text:note-class="{class}"><text:note-citation{mark}</text:note-citation><text:note-body><text:p>{words}</text:p></text:note-body></text:note>"#
+        )
+    };
+    let body = format!(
+        "<text:p>One{} two{} three</text:p>",
+        note("footnote", r#" text:label="*">*"#, "Star"),
+        note("endnote", ">i", "Letter")
+    );
+    let doc = alone(&odt("", &body));
+    let saved = write_odt(&doc).unwrap();
+    assert_eq!(citations(&saved), ["*", "i"]);
+    assert!(part(&saved, "content.xml").contains(r#"text:label="*""#));
+    let word = write_docx(&doc).unwrap();
+    keep("note-marks", &word);
+    let xml = part(&word, "word/document.xml");
+    assert_eq!(xml.matches(r#"w:customMarkFollows="1""#).count(), 2);
+    assert_eq!(said(&xml, (W, "p"))[0], "One* twoi three");
+    assert_eq!(citations(&write_odt(&alone(&word)).unwrap()), ["*", "i"]);
+}
+
+#[test]
+fn a_custom_mark_of_word_stays_in_both_formats() {
+    let body = r#"<w:p><w:r><w:t>Marked</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>†</w:t></w:r><w:r><w:t xml:space="preserve"> text</w:t></w:r></w:p>"#;
+    let source = word(body);
+    let notes = part(&source, "word/footnotes.xml").replace("<w:footnoteRef/>", "<w:t>†</w:t>");
+    let doc = alone(&with_parts(&source, &[("word/footnotes.xml", notes)]));
+    let saved = write_docx(&doc).unwrap();
+    keep("dagger", &saved);
+    let xml = part(&saved, "word/document.xml");
+    assert!(xml.contains(r#"w:customMarkFollows="1""#), "{xml}");
+    assert_eq!(said(&xml, (W, "p"))[0], "Marked† text");
+    let notes = said(&part(&saved, "word/footnotes.xml"), (W, "footnote"));
+    assert_eq!(notes[2], "† Foot text");
+    let saved = write_odt(&doc).unwrap();
+    assert_eq!(citations(&saved), ["†"]);
+    let words = said(&part(&saved, "content.xml"), (TEXT, "note-body"));
+    assert!(!words[0].contains('†') && words[0].contains("Foot"));
+    let again = write_docx(&alone(&saved)).unwrap();
+    keep("dagger-again", &again);
+    assert_eq!(part(&again, "word/document.xml").matches('†').count(), 1);
+    assert_eq!(part(&again, "word/footnotes.xml").matches('†').count(), 1);
+}
+
+#[test]
+fn one_change_on_many_runs_stays_one_change() {
+    let body = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">A </w:t></w:r><w:ins w:id="2" {WHO}><w:r><w:t xml:space="preserve">one </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>two</w:t></w:r></w:ins><w:del w:id="3" {WHO}><w:r><w:delText>three</w:delText></w:r><w:r><w:rPr><w:i/></w:rPr><w:delText>four</w:delText></w:r></w:del></w:p>"#
+    );
+    let doc = alone(&word(&body));
+    let saved = write_docx(&doc).unwrap();
+    keep("grouped", &saved);
+    let xml = part(&saved, "word/document.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    for tag in ["ins", "del"] {
+        let all: Vec<_> = tree
+            .descendants()
+            .filter(|n| n.has_tag_name((W, tag)))
+            .collect();
+        assert_eq!(all.len(), 1, "{xml}");
+        let runs = all[0].children().filter(|n| n.has_tag_name((W, "r")));
+        assert_eq!(runs.count(), 2, "{xml}");
+    }
+    let expected = [Kind::Insertion, Kind::Deletion];
+    assert_eq!(kinds(&EditSession::open(&saved).unwrap()), expected);
+    let saved = write_odt(&doc).unwrap();
+    let xml = part(&saved, "content.xml");
+    assert_eq!(xml.matches("<text:changed-region ").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<text:change-start ").count(), 1);
+    assert_eq!(xml.matches("<text:change-end ").count(), 1);
+    assert_eq!(xml.matches("<text:change ").count(), 1);
+    let mut edit = EditSession::open(&saved).unwrap();
+    assert_eq!(kinds(&edit), expected);
+    edit.decide_changes(None, false).unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), "A threefour");
+}
+
+#[test]
+fn moved_text_is_kept_in_its_file_and_refused_in_a_new_one() {
+    let body = format!(
+        r#"<w:p><w:moveFromRangeStart w:id="1" w:name="move1" {WHO}/><w:moveFrom w:id="2" {WHO}><w:r><w:t>moved</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="1"/></w:p><w:p><w:moveToRangeStart w:id="3" w:name="move1" {WHO}/><w:moveTo w:id="4" {WHO}><w:r><w:t>moved</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="3"/></w:p>"#
+    );
+    let source = word(&body);
+    let mut doc = parse(&source).unwrap();
+    assert!(write_docx(&doc).unwrap() == source);
+    assert!(write_odt(&doc).unwrap_err().contains("tracked changes"));
+    doc.origin = None;
+    assert_eq!(write_docx(&doc), Err(REVISION_SAVE_ERROR));
+    let found = assess_save(&doc, DocumentFormat::Word);
+    assert_eq!(found.issues, [SaveIssue::TrackedChanges]);
+}
+
+#[test]
+fn the_paragraphs_of_a_comment_stay_apart() {
+    let doc = alone(&reviewed_odt());
+    let check = |bytes: &[u8]| {
+        let xml = part(bytes, "content.xml");
+        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let comment = tree
+            .descendants()
+            .find(|n| n.has_tag_name((OFFICE, "annotation")))
+            .unwrap();
+        let words = comment.children().filter(|n| n.has_tag_name((TEXT, "p")));
+        assert_eq!(words.count(), 2, "{xml}");
+    };
+    check(&write_odt(&doc).unwrap());
+    let word = write_docx(&doc).unwrap();
+    keep("comment-paragraphs", &word);
+    let xml = part(&word, "word/comments.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let comment = tree.root_element().first_element_child().unwrap();
+    let named: Vec<_> = comment
+        .children()
+        .filter(|n| n.has_tag_name((W, "p")))
+        .map(|p| p.has_attribute((W14, "paraId")))
+        .collect();
+    assert_eq!(named, [false, true], "{xml}");
+    check(&write_odt(&alone(&word)).unwrap());
+}
+
+#[test]
+fn a_comment_that_is_not_there_is_refused_in_both_formats() {
+    let run = Run {
+        text: "Annotated".into(),
+        format: Format {
+            change: Some(Change::Comment),
+            ..Default::default()
+        },
+        picture: None,
+    };
+    let doc = Document {
+        blocks: vec![Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![run],
+        }))],
+        ..Default::default()
+    };
+    for (format, saved) in [
+        (DocumentFormat::Word, write_docx(&doc)),
+        (DocumentFormat::OpenDocument, write_odt(&doc)),
+    ] {
+        assert!(saved.unwrap_err().contains("comment"));
+        let found = assess_save(&doc, format);
+        assert_eq!(found.issues, [SaveIssue::CommentsAndNotes]);
+    }
+}
+
+#[test]
+fn a_comment_can_go_over_the_items_of_a_list() {
+    let source = odt(
+        "",
+        r#"<text:p>Before <office:annotation office:name="n1"><dc:creator>Omar</dc:creator><dc:date>2026-03-04T05:06:07</dc:date><text:p>all of it</text:p></office:annotation>from here</text:p><text:list text:style-name="L1"><text:list-item><text:p>first</text:p></text:list-item><text:list-item><text:p>second</text:p></text:list-item></text:list><text:p>to here<office:annotation-end office:name="n1"/> after</text:p>"#,
+    );
+    let content = part(&source, "content.xml").replace(
+        "</office:automatic-styles>",
+        r#"<text:list-style style:name="L1"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/></text:list-style></office:automatic-styles>"#,
+    );
+    let doc = alone(&with_parts(&source, &[("content.xml", content)]));
+    assert!(runs(&doc).iter().any(|r| r.format.generated_marker));
+    let word = write_docx(&doc).unwrap();
+    keep("comment-on-list", &word);
+    let xml = part(&word, "word/document.xml");
+    assert!(at(&xml, "<w:commentRangeStart ") < at(&xml, "first"));
+    assert!(at(&xml, "second") < at(&xml, "<w:commentRangeEnd "));
+    let saved = write_odt(&doc).unwrap();
+    let xml = part(&saved, "content.xml");
+    assert!(at(&xml, "<office:annotation ") < at(&xml, "first"));
+    assert!(at(&xml, "second") < at(&xml, "<office:annotation-end "));
+}
+
+#[test]
+fn a_mixed_arabic_and_english_text_keeps_all_of_its_review() {
+    let rtl = "<w:pPr><w:bidi/></w:pPr>";
+    let run = |text: &str| {
+        format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    let body = format!(
+        r#"<w:p>{rtl}{}<w:ins w:id="1" {WHO}>{}<w:r><w:t>report</w:t></w:r></w:ins><w:del w:id="2" {WHO}><w:r><w:rPr><w:rtl/></w:rPr><w:delText>قديم</w:delText></w:r></w:del></w:p><w:p>{rtl}<w:commentRangeStart w:id="4"/>{}<w:commentRangeEnd w:id="4"/><w:r><w:commentReference w:id="4"/></w:r><w:r><w:rPr><w:b/><w:rPrChange w:id="3" {WHO}><w:rPr/></w:rPrChange></w:rPr><w:t>English</w:t></w:r><w:r><w:commentReference w:id="7"/></w:r>{}<w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:t xml:space="preserve"> end</w:t></w:r><w:r><w:endnoteReference w:customMarkFollows="1" w:id="2"/><w:t>※</w:t></w:r></w:p>"#,
+        run("مرحبا "),
+        run("جديد "),
+        run("عبارة"),
+        run("حاشية")
+    );
+    let check = |bytes: &[u8]| {
+        let edit = EditSession::open(bytes).unwrap();
+        assert_eq!(
+            kinds(&edit),
+            [Kind::Insertion, Kind::Deletion, Kind::Formatting]
+        );
+        let doc = edit.document();
+        assert_eq!(edit.comments().unwrap().len(), 2);
+        assert_eq!((doc.footnotes.len(), doc.endnotes.len()), (1, 1));
+        for block in &doc.blocks {
+            let Block::Paragraph(p) = block else { panic!() };
+            assert_eq!(p.format.bidi, Some(true));
+        }
+        let text = edit.full_text();
+        for words in ["مرحبا ", "جديد ", "report", "عبارة", "English", "حاشية"] {
+            assert!(text.contains(words), "{words} is not in {text}");
+        }
+    };
+    let doc = alone(&word(&body));
+    let first = write_docx(&doc).unwrap();
+    keep("mixed", &first);
+    check(&first);
+    assert!(part(&first, "word/document.xml").contains('※'));
+    let odt = write_odt(&parse(&first).unwrap()).unwrap();
+    check(&odt);
+    assert!(citations(&odt).contains(&"※".to_owned()));
+    let back = write_docx(&parse(&odt).unwrap()).unwrap();
+    keep("mixed-back", &back);
+    check(&back);
+    assert!(part(&back, "word/document.xml").contains('※'));
 }
