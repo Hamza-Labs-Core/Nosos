@@ -9,6 +9,8 @@ mod equation;
 mod error;
 mod flat;
 mod format;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hub;
 mod layout;
 mod legacy;
 pub mod mail;

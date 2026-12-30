@@ -343,8 +343,25 @@ fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
 }
 
 fn main() -> ExitCode {
-    console::attach();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(mode) = nosos_slint::hub::Mode::from_args(&args) {
+        // Preserve the inherited pipes. No settings, logs or file access
+        // before the OS has identified the installed Hub and its user.
+        if !nosos_slint::hub::parent::authenticated() {
+            return ExitCode::FAILURE;
+        }
+        let Some(folder) = nosos_slint::settings_folder() else {
+            return ExitCode::FAILURE;
+        };
+        nosos_slint::start_logging(&folder);
+        return nosos_slint::hub::run(
+            mode,
+            &folder,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        );
+    }
+    console::attach();
     let first = args.first().and_then(|a| a.to_str());
     // The help of the app, wherever it is asked for. A command keeps its
     // own: `nosos export --help`.

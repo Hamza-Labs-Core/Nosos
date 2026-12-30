@@ -35,6 +35,8 @@ use unicode_casefold::UnicodeCaseFold;
 slint::include_modules!();
 maktab_kit::print_window!(EditorWindow);
 pub use nosos_core;
+#[cfg(not(target_arch = "wasm32"))]
+pub use nosos_core::hub;
 pub use nosos_spell;
 pub use nosos_text::use_installed_fonts;
 
