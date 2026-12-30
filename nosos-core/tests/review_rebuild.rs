@@ -1859,3 +1859,263 @@ fn a_word_file_saved_as_open_document_text_keeps_its_package() {
     assert!(doc.origin.is_some() && doc.directed_runs);
     assert_eq!(kinds(&edit), [Kind::Insertion]);
 }
+
+/// A paragraph with this between its words, in the file it came in and without
+/// one. Only what a flat file has room for is read from one too.
+fn between(inner: &str, files: &[(&str, &str, String)], flat: bool) -> Vec<Document> {
+    let source = packed_odt(&format!("<text:p>A {inner} tail</text:p>"), files);
+    let doc = parse(&source).unwrap();
+    assert!(doc.odt_origin.is_some());
+    let mut docs = vec![alone(&source)];
+    if flat {
+        docs.push(alone(&write_fodt(&doc).unwrap()));
+    }
+    docs.push(doc);
+    docs
+}
+/// The only frame of the document has these words once and no mark of a review.
+/// In the file it came in it is `own`, as it was.
+fn whole(doc: &Document, own: &str, words: &[&str]) {
+    let xml = part(&write_odt(doc).unwrap(), "content.xml");
+    if doc.odt_origin.is_some() {
+        assert!(xml.contains(own), "{xml}");
+    }
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let mut frames = tree
+        .descendants()
+        .filter(|n| n.has_tag_name((DRAW, "frame")));
+    let frame = frames.next().unwrap();
+    assert!(frames.next().is_none(), "{xml}");
+    let marks = [
+        "annotation",
+        "annotation-end",
+        "change",
+        "change-start",
+        "change-end",
+    ];
+    assert!(
+        !frame
+            .descendants()
+            .any(|n| marks.contains(&n.tag_name().name())),
+        "{xml}"
+    );
+    // A new file has an element for each space.
+    let all: String = frame
+        .descendants()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .collect::<String>()
+        .replace(' ', "");
+    for text in words {
+        assert_eq!(all.matches(&text.replace(' ', "")).count(), 1, "{xml}");
+    }
+}
+/// Every kind of review of the last word of `doc`, whose text is `text`.
+fn reviews_the_tail(doc: &Document, text: &str, unharmed: &dyn Fn(&EditSession)) {
+    let start = at(text, "tail");
+    let tail = DocRange::new(DocPos::new(0, start), DocPos::new(0, text.len()));
+    let fresh = || {
+        let edit = EditSession::from_document(doc.clone());
+        assert_eq!(edit.paragraph_text(0).unwrap(), text);
+        edit
+    };
+    let bold = RunFormatPatch {
+        bold: Some(true),
+        ..Default::default()
+    };
+
+    let mut edit = fresh();
+    edit.insert_text(DocPos::new(0, start), "new ", None, false)
+        .unwrap();
+    assert_eq!(
+        edit.paragraph_text(0).unwrap(),
+        text.replace("tail", "new tail")
+    );
+    assert_eq!(kinds(&edit), [Kind::Insertion]);
+    unharmed(&edit);
+
+    let mut edit = fresh();
+    edit.delete_range(tail).unwrap();
+    assert_eq!(kinds(&edit), [Kind::Deletion]);
+    unharmed(&edit);
+    for accept in [true, false] {
+        let mut edit = EditSession::from_document(edit.document().clone());
+        edit.decide_changes(None, accept).unwrap();
+        let left = if accept {
+            text.replace("tail", "")
+        } else {
+            text.to_owned()
+        };
+        assert_eq!(edit.paragraph_text(0).unwrap(), left);
+        assert!(kinds(&edit).is_empty());
+        unharmed(&edit);
+    }
+
+    let mut edit = fresh();
+    edit.apply_run_format(tail, &bold).unwrap();
+    assert_eq!(kinds(&edit), [Kind::Formatting]);
+    let thick: String = runs(edit.document())
+        .into_iter()
+        .filter(|r| r.format.bold)
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(thick, "tail");
+    unharmed(&edit);
+
+    let mut edit = fresh();
+    edit.comment(tail, 0, "add", "note").unwrap();
+    assert_eq!(
+        edit.paragraph_text(0).unwrap(),
+        text.replace("tail", "[*]tail")
+    );
+    let notes = edit.comments().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "note");
+    if doc.odt_origin.is_some() {
+        let xml = part(&write_odt(edit.document()).unwrap(), "content.xml");
+        let (_, after) = xml.split_once("</office:annotation>").unwrap();
+        assert!(after.starts_with("tail<office:annotation-end"), "{xml}");
+    }
+    unharmed(&edit);
+
+    // An object is changed as a whole or not at all.
+    let Some(object) = text.find('\u{fffc}') else {
+        return;
+    };
+    let after = object + '\u{fffc}'.len_utf8();
+    for (from, to) in [(object, after), (object, text.len()), (0, text.len())] {
+        let range = DocRange::new(DocPos::new(0, from), DocPos::new(0, to));
+        let mut edit = fresh();
+        assert!(edit.delete_range(range).is_err());
+        assert!(edit.comment(range, 0, "add", "note").is_err());
+        assert!(edit.apply_run_format(range, &bold).is_err());
+        assert_eq!(edit.paragraph_text(0).unwrap(), text);
+        assert!(kinds(&edit).is_empty() && edit.comments().unwrap().is_empty());
+        unharmed(&edit);
+    }
+}
+
+#[test]
+fn a_review_after_a_picture_or_an_object_is_at_its_words() {
+    let files = [
+        (SHARED, "image/svg+xml", SVG.to_owned()),
+        (
+            "Object 1/",
+            "application/vnd.oasis.opendocument.chart",
+            String::new(),
+        ),
+        ("Object 1/content.xml", "text/xml", chart_object("")),
+    ];
+    let image = format!(r#"<draw:image xlink:href="{SHARED}"/>"#);
+    let picture = frame(&format!(
+        "{image}<svg:title>Long title text</svg:title><svg:desc>Long desc text</svg:desc>"
+    ));
+    for doc in between(&picture, &files[..1], true) {
+        // A picture in a new file has one description.
+        let words: &[&str] = if doc.odt_origin.is_some() {
+            &["Long title text", "Long desc text"]
+        } else {
+            &["Long desc text"]
+        };
+        reviews_the_tail(&doc, "A \u{fffc} tail", &|edit| {
+            whole(edit.document(), &picture, words)
+        });
+    }
+    let preview = frame(&format!(
+        "{OBJECT}{image}<svg:title>Chart title</svg:title>"
+    ));
+    for doc in between(&preview, &files, false) {
+        reviews_the_tail(&doc, "A \u{fffc} tail", &|edit| {
+            whole(edit.document(), &preview, &["Chart title"])
+        });
+    }
+    // One without a picture has no place in the text.
+    let quiet = frame(&format!("{OBJECT}<svg:title>Placeholder title</svg:title>"));
+    for doc in between(&quiet, &files[1..], false) {
+        reviews_the_tail(&doc, "A  tail", &|edit| {
+            whole(edit.document(), &quiet, &["Placeholder title"])
+        });
+    }
+}
+
+#[test]
+fn a_review_after_a_text_box_a_formula_or_a_page_number_is_at_its_words() {
+    let boxed = frame("<draw:text-box><text:p>Box words</text:p></draw:text-box>");
+    let formula = frame(
+        r#"<draw:object><math:math xmlns:math="http://www.w3.org/1998/Math/MathML"><math:mi>x</math:mi></math:math></draw:object>"#,
+    );
+    for (own, words) in [(&boxed, "Box words"), (&formula, "x")] {
+        for doc in between(own, &[], true) {
+            reviews_the_tail(&doc, "A \u{fffc} tail", &|edit| {
+                whole(edit.document(), own, &[words])
+            });
+        }
+    }
+    for field in ["page-number", "page-count"] {
+        for doc in between(&format!("<text:{field}/>"), &[], true) {
+            reviews_the_tail(&doc, "A 1 tail", &|_| ());
+        }
+    }
+}
+
+#[test]
+fn a_review_after_a_note_a_deletion_and_a_shape_is_at_its_words() {
+    let shape = format!(
+        r#"<draw:rect {NAMES} text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><svg:desc>A shape</svg:desc></draw:rect>"#
+    );
+    let note = r#"<text:note text:id="ftn1" text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Foot text</text:p></text:note-body></text:note>"#;
+    let source = odt(
+        &region("c2", "", "deletion", "<text:p>old</text:p>"),
+        &format!(
+            r#"<text:p>A<text:change text:change-id="c2"/> B{note}{shape} <text:bookmark text:name="m"/>tail</text:p>"#
+        ),
+    );
+    let text = "Aold B[1]\u{fffc} tail";
+    let start = at(text, "tail");
+    let open = || {
+        let edit = EditSession::open(&source).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), text);
+        edit
+    };
+    let mut edit = open();
+    edit.insert_text(DocPos::new(0, start), "new ", None, false)
+        .unwrap();
+    assert_eq!(
+        edit.paragraph_text(0).unwrap(),
+        text.replace("tail", "new tail")
+    );
+    let mut edit = open();
+    edit.delete_range(DocRange::new(
+        DocPos::new(0, start),
+        DocPos::new(0, text.len()),
+    ))
+    .unwrap();
+    assert_eq!(kinds(&edit), [Kind::Deletion; 2]);
+    edit.decide_changes(Some(1), true).unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), text.replace("tail", ""));
+    // None of them is changed in part, or with the words around it.
+    for from in [0, at(text, "B"), at(text, "[1]") + 1, at(text, "\u{fffc}")] {
+        let range = DocRange::new(DocPos::new(0, from), DocPos::new(0, text.len()));
+        let mut edit = open();
+        assert!(edit.delete_range(range).is_err());
+        assert!(edit.comment(range, 0, "add", "note").is_err());
+        assert_eq!(edit.paragraph_text(0).unwrap(), text);
+    }
+}
+
+#[test]
+fn words_typed_before_a_picture_go_before_its_frame() {
+    let picture = frame(&format!(r#"<draw:image xlink:href="{SHARED}"/>"#));
+    let source = packed_odt(
+        &format!("<text:p>{picture}tail</text:p>"),
+        &[(SHARED, "image/svg+xml", SVG.into())],
+    );
+    for doc in [parse(&source).unwrap(), alone(&source)] {
+        let mut edit = EditSession::from_document(doc);
+        edit.insert_text(DocPos::new(0, 0), "new ", None, false)
+            .unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "new \u{fffc}tail");
+        assert_eq!(kinds(&edit), [Kind::Insertion]);
+        whole(edit.document(), &picture, &[]);
+    }
+}
