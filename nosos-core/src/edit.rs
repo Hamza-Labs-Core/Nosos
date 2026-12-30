@@ -881,6 +881,7 @@ impl EditSession {
         // still the one it was.
         doc.format = self.doc.format;
         doc.text_file = self.doc.text_file.clone();
+        doc.rtf_unread = self.doc.rtf_unread.clone();
         let previous = std::mem::replace(&mut self.doc, doc);
         self.record_change(UndoPayload::Design(Box::new(previous)), true);
         Ok(())
@@ -1031,6 +1032,12 @@ impl EditSession {
         if let Ok(own) = crate::rtf::read(rtf) {
             self.doc.rtf_unread = own.rtf_unread
         }
+    }
+
+    /// The document was written to a file, which has all that is in it. What
+    /// was not read from the RTF file it came from is no longer there to lose.
+    pub fn clear_rtf_unread(&mut self) {
+        self.doc.rtf_unread.clear();
     }
 
     /// Open a Markdown file for editing.
@@ -3500,6 +3507,8 @@ fn apply_undo_payload(
             std::mem::swap(doc, &mut *previous);
             // A save in another format is not taken back with the text.
             doc.format = previous.format;
+            doc.text_file = previous.text_file.clone();
+            doc.rtf_unread = previous.rtf_unread.clone();
             *text_bytes = document_text_bytes(doc);
             *word_count = document_word_count(doc);
             (UndoPayload::Design(previous), None)

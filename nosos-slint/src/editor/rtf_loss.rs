@@ -65,10 +65,13 @@ fn name(lost: RtfLoss, arabic: bool) -> &'static str {
             "page setup, sections, columns and their breaks",
         ),
         RtfLoss::Headings => ("مستويات العناوين", "heading levels"),
-        RtfLoss::Lists => ("ترقيم القوائم المخصّص", "custom list numbering"),
+        RtfLoss::Lists => (
+            "ترقيم القوائم والرموز النقطية المخصّصة",
+            "custom list numbering and bullets",
+        ),
         RtfLoss::Tables => (
-            "حدود الجداول وتظليلها وخلاياها المدمجة وترتيب أعمدتها من اليمين",
-            "table borders, shading, merged cells and right-to-left columns",
+            "حدود الجداول وتظليلها وخلاياها المدمجة وتكرار صفوف العنوان وترتيب أعمدتها من اليمين",
+            "table borders, shading, merged cells, repeating header rows and right-to-left columns",
         ),
         RtfLoss::Hidden => (
             "إخفاء النص المخفي (سيظهر)",

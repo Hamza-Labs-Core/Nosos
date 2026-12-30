@@ -4677,6 +4677,7 @@ impl EditorController {
         self.stamp = Some(FileStamp::of(bytes));
         self.restored = false;
         self.in_file = true;
+        self.edit.clear_rtf_unread();
         self.unsigned(bytes);
         self.settled();
     }
