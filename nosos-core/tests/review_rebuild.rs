@@ -4,7 +4,7 @@
 //! whose own package cannot be patched. The Word files go to the Open XML SDK
 //! in CI.
 use nosos_core::{
-    edit::{DocPos, EditSession},
+    edit::{DocPos, DocRange, EditSession, RunFormatPatch},
     parse,
     review::{Kind, Review, View},
     rtf::RtfLoss,
@@ -1741,4 +1741,121 @@ fn a_chart_keeps_its_part_beside_one_the_new_file_has() {
         assert_eq!(part(&saved, &link), theme);
         assert!(part(&saved, "word/styles.xml").contains("Heading1"));
     }
+}
+
+/// OpenDocument text without the file it came in, in a package and in one file.
+fn originless(body: &str) -> [Document; 2] {
+    let source = odt("", body);
+    let flat = write_fodt(&parse(&source).unwrap()).unwrap();
+    let docs = [alone(&source), alone(&flat)];
+    assert_eq!(docs[0].format, DocumentFormat::OpenDocument);
+    assert_eq!(docs[1].format, DocumentFormat::FlatOpenDocument);
+    docs
+}
+/// The document is of the format it was, and still has no file.
+fn stays(edit: &EditSession, format: DocumentFormat) {
+    let doc = edit.document();
+    assert_eq!(doc.format, format);
+    assert!(doc.odt_origin.is_none() && doc.origin.is_none());
+    assert!(!doc.directed_runs);
+}
+
+#[test]
+fn changes_in_open_document_text_without_its_file_leave_it_open_document_text() {
+    for doc in originless("<text:p>One</text:p><text:p>Two</text:p>") {
+        let format = doc.format;
+        let mut edit = EditSession::from_document(doc);
+        for block in 0..2 {
+            edit.insert_text(DocPos::new(block, 0), "Now ", None, false)
+                .unwrap();
+            stays(&edit, format);
+        }
+        assert_eq!(kinds(&edit), [Kind::Insertion; 2]);
+        // Each decision is about the change the user sees at that place.
+        edit.decide_changes(Some(1), false).unwrap();
+        stays(&edit, format);
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Now One");
+        assert_eq!(edit.paragraph_text(1).unwrap(), "Two");
+        edit.decide_changes(Some(0), true).unwrap();
+        stays(&edit, format);
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Now One");
+        assert!(kinds(&edit).is_empty());
+
+        edit.split_paragraph(DocPos::new(0, 4)).unwrap();
+        stays(&edit, format);
+        assert_eq!(edit.block_count(), 3);
+        edit.decide_changes(None, true).unwrap();
+        stays(&edit, format);
+        assert_eq!(edit.block_count(), 3);
+
+        for on in [false, true] {
+            edit.set_tracking(on).unwrap();
+            stays(&edit, format);
+            assert_eq!(edit.document().track_changes, on);
+        }
+        let bold = RunFormatPatch {
+            bold: Some(true),
+            ..Default::default()
+        };
+        let word = DocRange::new(DocPos::new(2, 0), DocPos::new(2, 3));
+        edit.apply_run_format(word, &bold).unwrap();
+        stays(&edit, format);
+        assert_eq!(kinds(&edit), [Kind::Formatting]);
+        let found = assess_save(edit.document(), format);
+        assert_eq!((found.route, found.refusal()), (SaveRoute::Rebuild, None));
+    }
+}
+
+#[test]
+fn comments_in_open_document_text_without_its_file_leave_it_open_document_text() {
+    for doc in originless("<text:p>One</text:p><text:p>Two</text:p>") {
+        let format = doc.format;
+        let mut edit = EditSession::from_document(doc);
+        assert!(edit.comments().unwrap().is_empty());
+        let word = DocRange::new(DocPos::new(1, 0), DocPos::new(1, 3));
+        edit.comment(word, 0, "add", "look here").unwrap();
+        stays(&edit, format);
+        edit.comment(word, 0, "reply", "an answer").unwrap();
+        stays(&edit, format);
+        edit.comment(word, 0, "resolve", "").unwrap();
+        stays(&edit, format);
+        let notes = edit.comments().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!((&*notes[0].text, notes[0].resolved), ("look here", true));
+        assert_eq!((&*notes[1].text, notes[1].parent), ("an answer", Some(0)));
+        edit.comment(word, 0, "delete", "").unwrap();
+        stays(&edit, format);
+        assert!(edit.comments().unwrap().is_empty());
+        assert_eq!(edit.paragraph_text(1).unwrap(), "Two");
+    }
+}
+
+#[test]
+fn a_change_after_a_list_is_in_its_own_paragraph() {
+    let source = odt(
+        "",
+        "<text:list><text:list-item><text:p>item</text:p></text:list-item></text:list><text:p>One</text:p><text:p>Two</text:p>",
+    );
+    for doc in [parse(&source).unwrap(), alone(&source)] {
+        let mut edit = EditSession::from_document(doc);
+        assert_eq!(edit.block_count(), 3);
+        edit.insert_text(DocPos::new(1, 0), "Now ", None, false)
+            .unwrap();
+        assert_eq!(edit.paragraph_text(1).unwrap(), "Now One");
+        assert_eq!(edit.paragraph_text(2).unwrap(), "Two");
+    }
+}
+
+#[test]
+fn a_word_file_saved_as_open_document_text_keeps_its_package() {
+    let source = word("<w:p><w:r><w:t>One</w:t></w:r></w:p>");
+    let mut edit = EditSession::open(&source).unwrap();
+    edit.set_format(DocumentFormat::OpenDocument);
+    edit.set_tracking(true).unwrap();
+    edit.insert_text(DocPos::new(0, 0), "Now ", None, false)
+        .unwrap();
+    let doc = edit.document();
+    assert_eq!(doc.format, DocumentFormat::OpenDocument);
+    assert!(doc.origin.is_some() && doc.directed_runs);
+    assert_eq!(kinds(&edit), [Kind::Insertion]);
 }
