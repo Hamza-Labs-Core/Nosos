@@ -566,8 +566,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Paste first, then choose a paste option.",
         ),
         nosos_core::write::REVISION_SAVE_ERROR => (
-            "في هذا المستند تغييرات من المراجعة على الجداول أو الترقيم أو الترويسات، ولا يمكن نقلها إلى ملف جديد. اقبلها أو ارفضها في المستند الأصلي أولًا.",
-            "This document has tracked changes to tables, numbering or headers, which can't be moved to a new file. Accept or reject them in the original document first.",
+            "في هذا المستند تغييرات من المراجعة على الجداول أو الترقيم أو الترويسات أو نص منقول، ولا يمكن نقلها إلى ملف جديد. اقبلها أو ارفضها في المستند الأصلي أولًا.",
+            "This document has tracked changes to tables, numbering or headers, or moved text, which can't be moved to a new file. Accept or reject them in the original document first.",
         ),
         store::CHANGED_ERROR => (
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
@@ -4392,8 +4392,36 @@ impl EditorController {
         self.security.destination(path)?;
         let doc = self.edit.document();
         let mut lost = vec![];
+        let format = if has_extension(path, &["rtf"]) {
+            DocumentFormat::RichText
+        } else if has_extension(path, &["dotx", "dotm"]) {
+            DocumentFormat::Word
+        } else {
+            format_of(path)
+        };
+        let found = nosos_core::write::assess_save(doc, format);
+        tracing::info!(
+            event = "document.save.assess",
+            ?format,
+            route = ?found.route,
+            issues = ?found.issues,
+            objects = found.preserved_objects,
+            losses = found.rtf_losses.len(),
+            "assessed a save"
+        );
+        if let Some(reason) = found.refusal() {
+            tracing::warn!(
+                event = "document.save.refused",
+                ?format,
+                route = ?found.route,
+                issues = ?found.issues,
+                "a save was refused before anything was written"
+            );
+            self.unwritten = Some(reason);
+            return Err(reason);
+        }
         if has_extension(path, &["rtf"]) {
-            lost = nosos_core::rtf::rtf_losses(doc);
+            lost = found.rtf_losses;
             let result = nosos_core::rtf::write(doc);
             tracing::info!(success = result.is_ok(), "RTF serialization completed");
             result

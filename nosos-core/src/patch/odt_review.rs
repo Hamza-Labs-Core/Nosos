@@ -169,7 +169,7 @@ pub(super) fn paragraph_break(edit: &mut EditSession, pos: DocPos, split: bool) 
             )
         };
         let region = format!(
-            r#"<text:changed-region {NS} {REVIEW} nr:paragraph-break="true" text:id="{id}"><text:{kind}><office:change-info>{}</office:change-info>{payload}</text:{kind}></text:changed-region>"#,
+            r#"<text:changed-region {NS} {REVIEW} nr:paragraph-break="true" xml:id="{id}" text:id="{id}"><text:{kind}><office:change-info>{}</office:change-info>{payload}</text:{kind}></text:changed-region>"#,
             metadata()
         );
         Ok(vec![boundary, append_region(body, raw, &region)?])
@@ -383,7 +383,7 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
         let mut inserted = String::new();
         if !text.is_empty() {
             regions += &format!(
-                r#"<text:changed-region {NS} text:id="{id}"><text:insertion><office:change-info>{}</office:change-info></text:insertion></text:changed-region>"#,
+                r#"<text:changed-region {NS} xml:id="{id}" text:id="{id}"><text:insertion><office:change-info>{}</office:change-info></text:insertion></text:changed-region>"#,
                 metadata()
             );
             inserted = format!(
@@ -441,7 +441,7 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
                     return Err(BAD);
                 }
                 regions += &format!(
-                    r#"<text:changed-region {NS} text:id="{key}"><text:deletion><office:change-info>{}</office:change-info><text:p>{}</text:p></text:deletion></text:changed-region>"#,
+                    r#"<text:changed-region {NS} xml:id="{key}" text:id="{key}"><text:deletion><office:change-info>{}</office:change-info><text:p>{}</text:p></text:deletion></text:changed-region>"#,
                     metadata(),
                     escaped(mid)
                 );
@@ -692,7 +692,7 @@ pub(crate) fn format(
                 r#"<style:style style:name="{id}" style:family="{scope}">{props}</style:style>"#
             );
             regions += &format!(
-                r#"<text:changed-region {NS} {REVIEW} nr:scope="{scope}" nr:previous-style="{old}" text:id="{id}"><text:format-change><office:change-info>{}</office:change-info></text:format-change></text:changed-region>"#,
+                r#"<text:changed-region {NS} {REVIEW} nr:scope="{scope}" nr:previous-style="{old}" xml:id="{id}" text:id="{id}"><text:format-change><office:change-info>{}</office:change-info></text:format-change></text:changed-region>"#,
                 metadata()
             );
         }

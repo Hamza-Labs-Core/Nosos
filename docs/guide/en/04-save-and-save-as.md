@@ -6,7 +6,7 @@ Press <kbd>Ctrl+S</kbd>, click **Save** in the title bar, or click **File** and 
 
 - The new file is written in full beside the old one and checked, then it takes the place of the old one. If saving fails, the old file stays as it was.
 - If another program changes the file at the very moment of the save, its version is kept beside the file. A notice gives its name.
-- For Word files, only changed paragraphs are rewritten. For OpenDocument, Nosos keeps other package files and updates the original XML for compatible text edits. Changing structure or formatting may rebuild the content and lose unsupported fields or objects.
+- For Word files, only changed paragraphs are rewritten. For OpenDocument, Nosos keeps other package files and updates the original XML for compatible text edits. Changing structure or formatting may rebuild the content and lose unsupported fields. An object that Nosos does not draw is kept, or the save is refused.
 - Nothing is written when there is nothing to save.
 
 This works for Word (`.docx` and `.docm`), OpenDocument Text (`.odt` and `.fodt`), Markdown (`.md`), plain text (`.txt`) and Rich Text Format (`.rtf`). A file is saved in its own format: Nosos never turns an `.odt` or an `.md` file into a Word file on its own.
@@ -30,7 +30,7 @@ In a Markdown file, the parts you did not change are written back exactly as the
 2. Your system's own window opens and suggests a name. For a new document it is `Untitled` in your Documents folder, in the [format you chose for new documents](08-settings-and-themes.md#format-of-new-documents). For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
 3. Choose the format in the file type list, or end the name with it, such as `.odt` or `.md`. The format of the open document comes first. Press <kbd>Enter</kbd> to save.
 
-When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. Tracked changes to text and paragraphs, comments with their replies, footnotes and endnotes go with it, in both directions. A conversion that would lose a tracked change, such as an added table row, is refused.
+When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. Tracked changes to text and paragraphs, comments with their replies, footnotes and endnotes go with it, in both directions. A conversion that would lose a tracked change, such as an added table row, or an object that Nosos does not draw, such as some charts, is refused.
 
 If there is already a file with that name, the system asks before it is replaced. **Cancel** changes nothing.
 

@@ -918,6 +918,17 @@ pub struct Document {
     pub footer: Vec<Paragraph>,
     pub footnotes: Vec<Paragraph>,
     pub comments: Vec<Paragraph>,
+    /// How many ends of paragraphs OpenDocument text says were deleted. The
+    /// text after each has it in [`Commented::joined`](review::Commented::joined).
+    pub deleted_breaks: usize,
+    /// The marks of notes that are not their number, by the id of the note, and
+    /// whether the file says that the mark is the author's own.
+    pub note_citations: std::collections::BTreeMap<Arc<str>, (Arc<str>, bool)>,
+    /// The undrawn objects that a new file of the same format can have too.
+    pub preserved_objects: Vec<Arc<write::PreservedObject>>,
+    /// Some undrawn objects are not among those. Only the package they came in
+    /// can keep them.
+    pub unpreserved_undrawn: bool,
     /// Who wrote each comment, and its place in a thread, by its id.
     pub comment_info: std::collections::BTreeMap<Arc<str>, review::CommentInfo>,
     pub external: Vec<Arc<str>>,

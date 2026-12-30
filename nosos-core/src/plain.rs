@@ -127,6 +127,7 @@ fn detached(format: &mut Format, lost: &mut Vec<Lost>) {
     format.original_style = None;
     format.mark_revision = None;
     format.commented = None;
+    format.undrawn = false;
     format.change_author = None;
     format.note = None;
     format.theme = None;
@@ -221,7 +222,12 @@ fn alone(doc: &Document) -> (Document, Vec<Lost>) {
     }
     out.origin = None;
     out.has_revisions = false;
+    out.unsupported_revisions = false;
+    out.deleted_breaks = 0;
+    out.note_citations.clear();
     out.undrawn = false;
+    out.unpreserved_undrawn = false;
+    out.preserved_objects.clear();
     out.undrawn_kinds.clear();
     out.undrawn_counts.clear();
     out.external.clear();

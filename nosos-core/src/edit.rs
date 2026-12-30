@@ -4254,7 +4254,12 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
     for run in runs {
-        if run.text.is_empty() && run.picture.is_none() {
+        // An empty one can be all that is left of a deleted paragraph.
+        let joins = |c: &crate::review::Commented| c.joined.is_some();
+        if run.text.is_empty()
+            && run.picture.is_none()
+            && !run.format.commented.as_deref().is_some_and(joins)
+        {
             continue;
         }
         if let Some(prev) = out.last_mut() {

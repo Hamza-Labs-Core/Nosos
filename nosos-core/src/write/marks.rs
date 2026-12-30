@@ -11,8 +11,6 @@ type Id = Arc<str>;
 /// A part beside the main one: its name, its XML and the links in it.
 pub(super) type Story = (String, String, Vec<(String, String)>);
 
-pub(super) const COMMENTS_ERROR: &str =
-    "refusing lossy docx save: headers, footers, notes, or comments are not yet serializable";
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -22,6 +20,13 @@ const COMMENT: Color = [255, 246, 187];
 fn changed(f: &Format) -> bool {
     matches!(f.change, Some(Change::Insertion | Change::Deletion))
 }
+/// The change of a run that adds or deletes it.
+pub(super) fn change(f: &Format) -> Option<(&Change, &Arc<Info>)> {
+    f.change
+        .as_ref()
+        .filter(|_| changed(f))
+        .zip(f.revision_info.as_ref())
+}
 fn running(doc: &Document) -> impl Iterator<Item = &Paragraph> {
     doc.header
         .iter()
@@ -30,7 +35,7 @@ fn running(doc: &Document) -> impl Iterator<Item = &Paragraph> {
 }
 /// The paragraphs of the text. Cells that others are merged over are in a Word
 /// file, and are not in OpenDocument text.
-fn paragraphs(doc: &Document, merged: bool) -> impl Iterator<Item = &Paragraph> {
+pub(super) fn paragraphs(doc: &Document, merged: bool) -> impl Iterator<Item = &Paragraph> {
     doc.blocks.iter().flat_map(move |block| {
         let (own, cells) = match block {
             Block::Paragraph(p) => (Some(&**p), None),
@@ -61,7 +66,17 @@ fn comment_ids(doc: &Document) -> Vec<Id> {
 
 /// Whether every tracked change can be written.
 pub(super) fn check(doc: &Document) -> Result<()> {
-    let unknown = |f: &Format| changed(f) && f.revision_info.is_none();
+    // Text that was moved is two changes that belong together. A new file would
+    // have them apart.
+    let moved = |info: &Option<Arc<Info>>| {
+        let kind = info.as_ref().map(|info| info.kind);
+        matches!(kind, Some(Kind::From | Kind::To))
+    };
+    let unknown = |f: &Format| {
+        changed(f) && f.revision_info.is_none()
+            || moved(&f.revision_info)
+            || moved(&f.mark_revision)
+    };
     if doc.unsupported_revisions
         || doc.any_paragraph(|p| unknown(&p.format) || p.runs.iter().any(|r| unknown(&r.format)))
         || running(doc).any(|p| p.runs.iter().any(|r| changed(&r.format)))
@@ -70,23 +85,110 @@ pub(super) fn check(doc: &Document) -> Result<()> {
     }
     Ok(())
 }
-/// Whether every comment and note is where a Word file can have one.
-pub(super) fn check_notes(doc: &Document) -> Result<()> {
+/// Whether every comment and note is where a new file can have one.
+pub(super) fn notes_fit(doc: &Document) -> bool {
     let known: HashSet<Id> = comment_ids(doc).into_iter().collect();
     let marked = |f: &Format| f.comment_reference || f.change == Some(Change::Comment);
     let lost = |f: &Format| marked(f) && !reference(f).is_some_and(|id| known.contains(id));
     let aside = running(doc).chain(&doc.footnotes).chain(&doc.endnotes);
     let notes = doc.footnotes.iter().chain(&doc.endnotes);
-    if paragraphs(doc, true).any(|p| p.runs.iter().any(|r| lost(&r.format)))
+    !(paragraphs(doc, true).any(|p| p.runs.iter().any(|r| lost(&r.format)))
         || aside.flat_map(|p| &p.runs).any(|r| marked(&r.format))
         || doc.comments.iter().any(|p| reference(&p.format).is_none())
         || notes
             .filter(|p| !p.format.numbered_note)
-            .any(|p| p.format.note.as_deref().and_then(note_number).is_none())
-    {
-        return Err(COMMENTS_ERROR);
+            .any(|p| p.format.note.as_deref().and_then(note_number).is_none()))
+}
+/// The document with a paragraph again after each deleted end of one, as the
+/// writers know such a change.
+pub(super) fn parted(doc: &Document) -> Result<Option<Document>> {
+    if doc.deleted_breaks == 0 {
+        return Ok(None);
     }
-    Ok(())
+    let joined = |r: &Run| r.format.commented.as_ref()?.joined.clone();
+    let mut done: Vec<Arc<crate::review::DeletedBreak>> = vec![];
+    let mut part = |p: &Paragraph| {
+        let mut out = vec![Paragraph {
+            format: p.format.clone(),
+            runs: vec![],
+        }];
+        let anchors = p.format.anchors.clone();
+        let (mut offset, mut starts) = (0, vec![0]);
+        for r in &p.runs {
+            // Text that was typed in the middle of a run left it in two.
+            let new = joined(r).filter(|j| !done.iter().any(|d| Arc::ptr_eq(d, j)));
+            if let Some(join) = new {
+                let mut format = (*join.next).clone();
+                format.source = p.format.source;
+                format.inner = p.format.inner;
+                if let Some(before) = out.last_mut() {
+                    // What ends the paragraph ends the last of its parts.
+                    format.mark_revision = before.format.mark_revision.take();
+                    format.break_after = std::mem::take(&mut before.format.break_after);
+                    before.format.mark_revision = Some(join.info.clone());
+                }
+                out.push(Paragraph {
+                    format,
+                    runs: vec![],
+                });
+                starts.push(offset);
+                done.push(join)
+            }
+            offset += r.text.len();
+            if let Some(last) = out.last_mut() {
+                last.runs.push(r.clone())
+            }
+        }
+        if let Some(anchors) = anchors.filter(|_| out.len() > 1) {
+            for (i, part) in out.iter_mut().enumerate() {
+                let from = starts[i];
+                let to = starts.get(i + 1).copied().unwrap_or(usize::MAX);
+                let own: Vec<_> = anchors
+                    .iter()
+                    .filter(|m| {
+                        let first = i == 0 || m.offset >= from;
+                        first && (m.offset < to)
+                    })
+                    .map(|m| {
+                        let mut m = m.clone();
+                        m.offset -= from;
+                        m
+                    })
+                    .collect();
+                part.format.anchors = (!own.is_empty()).then(|| Arc::new(own))
+            }
+        }
+        out
+    };
+    let mut out = doc.clone();
+    out.blocks = vec![];
+    for (i, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::Paragraph(p) => {
+                let parts = part(p).into_iter().map(Box::new);
+                out.blocks.extend(parts.map(Block::Paragraph))
+            }
+            Block::Table(rows) => {
+                let mut rows = rows.clone();
+                for cell in rows.iter_mut().flatten() {
+                    cell.paragraphs = cell.paragraphs.iter().flat_map(&mut part).collect()
+                }
+                out.blocks.push(Block::Table(rows))
+            }
+            Block::Break => out.blocks.push(Block::Break),
+        }
+        for (new, (end, _)) in out.sections.iter_mut().zip(&doc.sections) {
+            if *end == i + 1 {
+                new.0 = out.blocks.len()
+            }
+        }
+    }
+    // An edit can take the place of a change away. Then nothing says where the
+    // paragraph ended.
+    if done.len() != doc.deleted_breaks {
+        return Err(REVISION_SAVE_ERROR);
+    }
+    Ok(Some(out))
 }
 fn note_number(id: &str) -> Option<i32> {
     let number = id.strip_prefix("end:").unwrap_or(id).parse::<i32>().ok()?;
@@ -175,11 +277,17 @@ pub(super) struct Marks {
     placed: HashSet<Id>,
     /// The place of each comment among the others.
     numbers: HashMap<Id, usize>,
+    /// Those that have a place in the text of their own.
+    anchored: HashSet<Id>,
     /// Answers that have no place in the text. They go with what they answer.
     answers: HashMap<Id, Vec<Id>>,
     /// The notes that are not written by `pages::footnotes`.
     notes: HashSet<Id>,
     cited: HashSet<Id>,
+    /// The marks that are not a number.
+    citations: std::collections::BTreeMap<Id, (Arc<str>, bool)>,
+    /// What the text shows for each note.
+    labels: HashMap<Id, String>,
     changes: usize,
     /// The text itself is being written, not a header, a note or a comment.
     pub(super) body: bool,
@@ -207,8 +315,14 @@ impl Marks {
                 .filter(|p| !p.format.numbered_note)
                 .filter_map(|p| p.format.note.clone())
                 .collect(),
+            citations: doc.note_citations.clone(),
             ..Self::default()
         };
+        for run in paragraphs(doc, merged).flat_map(|p| &p.runs) {
+            if let Some(id) = &run.format.note {
+                marks.labels.insert(id.clone(), run.text.clone());
+            }
+        }
         if ids.is_empty() {
             return marks;
         }
@@ -217,6 +331,10 @@ impl Marks {
             let Some(on) = &run.format.commented else {
                 continue;
             };
+            // The writers pass over these without a look at their comments.
+            if passed(&run.format, merged) {
+                continue;
+            }
             points.extend(on.reference.clone());
             for id in on.ids.iter().filter(|_| !run.text.is_empty()) {
                 if marks.numbers.contains_key(id) {
@@ -224,6 +342,7 @@ impl Marks {
                 }
             }
         }
+        marks.anchored = points.iter().chain(marks.left.keys()).cloned().collect();
         for id in ids {
             let parent = doc.comment_info.get(&id).and_then(|c| c.parent.clone());
             if let Some(parent) = parent {
@@ -233,6 +352,33 @@ impl Marks {
             }
         }
         marks
+    }
+    /// Whether this comment is in the new file, for one that answers it.
+    pub(super) fn has(&self, id: &Id) -> bool {
+        self.numbers.contains_key(id) && (self.anchored.contains(id) || self.placed.contains(id))
+    }
+    /// The mark of a note that is not a number, and whether the author chose it.
+    pub(super) fn own_mark(&self, id: &str) -> Option<(&Arc<str>, bool)> {
+        self.citations.get(id).map(|(text, own)| (text, *own))
+    }
+    /// Whether the first run of this note is the number the reader put there.
+    pub(super) fn labelled(&self, p: &Paragraph) -> bool {
+        let (Some(first), Some(id)) = (p.runs.first(), &p.format.note) else {
+            return false;
+        };
+        let raw = id.strip_prefix("end:").unwrap_or(id);
+        let shown = first.text.strip_suffix(' ');
+        first.format.run == 0
+            && (first.text.is_empty()
+                || first.text == format!("[{raw}] ")
+                || shown.is_some_and(|s| self.labels.get(id).is_some_and(|label| label == s)))
+    }
+    /// Whether this run only shows the mark that the note before it has.
+    pub(super) fn repeats(&self, note: &Format, run: &Run) -> bool {
+        let mark = note.note.as_deref().and_then(|id| self.own_mark(id));
+        note.run != 0
+            && run.format.run == note.run
+            && mark.is_some_and(|(text, _)| **text == *run.text)
     }
     /// Whether this run is only the mark of a comment that is written from its
     /// words.
@@ -249,7 +395,7 @@ impl Marks {
                 edges.starts.push(id.clone())
             }
         }
-        for id in &on.ids {
+        for id in on.ids.iter() {
             let Some(left) = self.left.get_mut(id).filter(|n| **n > 0) else {
                 continue;
             };
@@ -346,8 +492,20 @@ impl Marks {
         } else {
             "footnote"
         };
+        let (mut own, mut mark) = (String::new(), "");
+        if let Some((text, _)) = self.citations.get(id) {
+            let tag = if f.change == Some(Change::Deletion) {
+                "delText"
+            } else {
+                "t"
+            };
+            let _ = write!(own, r#"<w:{tag} xml:space="preserve">"#);
+            escape_xml_text(text, &mut own);
+            let _ = write!(own, "</w:{tag}>");
+            mark = r#" w:customMarkFollows="1""#
+        }
         Some(format!(
-            r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Reference w:id="{number}"/></w:r>"#
+            r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Reference{mark} w:id="{number}"/>{own}</w:r>"#
         ))
     }
 }
@@ -374,14 +532,26 @@ fn note_story(
     for id in ids {
         let number = note_number(id)?;
         let _ = write!(xml, r#"<w:{kind} w:id="{number}">"#);
-        num.marks.lead = format!(
-            r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Ref/></w:r>"#
-        );
+        let own = num.marks.own_mark(id).map(|(text, _)| text.clone());
+        let mut mark = format!("<w:{kind}Ref/>");
+        if let Some(text) = &own {
+            mark = r#"<w:t xml:space="preserve">"#.into();
+            escape_xml_text(text, &mut mark);
+            mark.push_str("</w:t>")
+        }
+        num.marks.lead =
+            format!(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr>{mark}</w:r>"#);
         for p in notes.iter().filter(|p| p.format.note.as_ref() == Some(id)) {
             let mut p = p.clone();
             if doc.directed_runs {
                 // The number the reader shows before the words.
-                p.runs.drain(..p.runs.len().min(1));
+                if num.marks.labelled(&p) {
+                    p.runs.remove(0);
+                }
+                // A mark of the author is one of the words in a Word file.
+                if own.as_ref().is_some_and(|own| starts_with(&p, own)) {
+                    num.marks.lead.clear()
+                }
             } else if !num.marks.lead.is_empty() {
                 num.marks
                     .lead
@@ -393,6 +563,27 @@ fn note_story(
     }
     let _ = write!(xml, "</w:{kind}s>");
     Some((format!("{kind}s"), xml, links))
+}
+
+/// Whether the writers leave this run out, and count it with no comment.
+pub(super) fn passed(f: &Format, merged: bool) -> bool {
+    f.generated_marker || (!merged && f.field_continuation)
+}
+fn starts_with(p: &Paragraph, mark: &str) -> bool {
+    let mut words = p.runs.iter().map(|r| &*r.text).filter(|t| !t.is_empty());
+    words.next().is_some_and(|text| text.starts_with(mark))
+}
+/// The words of a note without the mark that OpenDocument text has beside them.
+pub(super) fn unmarked(p: &Paragraph, mark: &str) -> Paragraph {
+    let mut p = p.clone();
+    let label = usize::from(p.runs.first().is_some_and(|r| r.format.run == 0));
+    let first = p.runs.iter_mut().skip(label).find(|r| !r.text.is_empty());
+    if let Some(r) = first {
+        if let Some(rest) = r.text.strip_prefix(mark) {
+            r.text = rest.strip_prefix(' ').unwrap_or(rest).to_owned()
+        }
+    }
+    p
 }
 
 /// The parts for the comments and the notes the text has marks of.
@@ -472,10 +663,15 @@ pub(super) fn stories(doc: &Document, num: &mut Numbering<'_>) -> Vec<Story> {
 }
 
 /// The document with its bookmarks where they are in the XML, which has the
-/// marks of comments in places of its own.
+/// marks of comments in places of its own, and the marks of notes as text.
 pub(super) fn without_comment_marks(doc: &Document) -> Option<Document> {
+    let own = |r: &Run| {
+        let id = r.format.note.as_ref().filter(|_| !r.format.numbered_note);
+        id.and_then(|id| doc.note_citations.get(id))
+    };
     let holds = |p: &Paragraph| {
-        p.format.anchors.is_some() && p.runs.iter().any(|r| r.format.comment_reference)
+        let differs = |r: &Run| r.format.comment_reference || own(r).is_some();
+        p.format.anchors.is_some() && p.runs.iter().any(differs)
     };
     if !paragraphs(doc, true).any(holds) {
         return None;
@@ -484,15 +680,31 @@ pub(super) fn without_comment_marks(doc: &Document) -> Option<Document> {
     let settle = |p: &mut Paragraph| {
         let (mut end, mut shift) = (0, 0isize);
         let mut changes = vec![];
-        for r in &p.runs {
+        let mut runs: Vec<Run> = vec![];
+        for (i, r) in p.runs.iter().enumerate() {
             end += r.text.len();
             if r.format.comment_reference {
                 shift -= r.text.len() as isize;
-                changes.push((end, shift))
+                changes.push((end, shift));
+                continue;
+            }
+            runs.push(r.clone());
+            let Some((mark, _)) = own(r) else { continue };
+            let follows = p.runs.get(i + 1).is_some_and(|next| {
+                r.format.run != 0 && next.format.run == r.format.run && next.text == **mark
+            });
+            if !follows {
+                shift += mark.len() as isize;
+                changes.push((end, shift));
+                runs.push(Run {
+                    text: mark.to_string(),
+                    format: Format::default(),
+                    picture: None,
+                })
             }
         }
         crate::edit::references::shift_anchors(p, &changes);
-        p.runs.retain(|r| !r.format.comment_reference)
+        p.runs = runs
     };
     for block in &mut out.blocks {
         match block {

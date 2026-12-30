@@ -18,13 +18,27 @@ pub struct Info {
     pub author: Arc<str>,
     pub date: Arc<str>,
 }
-/// What a piece of text has to do with comments.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a piece of text has to do with comments, and what stands before it that
+/// has no text of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Commented {
-    /// The comments whose range the text is in, in the order they start.
-    pub ids: Vec<Arc<str>>,
+    /// The comments whose range the text is in, in the order they start. Pieces
+    /// of text in the same comments share it.
+    pub ids: Arc<[Arc<str>]>,
     /// The comment this is the mark of, or the words of.
     pub reference: Option<Arc<str>>,
+    /// The end of a paragraph that was deleted right before this text.
+    pub joined: Option<Arc<DeletedBreak>>,
+    /// The undrawn object this stands for, while a file is written.
+    pub object: Option<Arc<crate::write::PreservedObject>>,
+}
+/// The deleted end of a paragraph, whose text goes on in the same paragraph
+/// until the change is rejected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeletedBreak {
+    pub info: Arc<Info>,
+    /// The look of the paragraph that was joined to the one before it.
+    pub next: Arc<crate::Format>,
 }
 /// What a comment says beside its words.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
