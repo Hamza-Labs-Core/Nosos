@@ -4858,7 +4858,7 @@ impl<'a> Pager<'a> {
                 let mut placed = 0;
                 loop {
                     let next = (0..parts.len())
-                        .filter(|&i| open[i] && parts[i].left.len() > 0)
+                        .filter(|&i| open[i] && !parts[i].left.is_empty())
                         .min_by(|&a, &b| ends[a].total_cmp(&ends[b]));
                     let Some(i) = next else { break };
                     let part = &mut parts[i];
@@ -4897,12 +4897,12 @@ impl<'a> Pager<'a> {
                         ends[i] = end
                     }
                 }
-                let done = parts.iter().all(|p| p.left.len() == 0);
+                let done = parts.iter().all(|p| p.left.is_empty());
                 let mut h = if here.iter().all(Vec::is_empty) {
                     need
                 } else {
                     let end = |(p, end): (&Part<'_>, &f32)| {
-                        end - y + if p.left.len() == 0 { p.pad[2] } else { 0. }
+                        end - y + if p.left.is_empty() { p.pad[2] } else { 0. }
                     };
                     parts.iter().zip(&ends).map(end).fold(0f32, f32::max)
                 };

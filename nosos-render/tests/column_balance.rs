@@ -8,6 +8,7 @@ use nosos_core::{
     GraphicPlacement, Item, Page, PageField, Paragraph, PathCommand, Picture, Run, TextLine,
     TruncationKind, VectorPath,
 };
+use std::io::Write;
 
 /// One line of the default text, with room for rounding.
 const LINE: f32 = 20.;
@@ -1267,5 +1268,115 @@ fn notes_of_an_inner_table_are_at_the_foot_of_the_page_of_their_line() {
                 assert!(l.bounds.y + l.bounds.h <= top + 0.5, "{label}");
             }
         }
+    }
+}
+
+/// The same with other words, for a document with two of them.
+fn other_note(id: &str, count: usize) -> Paragraph {
+    let mut other = note(id, count);
+    other.runs[0].text = other.runs[0].text.replace('n', "q");
+    other
+}
+
+#[test]
+fn a_kept_row_with_a_page_break_has_its_note_on_the_page_of_the_line() {
+    for inner in [false, true] {
+        let mut broken = paragraph("KA\u{c}KB");
+        broken.runs.push(mark("f1"));
+        let mut kept = if inner {
+            nested(vec![vec![vec![broken]]], &[200])
+        } else {
+            let mut plain = cell("");
+            plain.paragraphs = vec![broken];
+            plain
+        };
+        kept.origin.keep = true;
+        let mut blocks = lines(5);
+        blocks.push(Block::Table(vec![vec![kept]]));
+        blocks.extend(lines(5));
+        let mut doc = columns(blocks, 1, &[], false);
+        doc.footnotes.push(note("f1", 30));
+        let pages = layout(&doc).unwrap();
+        let texts: Vec<_> = pages.iter().map(|p| bare(&p.text)).collect();
+        for name in ["KA", "KB*", "n0y", "n29y"] {
+            let count = texts.concat().matches(name).count();
+            assert_eq!(count, 1, "inner: {inner}: {name}");
+        }
+        for text in &texts {
+            assert_eq!(text.contains("KB*"), text.contains("n0y"), "{inner}");
+        }
+        // Only a break in the cell itself ends the page.
+        if !inner {
+            assert_eq!(pages.len(), 2);
+            assert!(texts[0].contains("KA") && !texts[0].contains("KB"));
+            assert!(texts[1].contains("KB*") && texts[1].contains("n0y"));
+        }
+    }
+}
+
+/// The row would fit in the second column, but its note only under a column
+/// that has no notes of the first one to share the page with.
+#[test]
+fn a_kept_row_goes_to_a_page_without_the_notes_of_the_first_column() {
+    for above in [10, 20, 21, 22, 23, 24, 25, 26, 30] {
+        let mut blocks = lines(above);
+        let Block::Paragraph(p) = &mut blocks[0] else {
+            unreachable!()
+        };
+        p.runs.push(mark("f1"));
+        let mut kept = noted_cell("K0\nK1", "f2");
+        kept.origin.keep = true;
+        blocks.push(Block::Table(vec![vec![kept]]));
+        blocks.extend(lines(80));
+        let mut doc = columns(blocks, 2, &[], false);
+        doc.footnotes = vec![other_note("f1", 160), note("f2", 200)];
+        let pages = layout(&doc).unwrap();
+        let label = format!("{above} lines above");
+        let [one, two] = [bare(&pages[0].text), bare(&pages[1].text)];
+        assert!(one.contains("q0y") && one.contains("q159y"), "{label}");
+        assert!(!one.contains("K0") && !one.contains("n0y"), "{label}");
+        for name in ["K0", "K1*", "n0y", "n199y"] {
+            assert_eq!(two.matches(name).count(), 1, "{label}: {name}");
+        }
+        let column = |name: &str| {
+            let mut lines = pages[1].lines.iter();
+            let line = lines.find(|l| shown(&pages[1], l).starts_with(name));
+            line.expect("the line").column.0
+        };
+        assert_eq!(column("K0"), column("K1"), "{label}");
+    }
+}
+
+/// Each note has room on a page, but the two do not have it together.
+#[test]
+fn a_kept_row_with_two_long_notes_is_divided_and_shows_all_of_both() {
+    let mut p = paragraph("K0");
+    p.runs.push(mark("f1"));
+    p.runs.push(run("\nK1"));
+    p.runs.push(mark("f2"));
+    let mut kept = cell("");
+    kept.paragraphs = vec![p];
+    kept.origin.keep = true;
+    let mut blocks = lines(5);
+    blocks.push(Block::Table(vec![vec![kept]]));
+    blocks.extend(lines(5));
+    let mut doc = columns(blocks, 1, &[], false);
+    doc.footnotes = vec![note("f1", 360), other_note("f2", 360)];
+    let pages = layout(&doc).unwrap();
+    for (i, page) in pages.iter().enumerate() {
+        assert!(!page.truncated, "page {i}: {:?}", page.truncation);
+    }
+    let texts: Vec<_> = pages.iter().map(|p| bare(&p.text)).collect();
+    let at = |name: &str| {
+        let found: Vec<_> = (0..texts.len())
+            .filter(|&i| texts[i].contains(name))
+            .collect();
+        assert_eq!(found.len(), 1, "{name} is on pages {found:?}");
+        found[0]
+    };
+    assert_eq!(at("K1*"), at("K0*") + 1);
+    for i in 0..360 {
+        assert_eq!(at(&format!("n{i}y")), at("K0*"));
+        assert_eq!(at(&format!("q{i}y")), at("K1*"));
     }
 }
