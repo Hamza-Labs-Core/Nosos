@@ -8,7 +8,9 @@ use nosos_core::{
     parse,
     review::{Kind, Review, View},
     rtf::RtfLoss,
-    write::{assess_save, write_docx, write_odt, SaveIssue, SaveRoute, REVISION_SAVE_ERROR},
+    write::{
+        assess_save, write_docx, write_fodt, write_odt, SaveIssue, SaveRoute, REVISION_SAVE_ERROR,
+    },
     Block, Change, Document, DocumentFormat, Format, Paragraph, Run,
 };
 use std::io::{Cursor, Read, Write};
@@ -1098,8 +1100,7 @@ fn an_edit_that_needs_a_new_open_document_file_is_assessed_as_one() {
     assert_eq!(found.route, SaveRoute::Patch);
     assert_eq!((found.issues.as_slice(), found.refusal()), (&[][..], None));
     assert!(write_odt(&doc).is_ok());
-    let flat = assess_save(&doc, DocumentFormat::FlatOpenDocument);
-    assert_ne!(flat.route, SaveRoute::Patch);
+    no_flat_file(&doc);
 
     // Words that change still fit the file. A new paragraph does not.
     let mut edit = EditSession::from_document(doc);
@@ -1117,8 +1118,122 @@ fn an_edit_that_needs_a_new_open_document_file_is_assessed_as_one() {
     assert!(found.issues.contains(&SaveIssue::UndrawnObjects));
     assert!(found.refusal().is_some());
     assert_eq!(found.refusal(), write_odt(doc).err());
+    no_flat_file(doc);
+}
+
+/// One flat file has no room for the object of this document, and both the
+/// assessment and the writer say so.
+fn no_flat_file(doc: &Document) {
     let flat = assess_save(doc, DocumentFormat::FlatOpenDocument);
     assert_ne!(flat.route, SaveRoute::Patch);
+    assert_eq!(flat.issues, [SaveIssue::UndrawnObjects]);
+    let reason = "an object cannot be saved into this file yet";
+    assert_eq!(flat.refusal(), Some(reason));
+    assert_eq!(flat.refusal(), write_fodt(doc).err());
+}
+/// The document after an edit that its file cannot be patched with.
+fn parted(doc: Document, block: usize) -> Document {
+    let mut edit = EditSession::from_document(doc);
+    edit.set_tracking(false).unwrap();
+    edit.split_paragraph(DocPos::new(block, 3)).unwrap();
+    edit.document().clone()
+}
+
+#[test]
+fn a_flat_file_is_assessed_as_it_is_written() {
+    for link in [OBJECT, r#"<draw:object-ole xlink:href="./Object 1"/>"#] {
+        let doc = parse(&charted_odt(link)).unwrap();
+        assert!(doc.odt_origin.is_some());
+        no_flat_file(&doc);
+        let doc = parted(doc, 1);
+        let found = assess_save(&doc, DocumentFormat::OpenDocument);
+        assert_eq!(found.route, SaveRoute::Rebuild);
+        no_flat_file(&doc);
+    }
+    // A formula and a picture do have a place in one.
+    let formula = r#"<draw:object><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math></draw:object>"#;
+    let picture = format!(r#"<draw:image xlink:href="{SHARED}"/>"#);
+    for inner in [formula, &picture] {
+        let body = format!(
+            "<text:p>Before {}</text:p><text:p>Other</text:p>",
+            frame(inner)
+        );
+        let source = packed_odt(&body, &[(SHARED, "image/svg+xml", SVG.into())]);
+        let doc = parse(&source).unwrap();
+        assert!(doc.odt_origin.is_some() && !doc.undrawn);
+        for doc in [doc.clone(), parted(doc, 1)] {
+            let flat = assess_save(&doc, DocumentFormat::FlatOpenDocument);
+            assert_eq!((flat.issues.as_slice(), flat.refusal()), (&[][..], None));
+            assert!(write_fodt(&doc).is_ok(), "{inner}");
+        }
+    }
+}
+
+#[test]
+fn a_deletion_that_open_document_text_cannot_have_is_assessed() {
+    let words = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let deleted = |inner: &str| format!(r#"<w:del w:id="9" {WHO}>{inner}</w:del>"#);
+    let whole = |inner: &str| format!("<w:p>{}{inner}{}</w:p>", words("Some "), words(" text"));
+    // A paragraph whose end is deleted.
+    let end = format!(
+        r#"<w:p><w:pPr><w:rPr><w:del w:id="9" {WHO}/></w:rPr></w:pPr>{}</w:p>"#,
+        words("One ")
+    );
+    let level = r#"<w:pPr><w:outlineLvl w:val="0"/></w:pPr>"#;
+    let picture = r#"<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="127000" cy="127000"/><wp:docPr id="1" name="Picture"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdPicture"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+    let link =
+        format!(r#"<Relationship Id="rIdPicture" Type="{REL}/image" Target="media/image1.svg"/>"#);
+    let read = |body: &str| {
+        let source = linked(body, &link);
+        alone(&with_parts(
+            &source,
+            &[("word/media/image1.svg", SVG.into())],
+        ))
+    };
+    let gone = |doc: &Document, what: fn(&Run) -> bool| {
+        let deleted = |r: &&Run| r.format.change == Some(Change::Deletion);
+        runs(doc).into_iter().filter(deleted).any(what)
+    };
+    let note = read(&whole(&deleted(
+        r#"<w:r><w:footnoteReference w:id="2"/></w:r>"#,
+    )));
+    assert!(gone(&note, |r| r.format.note.is_some()));
+    let picture = read(&whole(&deleted(picture)));
+    assert!(gone(&picture, |r| r.picture.is_some()));
+    let field = read(&whole(&format!(
+        r#"<w:fldSimple w:instr=" PAGE ">{}</w:fldSimple>"#,
+        deleted("<w:r><w:delText>1</w:delText></w:r>")
+    )));
+    assert!(gone(&field, |r| r.format.field.is_some()));
+    let heading = read(&format!("{end}<w:p>{level}{}</w:p>", words("Two")));
+    let table = read(&format!(
+        r#"{end}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl>{}"#,
+        words("Cell"),
+        whole("")
+    ));
+    for (name, doc) in [
+        ("note", note),
+        ("picture", picture),
+        ("field", field),
+        ("heading", heading),
+        ("table", table),
+    ] {
+        let found = assess_save(&doc, DocumentFormat::OpenDocument);
+        assert!(found.issues.contains(&SaveIssue::TrackedChanges), "{name}");
+        assert!(found.refusal().is_some(), "{name}");
+        assert_eq!(found.refusal(), write_odt(&doc).err(), "{name}");
+    }
+    // Words, and the end between two plain paragraphs, can go.
+    for body in [
+        whole(&deleted("<w:r><w:delText>old</w:delText></w:r>")),
+        format!("{end}{}", whole("")),
+        end,
+    ] {
+        let doc = read(&body);
+        let found = assess_save(&doc, DocumentFormat::OpenDocument);
+        assert_eq!((found.issues.as_slice(), found.refusal()), (&[][..], None));
+        assert!(write_odt(&doc).is_ok(), "{body}");
+    }
 }
 
 #[test]
@@ -1177,6 +1292,116 @@ fn objects_with_the_same_preview_as_a_picture_stay_apart() {
     }
 }
 
+#[test]
+fn a_picture_beside_a_deleted_object_stays() {
+    let image = format!(r#"<draw:image xlink:href="{SHARED}"/>"#);
+    let object = format!(r#"<draw:object xlink:href="./Object 1"/>{image}"#);
+    let body = format!(
+        "<text:p>Both {} and {}</text:p>",
+        frame(&image),
+        frame(&object)
+    );
+    let source = packed_odt(
+        &body,
+        &[
+            (SHARED, "image/svg+xml", SVG.into()),
+            (
+                "Object 1/",
+                "application/vnd.oasis.opendocument.chart",
+                String::new(),
+            ),
+            ("Object 1/content.xml", "text/xml", chart_object("")),
+        ],
+    );
+    let mut own = parse(&source).unwrap();
+    own.track_changes = false;
+    let mut new = alone(&source);
+    new.track_changes = false;
+    for doc in [new, own] {
+        let mut edit = EditSession::from_document(doc);
+        let at = edit.paragraph_text(0).unwrap().rfind('\u{fffc}').unwrap();
+        edit.remove_picture((0, None), at).unwrap();
+        let found = assess_save(edit.document(), DocumentFormat::OpenDocument);
+        assert_eq!((found.issues, found.preserved_objects), (vec![], 0));
+        let saved = write_odt(edit.document()).unwrap();
+        let all = frames(&saved);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].0, None);
+        // It has the same bytes as the preview, which must not go with it.
+        assert_eq!(part(&saved, all[0].1.as_ref().unwrap()), SVG);
+        assert!(!names(&saved).iter().any(|n| n.starts_with("Object 1/")));
+    }
+}
+
+#[test]
+fn a_deleted_object_leaves_nothing_in_the_package() {
+    let kind = "application/vnd.oasis.opendocument.chart";
+    let object = |n: u8| {
+        frame(&format!(
+            r#"<draw:object xlink:href="./Object {n}"/><draw:image xlink:href="Pictures/preview{n}.svg"/>"#
+        ))
+    };
+    let body = format!(
+        "<text:p>First {}</text:p><text:p>Second {}</text:p><text:p>Other</text:p>",
+        object(1),
+        object(2)
+    );
+    // Both use one picture, and each has one of its own.
+    let fill = |name: &str| format!(r#"<draw:fill-image xlink:href="../Pictures/{name}.svg"/>"#);
+    let chart = |own: &str| chart_object(&(fill("both") + &fill(own)));
+    let source = packed_odt(
+        &body,
+        &[
+            ("Pictures/preview1.svg", "image/svg+xml", SVG.into()),
+            ("Pictures/preview2.svg", "image/svg+xml", SVG.into()),
+            ("Pictures/both.svg", "image/svg+xml", SVG.into()),
+            ("Pictures/one.svg", "image/svg+xml", SVG.into()),
+            ("Pictures/two.svg", "image/svg+xml", SVG.into()),
+            ("Object 1/", kind, String::new()),
+            ("Object 1/content.xml", "text/xml", chart("one")),
+            ("Object 2/", kind, String::new()),
+            ("Object 2/content.xml", "text/xml", chart("two")),
+        ],
+    );
+    let mut edit = EditSession::from_document(parse(&source).unwrap());
+    edit.set_tracking(false).unwrap();
+    let at = edit.paragraph_text(0).unwrap().find('\u{fffc}').unwrap();
+    edit.remove_picture((0, None), at).unwrap();
+    edit.split_paragraph(DocPos::new(2, 3)).unwrap();
+    let doc = edit.document();
+    assert!(doc.odt_origin.is_some());
+    let found = assess_save(doc, DocumentFormat::OpenDocument);
+    assert_eq!(found.route, SaveRoute::Rebuild);
+    assert_eq!((found.issues, found.preserved_objects), (vec![], 1));
+    let saved = write_odt(doc).unwrap();
+    let all = names(&saved);
+    let manifest = part(&saved, "META-INF/manifest.xml");
+    let listed = |name: &str| {
+        let entry = format!(r#"manifest:full-path="{name}""#);
+        manifest.matches(&entry).count()
+    };
+    assert!(!all.iter().any(|n| n.starts_with("Object 1/")), "{all:?}");
+    for name in ["Object 1/", "Object 1/content.xml"] {
+        assert_eq!(listed(name), 0, "{manifest}");
+    }
+    for name in ["Pictures/preview1.svg", "Pictures/one.svg"] {
+        assert!(!all.iter().any(|n| n == name), "{all:?}");
+        assert_eq!(listed(name), 0, "{manifest}");
+    }
+    assert_eq!(listed("Object 2/"), 1, "{manifest}");
+    assert_eq!(part(&saved, "Object 2/content.xml"), chart("two"));
+    for name in [
+        "Object 2/content.xml",
+        "Pictures/preview2.svg",
+        "Pictures/both.svg",
+        "Pictures/two.svg",
+    ] {
+        assert!(all.iter().any(|n| n == name), "{all:?}");
+        assert_eq!(listed(name), 1, "{manifest}");
+    }
+    assert_eq!(frames(&saved).len(), 1);
+}
+
 /// A Word file with charts that each have these links, and these other parts.
 fn many_charts(count: usize, links: &str, more: &[(&str, String)]) -> Vec<u8> {
     let (mut body, mut rels, mut types) = (String::new(), String::new(), String::new());
@@ -1228,6 +1453,48 @@ fn objects_pay_once_for_a_part_they_share() {
     let styles = names(&saved);
     let styles = styles.iter().filter(|n| n.contains("charts/style"));
     assert_eq!(styles.count(), 1);
+}
+
+#[test]
+fn charts_share_one_part_of_a_theme() {
+    let link = format!(
+        r#"<Relationship Id="rId1" Type="{REL}/themeOverride" Target="../theme/themeOverride1.xml"/>"#
+    );
+    let theme =
+        r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#;
+    let source = many_charts(
+        2,
+        &link,
+        &[("word/theme/themeOverride1.xml", theme.to_owned())],
+    );
+    let types = part(&source, "[Content_Types].xml").replace("</Types>", r#"<Override PartName="/word/theme/themeOverride1.xml" ContentType="application/vnd.openxmlformats-officedocument.themeOverride+xml"/></Types>"#);
+    let doc = alone(&with_parts(&source, &[("[Content_Types].xml", types)]));
+    let found = assess_save(&doc, DocumentFormat::Word);
+    assert_eq!((found.issues, found.preserved_objects), (vec![], 2));
+    let saved = write_docx(&doc).unwrap();
+    keep("charts-shared-theme", &saved);
+    let all = names(&saved);
+    let shared: Vec<_> = all.iter().filter(|n| n.contains("themeOverride")).collect();
+    assert_eq!(shared.len(), 1, "{all:?}");
+    assert_eq!(part(&saved, shared[0]), theme);
+}
+
+#[test]
+fn the_links_of_the_text_beside_an_object_count_too() {
+    let long = "r".repeat(1024 * 1024);
+    let links: String = (0..17)
+        .map(|n| {
+            format!(
+                r#"<Relationship Id="{long}{n}" Type="{REL}/hyperlink" Target="https://example.org/" TargetMode="External"/>"#
+            )
+        })
+        .collect();
+    let body = format!("<w:p>{}</w:p>", drawn_chart(1));
+    let doc = alone(&linked(&body, &(chart_link() + &links)));
+    let found = assess_save(&doc, DocumentFormat::Word);
+    assert_eq!(found.issues, [SaveIssue::UndrawnObjects]);
+    assert!(found.refusal().is_some());
+    assert_eq!(found.refusal(), write_docx(&doc).err());
 }
 
 #[test]
