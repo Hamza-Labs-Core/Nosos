@@ -324,7 +324,7 @@ impl EditSession {
         // The end of a section needs a paragraph too.
         let ends = self.doc.sections.iter().any(|(end, _)| *end == block + 1);
         let new = (alone || ends).then(|| {
-            let rtl = self.section_rtl_at(block);
+            let rtl = self.rtl_beside(block);
             let format = Format {
                 bidi: Some(rtl),
                 rtl,

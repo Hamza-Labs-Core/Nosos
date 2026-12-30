@@ -28,7 +28,20 @@ impl EditorController {
         let mut editor = Self::new(edit, None)?;
         // It starts a new document, in the format the user chose for these.
         editor.fresh = true;
+        // One of the twelve names above, not a file of the user.
+        tracing::info!(
+            template = id,
+            rtl = editor.starts_rtl(),
+            "New document created from a built-in template"
+        );
         Ok(editor)
+    }
+
+    /// Whether the line with the caret goes from right to left.
+    pub(super) fn starts_rtl(&self) -> bool {
+        self.current()
+            .and_then(|at| self.body_line(at))
+            .is_some_and(|src| self.line(&src).line.rtl)
     }
 
     pub(super) fn open_template(&mut self, id: &str) -> Result<()> {

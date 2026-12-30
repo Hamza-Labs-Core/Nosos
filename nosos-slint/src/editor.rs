@@ -1195,7 +1195,10 @@ impl EditorController {
             edit.mark_unsaved();
             let mut editor = Self::new(edit, None)?;
             editor.mark = Mark::of(&path);
-            tracing::info!("New document created from Word template");
+            tracing::info!(
+                rtl = editor.starts_rtl(),
+                "New document created from Word template"
+            );
             return Ok(editor);
         }
         if !legacy && has_extension(&path, &["ott"]) && edit.document().format.is_open_document() {
@@ -1204,7 +1207,10 @@ impl EditorController {
             edit.mark_unsaved();
             let mut editor = Self::new(edit, None)?;
             editor.mark = Mark::of(&path);
-            tracing::info!("New document created from OpenDocument template");
+            tracing::info!(
+                rtl = editor.starts_rtl(),
+                "New document created from OpenDocument template"
+            );
             return Ok(editor);
         }
         if bytes.starts_with(b"{\\rtf") {
@@ -3258,7 +3264,10 @@ impl EditorController {
             }
             offset -= r.text.len();
         }
-        Ok(p.runs.last().map_or(&p.format, |r| &r.format).clone())
+        let mut format = p.runs.last().map_or(&p.format, |r| &r.format).clone();
+        // The first text of a paragraph goes with it.
+        format.rtl |= p.runs.is_empty() && p.format.bidi == Some(true);
+        Ok(format)
     }
 
     fn move_cursor(&mut self, cmd: &str, extend: bool) -> Result<()> {
