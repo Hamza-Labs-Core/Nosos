@@ -1162,8 +1162,9 @@ impl<'a> TableStyle<'a> {
         }
     }
 }
-/// How much reading a document may take.
-const MOST_WORK: usize = 20_000_000;
+/// How much reading a document may take: thirty thousand paragraphs with a
+/// thousand units each, which is several lines of text with formatting.
+const MOST_WORK: usize = 30_000_000;
 #[derive(Default)]
 struct Reader<'a> {
     /// The number of the last row and of the last cell read in the main part.
@@ -4575,10 +4576,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     if word {
         inventory_fields(&main, &mut reader.doc.external);
     }
+    let allowed = budget.min(package::AUX);
+    let mut aux = allowed;
     let primary_bytes = parts
         .get(&primary_name)
         .filter(|_| word)
-        .map(|data| package::bounded_xml(data, &mut budget))
+        .map(|data| package::bounded_xml(data, &mut aux))
         .transpose()?;
     let primary = primary_bytes
         .as_ref()
@@ -4606,12 +4609,13 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 parts.get(name).map(|bytes| bytes.as_ref())
             };
             if let Some(data) = data {
-                let (prefix, truncated) = package::bounded_xml(data, &mut budget)?;
+                let (prefix, truncated) = package::bounded_xml(data, &mut aux)?;
                 reader.doc.truncated |= truncated;
                 extra_bytes.push(prefix)
             }
         }
     }
+    budget -= allowed - aux;
     let extras = extra_bytes
         .iter()
         .map(|bytes| xml(bytes))

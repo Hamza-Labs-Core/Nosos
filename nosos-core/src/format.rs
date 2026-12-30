@@ -102,7 +102,7 @@ impl TextFile {
 /// The text of a file, with `\n` line ends and without its byte order mark,
 /// and what else the file says.
 pub(crate) fn decode(bytes: &[u8]) -> Result<(String, TextFile)> {
-    if bytes.len() > crate::package::MAIN {
+    if bytes.len() > crate::package::INPUT {
         return Err("expanded size limit");
     }
     let wide = |read: fn([u8; 2]) -> u16| {

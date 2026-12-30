@@ -4,10 +4,12 @@ use nosos_text::{Caps, Font, Glyph, Line, Options, Span, Style, Symbols};
 use std::ops::Range;
 
 mod backdrop;
+mod balance;
 mod beside;
 #[path = "layout/typography.rs"]
 mod lettering;
 mod story;
+use balance::{Shaped, Trial, STOP_BALANCED, STOP_TRIAL};
 use beside::{sided, Band};
 pub use story::{story_layout, story_layout_visible, STORY_TOO_TALL};
 
@@ -476,6 +478,10 @@ struct InnerLine<'c> {
     first: bool,
     last: bool,
     line: Option<CellRow<'c>>,
+    /// The paragraphs of the inner cell, by their place in the outer one.
+    paragraphs: Range<usize>,
+    /// What the height of the inner row still asks for from this slice on.
+    asked: f32,
 }
 /// One line of a table cell, or the drawings of a paragraph without text.
 struct CellRow<'c> {
@@ -506,6 +512,21 @@ impl CellRow<'_> {
                 .map(Self::glyphs)
                 .sum::<usize>()
     }
+    /// Whether the cell goes on with this on a new page. A page break in an
+    /// inner table does not do that.
+    fn breaks_page(&self) -> bool {
+        self.row.as_ref().is_some_and(|r| r.page_break)
+    }
+    /// The lines of text in this one, also those of inner tables, each with
+    /// its paragraph. `cell` is the outer cell, which has the text of all.
+    fn collect_lines<'a>(&'a self, cell: &'a Cell, out: &mut Vec<(&'a OwnedRow, &'a Paragraph)>) {
+        if let Some(row) = &self.row {
+            out.push((row, &cell.paragraphs[self.paragraph]))
+        }
+        for line in self.inner.iter().filter_map(|c| c.line.as_ref()) {
+            line.collect_lines(cell, out)
+        }
+    }
 }
 /// A cell of the table row being placed, and what is left of it.
 struct Part<'c> {
@@ -513,9 +534,41 @@ struct Part<'c> {
     w: f32,
     cell: &'c Cell,
     pad: [f32; 4],
-    left: std::iter::Peekable<std::vec::IntoIter<CellRow<'c>>>,
-    column: usize,
+    left: std::collections::VecDeque<CellRow<'c>>,
+    /// How many were taken from `left` so far.
     consumed: usize,
+    column: usize,
+    /// The paragraphs that `left` starts within.
+    tails: Vec<CellTail>,
+}
+/// The glyphs in the next `lines` of each cell.
+fn glyphs_of(parts: &[Part<'_>], lines: usize) -> usize {
+    let next = parts.iter().flat_map(|p| p.left.iter().take(lines));
+    next.map(CellRow::glyphs).sum()
+}
+/// The end of a paragraph of a cell, without the lines on earlier pages.
+struct CellTail {
+    paragraph: usize,
+    text: Paragraph,
+    /// The byte it starts at.
+    start: usize,
+}
+/// Where the text of a cell goes on, in the cell itself or in each cell of an
+/// inner table row that is divided. By default all of it is still to come.
+#[derive(Default)]
+struct Rest<'c> {
+    /// The paragraphs that are placed.
+    done: Vec<Range<usize>>,
+    tails: Vec<CellTail>,
+    /// The cells of inner rows that began on an earlier page, and what the
+    /// height of the row still asks for.
+    begun: Vec<(&'c Cell, f32)>,
+}
+impl Rest<'_> {
+    fn is_done(&self, paragraphs: &Range<usize>) -> bool {
+        let holds = |d: &Range<usize>| d.start <= paragraphs.start && paragraphs.end <= d.end;
+        !paragraphs.is_empty() && self.done.iter().any(holds)
+    }
 }
 /// Shading and side borders on the page that a further row may carry on.
 struct Boxed {
@@ -684,6 +737,24 @@ fn enclose(rows: &mut [OwnedRow], p: &Paragraph, around: Around<'_>, spaces: Spa
         }
     }
 }
+/// The rows were made of the text of `p` from byte `start` on: they carry on
+/// its box and its offsets.
+fn continued(rows: &mut [OwnedRow], p: &Paragraph, start: usize) {
+    if let Some(first) = rows.first_mut() {
+        let above = std::mem::take(&mut first.edge.pad[0]) + std::mem::take(&mut first.space[0]);
+        first.h -= above;
+        if p.format.frame.is_some() {
+            first.edge.ends[0] = false;
+            first.edge.from = std::ptr::from_ref(p) as usize;
+        }
+    }
+    for line in rows.iter_mut().map(|r| &mut r.line) {
+        line.range.start += start;
+        line.range.end += start;
+        line.glyphs.iter_mut().for_each(|g| g.byte += start);
+        line.carets.iter_mut().for_each(|c| c.byte += start);
+    }
+}
 // Keep hatch geometry bounded even for very large imported page sizes.
 // Paths use the same ink and paper transformations as borders in dark mode.
 fn hatch(items: &mut Vec<Item>, r: Rect, p: &Pattern) {
@@ -818,18 +889,23 @@ const PAGE_BUDGET: usize = SMALL_DOCUMENT;
 /// may hold as much as can be shaped between two page starts.
 const PENDING_BUDGET: usize = PAGE_SHAPED;
 /// Bound retained rows and drawing items across pages, including repeated headers.
-const DOCUMENT_BUDGET: usize = 3_000_000;
+/// Thirty thousand paragraphs of two lines each stay within it.
+const DOCUMENT_BUDGET: usize = 6_000_000;
 /// Glyphs and rows shaped between two page starts, including clipped headers
 /// and notes. A row that covers many pages is shaped on its first one.
 const PAGE_SHAPED: usize = 700_000;
-/// Glyphs and rows shaped in one layout pass. Text is shaped once, twice at
-/// most; what is left is for text shaped again on every page, such as a text
-/// box in a header or a paragraph with a page number that covers many pages.
-const DOCUMENT_SHAPED: usize = 2 * DOCUMENT_BUDGET;
+/// Glyphs and rows shaped in one layout pass, beside those of the pages that
+/// are done. Text is shaped once, twice at most; what is left is for text
+/// shaped again on every page, such as a text box in a header or a paragraph
+/// with a page number that covers many pages.
+const DOCUMENT_SHAPED: usize = 6_000_000;
 /// Total uncached header/footer shaping across a layout pass, preventing a
 /// hostile document with hundreds of distinct section widths and giant headers
 /// from defeating the running-header cache.
 const RUNNING_SHAPED: usize = 700_000;
+/// What a document of many pages may shape of them for each page instead: a
+/// header of several lines with a page number in it is not hostile.
+const RUNNING_SHAPED_PAGE: usize = 1_000;
 /// Glyphs on one page before the text continues on the next.
 const PAGE_GLYPHS: usize = 32_000;
 /// Maximum pages split by the per-page glyph cap (`PAGE_GLYPHS`) in one pass,
@@ -1678,6 +1754,25 @@ impl<'a> RunningContent<'a> {
     }
 }
 
+/// The rows of a paragraph that are still to be placed.
+#[derive(Clone)]
+struct Flow {
+    rows: std::collections::VecDeque<OwnedRow>,
+    /// The number of the next one, and of all.
+    next: usize,
+    count: usize,
+    /// The width of the column and the page they were broken for.
+    width: f32,
+    page: usize,
+    /// Where the paragraph began, for the drawings anchored to it: the pages
+    /// so far, the column and how far down it.
+    anchor: (usize, usize, f32),
+    /// Which of them have the next one beside them.
+    paired: Vec<bool>,
+    /// The text they were broken from when it is not all of the paragraph, and
+    /// the byte it starts at.
+    tail: Option<(Arc<Paragraph>, usize)>,
+}
 /// Cached shaped rows for a single body paragraph block.
 #[derive(Clone)]
 struct CachedPara {
@@ -1884,6 +1979,8 @@ struct Pager<'a> {
     shaped: usize,
     /// All that was shaped in this pass. A new page does not reset it.
     shaped_total: usize,
+    /// The same for trials, which are no work of the document's own.
+    trial_shaped: usize,
     running_shaped: usize,
     crowded_pages: usize,
     /// Glyphs on the current page, and whether body text has been placed on it.
@@ -1936,6 +2033,19 @@ struct Pager<'a> {
     converged_at: Option<usize>,
     /// Asked before each page whether to go on.
     go_on: &'a dyn Fn() -> bool,
+    /// The endnotes at the end of each section, by its number.
+    ending: std::collections::BTreeMap<usize, Vec<&'a str>>,
+    /// The floor of balanced columns, or infinity where they are not, and the
+    /// room the first row of each table above it takes in a column of a width.
+    target: f32,
+    leads: std::collections::BTreeMap<(usize, u32), f32>,
+    /// The layout is a trial that is taken back.
+    trial: Option<Trial<'a>>,
+    again: Shaped,
+    /// The page and section whose columns were last looked at, and how often
+    /// columns were tried and were balanced.
+    tried: Option<(usize, usize)>,
+    balanced: [usize; 2],
 }
 impl<'a> Pager<'a> {
     /// The document so far fits the allowance no limit on work may undercut.
@@ -1947,6 +2057,15 @@ impl<'a> Pager<'a> {
     fn over_budget(&self) -> bool {
         let page = self.budget + self.points;
         (page > PAGE_BUDGET || self.completed_cost + page > DOCUMENT_BUDGET) && !self.small()
+    }
+    /// Text was shaped again more often than a document of this size needs.
+    fn over_shaped(&self) -> bool {
+        self.shaped_total > DOCUMENT_SHAPED + self.completed_plain
+    }
+    /// The same for headers and footers, which are shaped again on every page
+    /// where they have a page number in them.
+    fn over_running(&self) -> bool {
+        self.running_shaped > RUNNING_SHAPED.max(self.pages.len() * RUNNING_SHAPED_PAGE)
     }
     fn maybe_stop_at_clean_page(&mut self) -> Result<()> {
         let q = self.pages.len().saturating_sub(1);
@@ -2027,11 +2146,30 @@ impl<'a> Pager<'a> {
         if has_numpages {
             self.saw_numpages = true;
         }
+        let fields = has_page_field || has_numpages;
+        let rows = self.shaped_once(p, self.width, |pager| pager.flow_body(p, fields))?;
+        if self.trial.is_none() && self.editing && !fields {
+            if let Some(at) = self.block {
+                self.keep_shaped(p, at)
+            }
+        }
+        Ok(rows)
+    }
+    /// Rows of this column as they are kept between edits.
+    fn cached(&self, rows: Arc<[OwnedRow]>, clipped: bool, shaped_cost: usize) -> CachedPara {
+        CachedPara {
+            width_bits: self.width.to_bits(),
+            bleed: self.bleed().map(f32::to_bits),
+            rtl: self.section.rtl,
+            default_tab_bits: self.doc.default_tab_stop.unwrap_or(36.).to_bits(),
+            rows,
+            clipped,
+            shaped_cost,
+        }
+    }
+    fn flow_body(&mut self, p: &Paragraph, fields: bool) -> Result<Vec<OwnedRow>> {
         let bleed = self.bleed();
-        if let Some(b_idx) = self
-            .block
-            .filter(|_| self.editing && !has_page_field && !has_numpages)
-        {
+        if let Some(b_idx) = self.block.filter(|_| self.editing && !fields) {
             let width_bits = self.width.to_bits();
             let bleed_bits = [bleed[0].to_bits(), bleed[1].to_bits()];
             let tab_bits = self.doc.default_tab_stop.unwrap_or(36.).to_bits();
@@ -2054,16 +2192,12 @@ impl<'a> Pager<'a> {
             let rows = self.flow(p, self.width, bleed, usize::MAX)?;
             let row_clipped = !prev_clipped && self.clipped;
             let shaped_cost = self.shaped.saturating_sub(prev_shaped);
-            if let Some(slot) = self.para_cache.get_mut(b_idx) {
-                *slot = Some(CachedPara {
-                    width_bits,
-                    bleed: bleed_bits,
-                    rtl: self.section.rtl,
-                    default_tab_bits: tab_bits,
-                    rows: Arc::from(rows.as_slice()),
-                    clipped: row_clipped,
-                    shaped_cost,
-                });
+            // A trial has rows of its own, which the page may not use.
+            if self.trial.is_none() {
+                let kept = self.cached(Arc::from(rows.as_slice()), row_clipped, shaped_cost);
+                if let Some(slot) = self.para_cache.get_mut(b_idx) {
+                    *slot = Some(kept);
+                }
             }
             return Ok(rows);
         }
@@ -2093,16 +2227,7 @@ impl<'a> Pager<'a> {
         let chars = p.runs.iter().map(|r| r.text.chars().count()).sum::<usize>();
         let numbers = page_num
             .filter(|_| !editing && p.runs.iter().any(|r| r.format.field.is_some()))
-            .map(|physical| {
-                PageNumbers::for_page(
-                    self.doc,
-                    &self.page_starts,
-                    self.section_idx,
-                    physical,
-                    self.total_pages,
-                    self.section_totals.get(self.section_idx).copied(),
-                )
-            });
+            .map(|physical| self.numbers_at(physical));
         match lines(
             self.doc,
             p,
@@ -2119,10 +2244,7 @@ impl<'a> Pager<'a> {
         ) {
             Err("paragraph limit") => {
                 // Finding out that it is too much was work as well.
-                self.shaped_total += chars;
-                if self.shaped_total > DOCUMENT_SHAPED {
-                    return Err("layout limit");
-                }
+                self.charge(0, chars)?;
                 self.clipped = true;
                 Ok(vec![])
             }
@@ -2132,16 +2254,40 @@ impl<'a> Pager<'a> {
                     .map(|r| r.line.glyphs.len() + 10)
                     .sum::<usize>()
                     .max(chars);
-                self.shaped += cost;
-                self.shaped_total += cost;
-                if self.shaped > PAGE_SHAPED || self.shaped_total > DOCUMENT_SHAPED {
-                    return Err("layout limit");
-                }
+                self.charge(cost, cost)?;
                 self.clipped |= rows.last().is_some_and(|r| r.line.truncated);
                 Ok(rows)
             }
             result => result,
         }
+    }
+    /// The numbers that fields of this section show on a page.
+    fn numbers_at(&self, physical: usize) -> PageNumbers {
+        PageNumbers::for_page(
+            self.doc,
+            &self.page_starts,
+            self.section_idx,
+            physical,
+            self.total_pages,
+            self.section_totals.get(self.section_idx).copied(),
+        )
+    }
+    /// Charge shaped text to the page, and to the document or the trials.
+    fn charge(&mut self, page: usize, all: usize) -> Result<()> {
+        self.shaped += page;
+        if self.trial.is_some() {
+            self.trial_shaped += all;
+            if self.shaped > PAGE_SHAPED || self.trial_shaped > DOCUMENT_SHAPED {
+                return Err(STOP_TRIAL);
+            }
+            return Ok(());
+        }
+        self.shaped_total += all;
+        // What was too much for a paragraph takes no room on the page.
+        if page > 0 && self.shaped > PAGE_SHAPED || self.over_shaped() {
+            return Err("layout limit");
+        }
+        Ok(())
     }
     /// Room outside the text column on the physical left and right.
     fn bleed(&self) -> [f32; 2] {
@@ -2878,6 +3024,18 @@ impl<'a> Pager<'a> {
             sides,
         });
     }
+    /// The endnotes that stand at the end of this section.
+    fn end_section(&mut self) -> Result<()> {
+        let ids = self.ending.get(&self.section_idx).cloned();
+        for id in ids.unwrap_or_default() {
+            if let Some((_, group)) = self.take_notes(id) {
+                for (i, note) in group.iter().enumerate() {
+                    self.paragraph(note, around(i, |j| group.get(j).copied()))?;
+                }
+            }
+        }
+        Ok(())
+    }
     // Charge all work before the caller can stop at the first clipped row.
     // A different section width may require shaping the entire header again.
     fn flow_running(
@@ -2890,98 +3048,12 @@ impl<'a> Pager<'a> {
         let before = self.shaped;
         let rows = self.flow_with(p, self.width, bleed, fit, false, Some(page))?;
         self.running_shaped += self.shaped.saturating_sub(before);
-        if self.running_shaped > RUNNING_SHAPED {
+        if self.over_running() {
             return Err("layout limit");
         }
         Ok(rows)
     }
 
-    /// Balance a short run of text before a continuous transition. Treat
-    /// widow pairs as indivisible and leave explicit or complex flow alone.
-    fn balance(&mut self, blocks: &[Block]) -> Result<()> {
-        if self.columns.len() < 2 || !self.section.column_sizes.is_empty() || blocks.len() > 1024 {
-            return Ok(());
-        }
-        let mut heights = Vec::new();
-        let mut total = 0.;
-        let capacity = (self.bottom - self.top) * self.columns.len() as f32;
-        for (i, b) in blocks.iter().enumerate() {
-            let Block::Paragraph(p) = b else {
-                return Ok(());
-            };
-            if p.format.page_break
-                || p.format.break_after
-                || p.format.keep
-                || p.format.graphics.is_some()
-                || p.runs.iter().any(|r| {
-                    r.text.contains('\u{b}') || r.picture.is_some() || r.format.note.is_some()
-                })
-            {
-                return Ok(());
-            }
-            let rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
-            let around = self.neighbours(self.block.unwrap_or(0) + i);
-            let spaces = self.spaces();
-            let before = spaces.above(p, around[0]);
-            let after = spaces.below(p, around[1]);
-            let mut at = 0;
-            while at < rows.len() {
-                let remaining = rows.len() - at;
-                let n = if p.format.keep_lines {
-                    remaining
-                } else if p.format.widow_control.unwrap_or(true) && (at == 0 || remaining == 2) {
-                    if remaining <= 3 {
-                        remaining
-                    } else {
-                        2
-                    }
-                } else {
-                    1
-                };
-                let mut h = rows[at..at + n].iter().map(|r| r.h).sum::<f32>();
-                if at == 0 {
-                    h += before;
-                }
-                at += n;
-                if at == rows.len() {
-                    h += after;
-                }
-                total += h;
-                if total > capacity {
-                    return Ok(());
-                }
-                heights.push(h);
-            }
-        }
-        if heights.len() < 2 {
-            return Ok(());
-        }
-        let mut low = total / self.columns.len() as f32;
-        let mut high = self.bottom - self.top;
-        for _ in 0..16 {
-            let mid = (low + high) * 0.5;
-            let mut used = 0.;
-            let mut count = 1;
-            for &h in &heights {
-                if h > mid {
-                    count = self.columns.len() + 1;
-                    break;
-                }
-                if used + h > mid {
-                    count += 1;
-                    used = 0.;
-                }
-                used += h;
-            }
-            if count > self.columns.len() {
-                low = mid;
-            } else {
-                high = mid;
-            }
-        }
-        self.bottom = self.bottom.min(self.top + high + 0.01);
-        Ok(())
-    }
     fn begin_columns(&mut self) {
         let s = self.section;
         let count = usize::from(s.columns.unwrap_or(1).clamp(1, 45));
@@ -3023,6 +3095,7 @@ impl<'a> Pager<'a> {
         self.body_bottom = self.bottom;
     }
     fn end_columns(&mut self, continuous: bool) {
+        self.drop_floor();
         if self.columns.len() > 1 {
             self.y = self.deepest.max(self.y);
             if self.section.column_separator {
@@ -3047,6 +3120,7 @@ impl<'a> Pager<'a> {
         self.columns.clear();
     }
     fn advance_column(&mut self) -> Result<()> {
+        self.trial_moves(self.column + 1 >= self.columns.len())?;
         if self.column + 1 >= self.columns.len() {
             return self.new_page();
         }
@@ -3064,6 +3138,9 @@ impl<'a> Pager<'a> {
         self.start_page(false)
     }
     fn start_page(&mut self, blank: bool) -> Result<()> {
+        if self.trial.is_some() {
+            return Err(STOP_TRIAL);
+        }
         if !(self.go_on)() {
             return Err(STOP_UNWANTED);
         }
@@ -3317,33 +3394,48 @@ impl<'a> Pager<'a> {
         self.begin_columns();
         Ok(())
     }
-    fn reserve_notes(&mut self, row: &OwnedRow, para: &Paragraph) -> Result<()> {
-        self.notes_of(row, para, None).map(|_| ())
-    }
-    /// Make room at the foot of the page for the notes that `row` refers to.
-    /// It goes to the next page with them when they do not fit here; or, when
-    /// `lowest` says how far down this page is taken with the row in place,
-    /// nothing changes and the answer is false.
-    fn notes_of(&mut self, row: &OwnedRow, para: &Paragraph, lowest: Option<f32>) -> Result<bool> {
+    /// Make room at the foot of the page for the notes that `rows` refer to,
+    /// which stand side by side and take `row_h`. They go to the next column or
+    /// page with all of their notes when those do not fit here. On another
+    /// page, or in a column of another width, the notes and what is around
+    /// them can be broken in another way: the answer is then false and the
+    /// notes are still to be placed. Each time the place is a further one.
+    ///
+    /// When `lowest` says how far down this page is taken with the rows in
+    /// place, they do not go on: nothing changes and the answer is false.
+    fn notes_of_all(
+        &mut self,
+        rows: &[(&OwnedRow, &Paragraph)],
+        row_h: f32,
+        lowest: Option<f32>,
+    ) -> Result<bool> {
         let mut content: Vec<(OwnedRow, &'a Paragraph)> = vec![];
         let most = self.section.height * 0.6;
         let mut height = 0.;
         let mut taken = vec![];
+        let mut overflowed = false;
         let clipped = self.clipped;
-        for g in &row.line.glyphs {
+        let glyphs = rows
+            .iter()
+            .flat_map(|(row, para)| row.line.glyphs.iter().map(move |g| (g, para)));
+        for (g, para) in glyphs {
             if let Some(id) = &para.runs[g.span.ok_or("missing span")?].format.note {
                 if id.starts_with("end:") {
                     continue;
                 }
-                if let Some((id, found)) = self.notes.remove_entry(&**id) {
+                if let Some((id, found)) = self.take_notes(id) {
                     for (i, note) in found.iter().enumerate() {
                         let note = *note;
                         let fit = ((most - height).max(0.) / min_row(note)) as usize + 2;
-                        let mut flowed = self.flow(note, self.width, self.bleed(), fit)?;
+                        let mut flowed =
+                            self.shaped_once_at(note, self.width, 0, fit, |pager| {
+                                pager.flow(note, pager.width, pager.bleed(), fit)
+                            })?;
                         self.place(&mut flowed, note, around(i, |i| found.get(i).copied()));
                         for line in flowed {
                             let room = least(&line);
                             if height + room > most {
+                                overflowed = true;
                                 self.clipped = true;
                                 break;
                             }
@@ -3361,14 +3453,25 @@ impl<'a> Pager<'a> {
         // Large text takes all of its height where there is room for it.
         let whole: f32 = content.iter().map(|(line, _)| line.h).sum();
         let wanted = whole.min(most).max(height);
-        if lowest.is_some_and(|y| y + wanted + 8. > self.bottom) {
-            self.notes.extend(taken);
+        // Notes that are too much for one page together can each be shown in
+        // full where their lines are placed one by one.
+        let crowded = overflowed && taken.len() > 1;
+        if lowest.is_some_and(|y| crowded || y + wanted + 8. > self.bottom) {
+            self.give_back_notes(taken);
             self.clipped = clipped;
             return Ok(false);
         }
         if lowest.is_none() {
-            self.room(wanted + row.h + 8.)?;
-            let own = least(row);
+            let (page, width) = (self.pages.len(), self.width);
+            self.room_with(row_h, wanted + 8.)?;
+            let turned = self.pages.len() != page;
+            let resized = (self.width - width).abs() > 0.01;
+            if turned || resized {
+                self.give_back_notes(taken);
+                self.clipped = clipped;
+                return Ok(false);
+            }
+            let own = rows.iter().map(|(row, _)| least(row)).fold(0f32, f32::max);
             while height + own + 6. > self.bottom - self.y {
                 self.clipped = true;
                 let Some((last, _)) = content.pop() else {
@@ -3384,7 +3487,7 @@ impl<'a> Pager<'a> {
         let whole: f32 = content.iter().map(|(line, _)| line.h).sum();
         let extra = whole - height;
         let part = if extra > 0.01 {
-            let y = lowest.unwrap_or(self.y + row.h);
+            let y = lowest.unwrap_or(self.y + row_h);
             let room = (self.bottom - y - 6.).min(most) - height;
             (room / extra).clamp(0., 1.)
         } else {
@@ -3409,26 +3512,51 @@ impl<'a> Pager<'a> {
         Ok(true)
     }
     fn room(&mut self, h: f32) -> Result<()> {
-        if self.y + h > self.bottom
-            && (self.y > self.top
-                || self.top + h > self.bottom
-                    && self.top > self.section.margins[0]
-                    && self.placed
-                    && self.section.continuous)
-        {
-            self.advance_column()?;
-            if self.column != 0 {
-                return Ok(());
-            }
-            self.suppress_before = true;
-            if let Some(ps) = self.page_starts.last_mut() {
-                ps.suppress_before = true;
-                if self.in_clean_block_start && self.before_applied {
-                    ps.skip_first_before = true;
-                }
-            }
+        self.room_with(h, 0.)
+    }
+    /// Go on in the next column or page when `h` does not fit in this one, or
+    /// when `notes` at the foot of the page do not fit under it.
+    fn room_with(&mut self, h: f32, notes: f32) -> Result<()> {
+        let floor = self.floor();
+        let over = |y: f32| y + h > floor || y + h + notes > self.bottom;
+        if !over(self.y) {
+            return Ok(());
+        }
+        self.trial_overflows()?;
+        if self.is_at_top() {
+            return Ok(());
+        }
+        self.move_on()
+    }
+    /// Whether what does not fit here has no better place further on.
+    fn is_at_top(&self) -> bool {
+        let shortened = self.top > self.section.margins[0] && self.section.continuous;
+        self.y <= self.top && !(shortened && self.placed)
+    }
+    /// Whether notes, or the text above a continuous section, leave less room
+    /// in the columns of this page than those of a new one have. A trial has
+    /// the places of the notes that were on the page before it.
+    fn is_shortened(&self) -> bool {
+        let under = self.top > self.section.margins[0] && self.section.continuous && self.placed;
+        under || !self.note_positions.is_empty()
+    }
+    /// Go on in the next column or page.
+    fn move_on(&mut self) -> Result<()> {
+        self.advance_column()?;
+        if self.column == 0 {
+            self.carried_over()
         }
         Ok(())
+    }
+    /// The page was started for what did not fit on the one before.
+    fn carried_over(&mut self) {
+        self.suppress_before = true;
+        if let Some(ps) = self.page_starts.last_mut() {
+            ps.suppress_before = true;
+            if self.in_clean_block_start && self.before_applied {
+                ps.skip_first_before = true;
+            }
+        }
     }
     /// Continue on a new page when this one holds as many glyphs as a page
     /// may. Line height bounds ordinary text; this bounds marks and other
@@ -3440,13 +3568,7 @@ impl<'a> Pager<'a> {
                 return Err("layout limit");
             }
             self.new_page()?;
-            self.suppress_before = true;
-            if let Some(ps) = self.page_starts.last_mut() {
-                ps.suppress_before = true;
-                if self.in_clean_block_start && self.before_applied {
-                    ps.skip_first_before = true;
-                }
-            }
+            self.carried_over()
         }
         Ok(())
     }
@@ -3786,7 +3908,7 @@ impl<'a> Pager<'a> {
         self.before_applied = false;
         if p.format.page_break && (self.y > self.top || self.column > 0) {
             self.new_page()?;
-            self.maybe_stop_at_clean_page()?;
+            self.clean_page()?;
         }
         if let Some(frame) = &p.format.text_frame {
             return self.positioned_text(p, frame);
@@ -3808,10 +3930,7 @@ impl<'a> Pager<'a> {
         };
         self.suppress_before = false;
         let mut flowed_page = self.pages.len();
-        let has_page_field = !self.editing
-            && p.runs
-                .iter()
-                .any(|r| r.format.field == Some(PageField::Page));
+        let has_page_field = self.has_page_field(p);
         let mut rows = self.flow_body_cached(p, has_page_field)?;
         enclose(&mut rows, p, around, spaces);
         let n = rows.len();
@@ -3845,7 +3964,7 @@ impl<'a> Pager<'a> {
                     ps.clean_boundary = false;
                 }
             } else {
-                self.maybe_stop_at_clean_page()?;
+                self.clean_page()?;
             }
         }
         let before_column = self.column;
@@ -3856,7 +3975,10 @@ impl<'a> Pager<'a> {
         self.before_applied = true;
         let mut room = rows.iter().map(|r| r.h).sum::<f32>();
         // One that is longer than a page is divided in any case.
-        if (p.format.keep || p.format.keep_lines) && room <= self.bottom - self.top {
+        if p.format.keep || p.format.keep_lines {
+            self.trial_keeps(room)?
+        }
+        if (p.format.keep || p.format.keep_lines) && room <= self.floor() - self.top {
             let before_keep = self.pages.len();
             // Its place was found with that of a heading above it, where at
             // least its start is on this page.
@@ -3877,7 +3999,7 @@ impl<'a> Pager<'a> {
                 self.kept = kept
             }
             if self.pages.len() != before_keep {
-                self.maybe_stop_at_clean_page()?;
+                self.clean_page()?;
             }
         }
         if has_page_field && self.pages.len() != flowed_page {
@@ -3892,138 +4014,196 @@ impl<'a> Pager<'a> {
                 enclose(&mut rows, p, around, spaces);
             }
         }
-        let mut n = rows.len();
-        let mut rows = rows.into_iter().peekable();
-        let mut i = 0;
-        let mut anchored_placed = false;
-        let mut shaped_width = rows.peek().map_or(self.width, |r| r.column_width);
+        let flow = Flow {
+            next: 0,
+            count: rows.len(),
+            width: rows.first().map_or(self.width, |r| r.column_width),
+            page: flowed_page,
+            anchor: (pages_before_space, before_column, para_top),
+            paired,
+            tail: None,
+            rows: rows.into(),
+        };
+        self.place_rows(p, around, flow)
+    }
+    /// Place the rows of a paragraph from the next one on, and what stands
+    /// under them.
+    fn place_rows(&mut self, p: &Paragraph, around: Around<'_>, mut flow: Flow) -> Result<()> {
+        let widow = p.format.widow_control.unwrap_or(true);
+        let has_page_field = self.has_page_field(p);
         let wrap_column = (self.pages.len(), self.column);
         let mut fragment_height = 0f32;
-        while let Some(mut row) = rows.next() {
+        'rows: while let Some(mut row) = flow.rows.pop_front() {
+            let i = flow.next;
+            let before_row_page = self.pages.len();
             if row.column_break {
                 self.in_clean_block_start = false;
                 self.advance_column()?;
             }
             let mut h = row.h;
-            if widow && (i == 0 || i + 2 == n) && !rows.peek().is_some_and(|r| r.column_break) {
-                h += rows.peek().map_or(0., |r| r.h)
+            let after = flow.rows.front();
+            if widow && (i == 0 || i + 2 == flow.count) && !after.is_some_and(|r| r.column_break) {
+                h += after.map_or(0., |r| r.h)
             }
-            let before_row_page = self.pages.len();
             self.crowded(row.line.glyphs.len())?;
             self.clear_exclusions(h)?;
             self.room(h)?;
-            if i == 0 && !anchored_placed && self.pages.len() != before_row_page {
-                self.maybe_stop_at_clean_page()?;
-            }
-            if has_page_field && self.pages.len() != flowed_page {
-                flowed_page = self.pages.len();
-                let mut reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
-                enclose(&mut reflowed, p, around, spaces);
-                let mut it = reflowed.into_iter().peekable();
-                for _ in 0..i {
-                    it.next();
+            if i == 0 {
+                if self.pages.len() != before_row_page {
+                    self.clean_page()?;
                 }
-                if let Some(updated) = it.next() {
-                    row = updated;
-                    rows = it;
-                }
-            }
-            if !anchored_placed {
                 self.in_clean_block_start = false;
                 self.block_floats([p])?;
-                let anchor_y =
-                    if self.pages.len() == pages_before_space && self.column == before_column {
-                        para_top
-                    } else {
-                        self.y
-                    };
+                let (page, column, top) = flow.anchor;
+                let anchor_y = if self.pages.len() == page && self.column == column {
+                    top
+                } else {
+                    self.y
+                };
                 self.place_anchored_graphics(p, anchor_y)?;
-                anchored_placed = true;
                 // Re-check exclusions so text of the same paragraph clears any
                 // topAndBottom drawing it owns itself.
                 self.clear_exclusions(row.h)?;
                 self.room(row.h)?;
-                if has_page_field && self.pages.len() != flowed_page {
-                    flowed_page = self.pages.len();
-                    let mut reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
-                    enclose(&mut reflowed, p, around, spaces);
-                    let mut it = reflowed.into_iter().peekable();
-                    for _ in 0..i {
-                        it.next();
-                    }
-                    if let Some(updated) = it.next() {
-                        row = updated;
-                        rows = it;
-                    }
-                }
             }
-            // A continuation in an unequal column must start at the
-            // first unplaced byte, even when its new line count differs.
-            if (shaped_width - self.width).abs() > 0.01
-                && !has_page_field
-                && !p
-                    .runs
-                    .iter()
-                    .any(|r| r.picture.is_some() || r.format.field.is_some())
-            {
-                let offset = row.line.range.start;
-                let mut tail = p.clone();
-                let mut skip = offset;
-                for r in &mut tail.runs {
-                    let take = skip.min(r.text.len());
-                    r.text.drain(..take);
-                    skip -= take;
-                }
-                if offset > 0 {
-                    tail.format.indent[2] = 0.;
-                }
-                let mut rest = self.flow(&tail, self.width, self.bleed(), usize::MAX)?;
-                enclose(&mut rest, p, around, spaces);
-                for r in &mut rest {
-                    r.line.range.start += offset;
-                    r.line.range.end += offset;
-                    for g in &mut r.line.glyphs {
-                        g.byte += offset;
-                    }
-                    for c in &mut r.line.carets {
-                        c.byte += offset;
-                    }
-                }
-                n = i + rest.len();
-                let mut it = rest.into_iter().peekable();
-                if let Some(first) = it.next() {
+            let mut noted = false;
+            loop {
+                // Text is broken for the column it is in and has the numbers
+                // of the page it is on, whatever else it holds.
+                let turned = has_page_field && self.pages.len() != flow.page;
+                let resized = (flow.width - self.width).abs() > 0.01 && !sided(p);
+                if turned || resized {
+                    flow.rows.push_front(row);
+                    self.break_again(p, around, has_page_field, &mut flow)?;
+                    let Some(first) = flow.rows.pop_front() else {
+                        break 'rows;
+                    };
                     row = first;
-                    rows = it;
                 }
-                shaped_width = self.width;
+                // The last page of a long paragraph has its columns balanced
+                // too. One that begins on a page was looked at before.
+                let opened = self.pages.len() != before_row_page && (i > 0 || noted);
+                if opened && self.untried() {
+                    flow.rows.push_front(row);
+                    self.balance_rest(p, around, &flow);
+                    let Some(first) = flow.rows.pop_front() else {
+                        break 'rows;
+                    };
+                    row = first;
+                }
+                if self.notes_of_all(&[(&row, p)], row.h, None)? {
+                    break;
+                }
+                // Its notes took the line to another column or page.
+                noted = true;
             }
-            self.reserve_notes(&row, p)?;
             let y = self.y;
-            if !paired.is_empty() && wrap_column != (self.pages.len(), self.column) {
-                paired.clear();
+            if !flow.paired.is_empty() && wrap_column != (self.pages.len(), self.column) {
+                flow.paired.clear();
                 fragment_height = 0.;
             }
+            let paired = flow.paired.get(i).copied().unwrap_or(false);
             fragment_height = fragment_height.max(row.h);
-            if !paired.get(i).copied().unwrap_or(false) || rows.peek().is_none() {
+            if !paired || flow.rows.is_empty() {
                 self.y += fragment_height;
                 fragment_height = 0.;
             }
             self.draw(row, p, self.left, y)?;
-            if self.block.is_some() && !paired.get(i).copied().unwrap_or(false) {
+            if self.block.is_some() && !paired {
                 self.number_line(p)?;
             }
             self.record(None);
             self.placed = true;
-            i += 1
+            flow.next += 1
         }
         self.place_inline_graphics(p)?;
-        self.y += spaces.below(p, around[1]);
+        self.y += self.spaces().below(p, around[1]);
         if p.format.break_after {
             self.in_clean_block_start = true;
             self.block = self.block.map(|b| b + 1);
             self.new_page()?;
         }
         Ok(())
+    }
+    /// Whether the rows of the paragraph depend on the page they are on.
+    fn has_page_field(&self, p: &Paragraph) -> bool {
+        !self.editing
+            && p.runs
+                .iter()
+                .any(|r| r.format.field == Some(PageField::Page))
+    }
+    /// Break the text that is left again, for this column and page. It starts
+    /// at the first byte that is not placed, however many lines there were.
+    fn break_again(
+        &mut self,
+        p: &Paragraph,
+        around: Around<'_>,
+        has_page_field: bool,
+        flow: &mut Flow,
+    ) -> Result<()> {
+        let spaces = self.spaces();
+        let mut tail = None;
+        let mut rows = if flow.next == 0 {
+            self.flow_body_cached(p, has_page_field)?
+        } else {
+            let start = flow.rows.front().map_or(0, |r| r.line.range.start);
+            let left = match &flow.tail {
+                Some((from, at)) => self.text_after(from, start.saturating_sub(*at), flow.page),
+                None => self.text_after(p, start, flow.page),
+            };
+            let rows = self.shaped_once_at(p, self.width, start, usize::MAX, |pager| {
+                pager.flow(&left, pager.width, pager.bleed(), usize::MAX)
+            })?;
+            tail = Some((Arc::new(left), start));
+            rows
+        };
+        if rows.is_empty() {
+            return Ok(());
+        }
+        enclose(&mut rows, p, around, spaces);
+        if let Some((_, start)) = tail {
+            continued(&mut rows, p, start);
+            flow.tail = tail;
+        }
+        flow.count = flow.next + rows.len();
+        flow.rows = rows.into();
+        flow.width = self.width;
+        flow.page = self.pages.len();
+        Ok(())
+    }
+    /// The paragraph without the first `skip` bytes of the text that was laid
+    /// out of it for `page`. Every run stays, so that rows still name theirs.
+    fn text_after(&self, p: &Paragraph, mut skip: usize, page: usize) -> Paragraph {
+        let mut left = p.clone();
+        if skip > 0 {
+            left.format.indent[2] = 0.;
+        }
+        let editing = self.editing && self.block.is_some();
+        let numbers = self.running_page.unwrap_or_else(|| self.numbers_at(page));
+        for r in &mut left.runs {
+            if skip == 0 {
+                break;
+            }
+            // An editor counts what is not shown and the text of a field as it
+            // is in the source. Elsewhere only what is shown was laid out.
+            if !editing {
+                let floating = r.picture.as_ref().is_some_and(|i| i.anchor.is_some());
+                if r.format.hidden && !self.show_hidden || floating {
+                    continue;
+                }
+                if let Some(field) = r.format.field.take() {
+                    if std::mem::take(&mut r.format.field_continuation) {
+                        r.text.clear();
+                    } else if let Some(shown) = numbers.display(field, &r.text) {
+                        r.text = shown
+                    }
+                }
+            }
+            let taken = skip.min(r.text.len());
+            r.text.drain(..taken);
+            skip -= taken;
+        }
+        left
     }
     /// The room that what is kept with `p` takes under it, and the last block
     /// this looked at. `room` is what the lines of `p` take. A heading, another
@@ -4034,7 +4214,7 @@ impl<'a> Pager<'a> {
         let Some(first) = self.block else {
             return Ok((LEAST, None));
         };
-        let page = self.bottom - self.top;
+        let page = self.floor() - self.top;
         let spaces = self.spaces();
         let end = section_at(self.doc, self.section_idx).1;
         let (mut p, mut at, mut need, mut least) = (p, first, 0., None);
@@ -4042,12 +4222,15 @@ impl<'a> Pager<'a> {
             let around = self.neighbours(at);
             let next = around[1].filter(|n| n.direct && at + 1 < end);
             let Some(next) = next.filter(|n| !n.paragraph.format.page_break) else {
-                return Ok((need + LEAST, Some(at)));
+                // Of a table above the floor the first row is known.
+                let lead = self.leads.get(&(at + 1, self.width.to_bits()));
+                let lead = lead.map_or(LEAST, |h| spaces.below(p, around[1]) + h);
+                return Ok((need + lead, Some(at)));
             };
             let format = &next.paragraph.format;
             let whole = format.keep || format.keep_lines;
             // The next one is shaped twice, so not where it surely fits.
-            if !whole && self.bottom - self.y - room - need > 200. {
+            if !whole && self.floor() - self.y - room - need > 200. {
                 return Ok((need + LEAST, Some(at + 1)));
             }
             let this = Near {
@@ -4064,6 +4247,9 @@ impl<'a> Pager<'a> {
             let start = 1 + usize::from(format.widow_control.unwrap_or(true));
             let start: f32 = gap + rows.iter().take(start).map(|r| r.h).sum::<f32>();
             let least = *least.get_or_insert(start);
+            if whole {
+                self.trial_keeps(room + need + gap + all)?
+            }
             if !whole || room + need + gap + all > page {
                 // One that ends the row, or is longer than a page, is divided
                 // after its start. A row that no page holds fills this one:
@@ -4089,8 +4275,67 @@ impl<'a> Pager<'a> {
         width: f32,
         pending: &mut usize,
     ) -> Result<Vec<CellRow<'c>>> {
-        self.flow_cell(cell, &cell.paragraphs, 0, width, pending)
+        self.flow_cell(cell, &cell.paragraphs, 0, width, pending, &Rest::default())
     }
+    /// Shape what a cell has left again, for the numbers of this page. It was
+    /// shaped for `page`. The text goes on at the first byte that is not
+    /// placed, however many lines there were before it.
+    fn renumber(&mut self, part: &mut Part<'_>, page: usize) -> Result<()> {
+        let mut rest = Rest::default();
+        if part.consumed > 0 {
+            let Some(next) = part.left.front() else {
+                return Ok(());
+            };
+            self.rest_of(next, 0, part, page, &mut rest);
+        }
+        let cell = part.cell;
+        let width = part.w - part.pad[1] - part.pad[3];
+        let rows = self.flow_cell(cell, &cell.paragraphs, 0, width, &mut 0, &rest)?;
+        part.left = rows.into();
+        part.tails = rest.tails;
+        Ok(())
+    }
+    /// Note what comes before `next` in a cell whose first paragraph is
+    /// `first`, and in the cells of inner tables that `next` goes through.
+    fn rest_of<'c>(
+        &self,
+        next: &CellRow<'c>,
+        first: usize,
+        part: &Part<'c>,
+        page: usize,
+        rest: &mut Rest<'c>,
+    ) {
+        if let Some(inner) = next.inner.first() {
+            rest.done.push(first..inner.paragraphs.start);
+            for column in &next.inner {
+                if !column.first {
+                    rest.begun.push((column.cell, column.asked))
+                }
+                match &column.line {
+                    Some(line) => self.rest_of(line, column.paragraphs.start, part, page, rest),
+                    None => rest.done.push(column.paragraphs.clone()),
+                }
+            }
+            return;
+        }
+        // A line of text, or drawings that have a paragraph for themselves.
+        let paragraph = next.paragraph;
+        rest.done.push(first..paragraph);
+        let start = next.row.as_ref().map_or(0, |row| row.line.range.start);
+        if start > 0 {
+            let before = part.tails.iter().find(|t| t.paragraph == paragraph);
+            let (from, at) = before.map_or((&part.cell.paragraphs[paragraph], 0), |t| {
+                (&t.text, t.start)
+            });
+            let text = self.text_after(from, start.saturating_sub(at), page);
+            rest.tails.push(CellTail {
+                paragraph,
+                text,
+                start,
+            })
+        }
+    }
+    /// The rows of the paragraphs of a cell, from what is not placed yet on.
     fn flow_cell<'c>(
         &mut self,
         cell: &'c Cell,
@@ -4098,6 +4343,7 @@ impl<'a> Pager<'a> {
         mut offset: usize,
         width: f32,
         pending: &mut usize,
+        rest: &Rest<'_>,
     ) -> Result<Vec<CellRow<'c>>> {
         let mut content = vec![];
         let turned = cell.origin.turn != crate::table::Turn::Horizontal;
@@ -4113,26 +4359,37 @@ impl<'a> Pager<'a> {
                 let tracks = table_tracks(self.doc, rows, width, ps);
                 for cells in rows.iter().filter(|r| !r.is_empty()) {
                     let mut columns = vec![];
+                    let above = offset;
                     for (child, x, w) in row_boxes(cells, 0., width.max(1.), &tracks) {
                         let pad = child.cell_margins.unwrap_or([3., 5., 3., 5.]);
                         let here = child.take_text(&mut ps);
-                        let lines =
-                            self.flow_cell(child, here, offset, w - pad[1] - pad[3], pending)?;
+                        let paragraphs = offset..offset + here.len();
+                        let lines = if rest.is_done(&paragraphs) {
+                            vec![]
+                        } else {
+                            let width = w - pad[1] - pad[3];
+                            self.flow_cell(child, here, offset, width, pending, rest)?
+                        };
                         offset += here.len();
-                        columns.push((child, x, w, pad, lines.into_iter()));
+                        columns.push((child, x, w, pad, paragraphs, lines.into_iter()));
                     }
-                    let count = columns.iter().map(|c| c.4.len()).max().unwrap_or(0).max(1);
+                    if rest.is_done(&(above..offset)) {
+                        continue;
+                    }
+                    let begun = rest.begun.iter().find(|(c, _)| std::ptr::eq(*c, &cells[0]));
+                    let count = columns.iter().map(|c| c.5.len()).max().unwrap_or(0).max(1);
                     *pending += count * columns.len() * 10;
                     if *pending > PENDING_BUDGET {
                         return Err("table content limit");
                     }
-                    let mut remaining = cells[0].row_height.map_or(0., |h| h.0);
+                    let mut remaining =
+                        begun.map_or(cells[0].row_height.map_or(0., |h| h.0), |b| b.1);
                     for i in 0..count {
-                        let first = i == 0;
+                        let first = i == 0 && begun.is_none();
                         let last = i + 1 == count;
                         let mut height = 1f32;
                         let mut inner = Vec::with_capacity(columns.len());
-                        for (cell, x, w, pad, lines) in &mut columns {
+                        for (cell, x, w, pad, paragraphs, lines) in &mut columns {
                             let line = lines.next();
                             let h = line.as_ref().map_or(0., CellRow::height);
                             height = height.max(
@@ -4146,6 +4403,8 @@ impl<'a> Pager<'a> {
                                 first,
                                 last,
                                 line,
+                                paragraphs: paragraphs.clone(),
+                                asked: remaining,
                             });
                         }
                         if last {
@@ -4166,8 +4425,19 @@ impl<'a> Pager<'a> {
             }
             for (i, p) in ps.iter().enumerate() {
                 let paragraph = offset + i;
-                let mut rows = self.flow(p, text_width.max(1.), [0.; 2], usize::MAX)?;
+                if rest.is_done(&(paragraph..paragraph + 1)) {
+                    continue;
+                }
+                let width = text_width.max(1.);
+                let tail = rest.tails.iter().find(|t| t.paragraph == paragraph);
+                let (text, start) = tail.map_or((p, 0), |t| (&t.text, t.start));
+                let mut rows = self.shaped_once_at(p, width, start, usize::MAX, |pager| {
+                    pager.flow(text, width, [0.; 2], usize::MAX)
+                })?;
                 self.place(&mut rows, p, around(i, |i| ps.get(i)));
+                if start > 0 {
+                    continued(&mut rows, p, start)
+                }
                 *pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
                 if *pending > PENDING_BUDGET {
                     return Err("table content limit");
@@ -4380,7 +4650,6 @@ impl<'a> Pager<'a> {
                 });
             // Keep split rows and repeated headings within the narrowest
             // column they can occupy.
-            let mut whole = 0f32;
             let mut parts: Vec<Part<'_>> = vec![];
             let mut pending = 0;
             for (column, (cell, x, w)) in
@@ -4388,18 +4657,15 @@ impl<'a> Pager<'a> {
             {
                 let pad = cell.cell_margins.unwrap_or([3., 5., 3., 5.]);
                 let left = self.cell_rows(cell, w - pad[1] - pad[3], &mut pending)?;
-                if first.origin.keep {
-                    whole =
-                        whole.max(pad[0] + pad[2] + left.iter().map(|r| r.height()).sum::<f32>());
-                }
                 parts.push(Part {
                     x,
                     w,
                     cell,
                     pad,
-                    left: left.into_iter().peekable(),
-                    column,
+                    left: left.into(),
                     consumed: 0,
+                    column,
+                    tails: vec![],
                 });
             }
             // In Word a line between two rows takes its own room: that of the
@@ -4432,87 +4698,161 @@ impl<'a> Pager<'a> {
                     return Err("table limit");
                 }
                 let over = if first_part { over } else { 0. };
-                let single = parts.iter().all(|p| p.left.len() <= 1);
-                // What has to fit for the row to start here.
-                let mut need = parts
-                    .iter_mut()
-                    .filter_map(|p| {
-                        let pad = if first_part { p.pad[0] + p.pad[2] } else { 0. };
-                        p.left.peek().map(|r| r.height() + pad)
-                    })
-                    .fold(0f32, f32::max);
-                if need == 0. {
-                    let mar = first.cell_margins.unwrap_or([3., 5., 3., 5.]);
-                    need = 14. + mar[0] + mar[2];
-                }
-                need += over;
                 let left = row_height.map(|(rh, exact)| ((rh - row_used).max(1.), exact));
                 let fixed = left.filter(|(_, exact)| *exact && first_part);
-                if let Some((rh, _)) = fixed {
-                    need = rh
-                } else if let Some((rh, _)) = left.filter(|_| single) {
-                    need = need.max(rh)
-                } else if let Some((rh, _)) = left.filter(|_| first_part) {
-                    need = need.max(rh.min(self.bottom - self.top))
-                }
+                // Whether one line is left at most, what has to fit for the
+                // row to start here, and the height of all of it. That is
+                // infinite for a row that no page holds undivided. `page` is
+                // the height of a full column.
+                let measure = |parts: &[Part<'_>], page: f32| {
+                    let single = parts.iter().all(|p| p.left.len() <= 1);
+                    let pad = |p: &Part<'_>| if first_part { p.pad[0] + p.pad[2] } else { 0. };
+                    let mut need = parts
+                        .iter()
+                        .filter_map(|p| p.left.front().map(|r| r.height() + pad(p)))
+                        .fold(0f32, f32::max);
+                    if need == 0. {
+                        let mar = first.cell_margins.unwrap_or([3., 5., 3., 5.]);
+                        need = 14. + mar[0] + mar[2];
+                    }
+                    need += over;
+                    if let Some((rh, _)) = fixed {
+                        need = rh
+                    } else if let Some((rh, _)) = left.filter(|_| single) {
+                        need = need.max(rh)
+                    } else if let Some((rh, _)) = left.filter(|_| first_part) {
+                        need = need.max(rh.min(page))
+                    }
+                    let mut later = parts.iter().flat_map(|p| p.left.iter().skip(1));
+                    if !first_part
+                        || later.any(CellRow::breaks_page)
+                        || glyphs_of(parts, usize::MAX) > PAGE_GLYPHS
+                    {
+                        return (single, need, f32::INFINITY);
+                    }
+                    let entire = parts
+                        .iter()
+                        .map(|p| pad(p) + p.left.iter().map(CellRow::height).sum::<f32>())
+                        .fold(0f32, f32::max);
+                    (single, need, entire + over + under)
+                };
+                let (mut single, mut need, entire) = measure(&parts, self.bottom - self.top);
                 let old_left = self.left;
-                if first_part
-                    && first.origin.keep
-                    && whole + over + under <= self.bottom - self.top
-                    && fixed.is_none()
+                // Above a floor no row is divided that a full column holds.
+                let mut may_keep = first_part && fixed.is_none();
+                let mut keep_whole = false;
+                let mut lead = need;
+                if may_keep && entire <= self.bottom - self.top {
+                    lead = need.max(entire);
+                    if first.origin.keep || self.target.is_finite() {
+                        self.trial_keeps(entire)?;
+                        need = lead;
+                        keep_whole = true
+                    }
+                }
+                let opens = ri == 0 && first_part && self.trial.is_some();
+                if let Some(at) = self.block.filter(|_| opens) {
+                    self.leads.insert((at, self.width.to_bits()), lead);
+                }
+                let mut before_tbl_page = self.pages.len();
+                let [top, _, foot, _] = self.section.margins;
+                if parts
+                    .iter()
+                    .any(|p| p.left.front().is_some_and(CellRow::breaks_page))
                 {
-                    need = need.max(whole + over + under);
-                }
-                let before_tbl_page = self.pages.len();
-                if parts.iter_mut().any(|p| {
-                    p.left
-                        .peek()
-                        .is_some_and(|r| r.row.as_ref().is_some_and(|row| row.page_break))
-                }) {
                     self.new_page()?
+                } else if may_keep
+                    && !keep_whole
+                    && first.origin.keep
+                    && entire <= self.section.height - top - foot
+                    && self.is_shortened()
+                {
+                    // Too tall for the columns here, but not for a page.
+                    self.new_page()?;
+                    self.carried_over()
                 }
-                let glyphs = parts
-                    .iter_mut()
-                    .filter_map(|p| p.left.peek().map(CellRow::glyphs))
-                    .sum();
-                self.crowded(glyphs)?;
+                self.crowded(glyphs_of(&parts, 1))?;
                 self.clear_exclusions(need)?;
                 self.room(need)?;
+                // The row goes on with the notes of all its cells together,
+                // until they fit under it. They are those of the first lines
+                // or, when the row is kept whole, those of all lines.
+                loop {
+                    if ri == 0 && first_part && self.pages.len() != before_tbl_page {
+                        before_tbl_page = self.pages.len();
+                        self.clean_page()?;
+                    }
+                    let page = self.bottom - self.top;
+                    if self.pages.len() != flowed_page {
+                        if row_has_page_field {
+                            for part in &mut parts {
+                                if part.cell.paragraphs.iter().any(|p| self.has_page_field(p)) {
+                                    self.renumber(part, flowed_page)?
+                                }
+                            }
+                        }
+                        flowed_page = self.pages.len();
+                        // The row can have more lines here than it had.
+                        let (one, least, entire) = measure(&parts, page);
+                        (single, need) = (one, least);
+                        keep_whole = may_keep
+                            && entire <= page
+                            && (first.origin.keep || self.target.is_finite());
+                        if keep_whole {
+                            need = need.max(entire)
+                        }
+                        self.room(need)?;
+                        if self.pages.len() != flowed_page {
+                            continue;
+                        }
+                    }
+                    let lines = if keep_whole { usize::MAX } else { 1 };
+                    let glyphs = glyphs_of(&parts, lines);
+                    if keep_whole && self.page_glyphs + glyphs > PAGE_GLYPHS {
+                        self.crowded(glyphs)?;
+                        if self.pages.len() == flowed_page {
+                            // With its headers no page holds all of the row.
+                            (may_keep, keep_whole) = (false, false);
+                            (single, need, _) = measure(&parts, page);
+                        }
+                        continue;
+                    }
+                    let mut noted = vec![];
+                    for part in &parts {
+                        for row in part.left.iter().take(lines) {
+                            row.collect_lines(part.cell, &mut noted)
+                        }
+                    }
+                    let lowest = keep_whole.then_some(self.y + need);
+                    if self.notes_of_all(&noted, need, lowest)? {
+                        break;
+                    }
+                    if !keep_whole {
+                        continue;
+                    }
+                    self.trial_overflows()?;
+                    if !self.is_at_top() {
+                        self.move_on()?;
+                        continue;
+                    }
+                    // Notes of an earlier column take room from this one too.
+                    if !self.pending.is_empty() {
+                        self.new_page()?;
+                        self.carried_over();
+                        continue;
+                    }
+                    // Not even an empty column holds the row with all of its
+                    // notes. It is divided, and each line keeps its own.
+                    (may_keep, keep_whole) = (false, false);
+                    (single, need, _) = measure(&parts, page);
+                }
                 for part in &mut parts {
                     part.x += self.left - old_left;
                 }
-                if ri == 0 && first_part && self.pages.len() != before_tbl_page {
-                    self.maybe_stop_at_clean_page()?;
-                }
+                let glyphs = glyphs_of(&parts, if keep_whole { usize::MAX } else { 1 });
                 if first_part {
                     self.in_clean_block_start = false;
                     self.block_floats(cells.iter().flat_map(|c| &c.paragraphs))?;
-                }
-                if row_has_page_field && self.pages.len() != flowed_page {
-                    flowed_page = self.pages.len();
-                    for part in &mut parts {
-                        let numbered = part.cell.paragraphs.iter().any(|p| {
-                            p.runs
-                                .iter()
-                                .any(|r| r.format.field == Some(PageField::Page))
-                        });
-                        if numbered {
-                            let width = part.w - part.pad[1] - part.pad[3];
-                            let mut rows = self.cell_rows(part.cell, width, &mut 0)?;
-                            rows.drain(..part.consumed.min(rows.len()));
-                            part.left = rows.into_iter().peekable()
-                        }
-                    }
-                }
-                for part in &mut parts {
-                    if let Some(CellRow {
-                        row: Some(row),
-                        paragraph,
-                        ..
-                    }) = part.left.peek()
-                    {
-                        self.reserve_notes(row, &part.cell.paragraphs[*paragraph])?
-                    }
                 }
                 // Decide only after forced breaks, exclusions and footnotes.
                 // Never start another page to make a copy fit. The next
@@ -4523,7 +4863,7 @@ impl<'a> Pager<'a> {
                 {
                     let bottom = self.y + header_height;
                     let required = bottom + need + if single { under } else { 0. };
-                    if required <= self.bottom
+                    if required <= self.floor()
                         && self.page_glyphs + header_glyphs + glyphs <= PAGE_GLYPHS
                         && !self
                             .exclusions
@@ -4564,7 +4904,7 @@ impl<'a> Pager<'a> {
                 let mut placed = 0;
                 loop {
                     let next = (0..parts.len())
-                        .filter(|&i| open[i] && parts[i].left.len() > 0)
+                        .filter(|&i| open[i] && !parts[i].left.is_empty())
                         .min_by(|&a, &b| ends[a].total_cmp(&ends[b]));
                     let Some(i) = next else { break };
                     let part = &mut parts[i];
@@ -4573,22 +4913,23 @@ impl<'a> Pager<'a> {
                     } else {
                         0.
                     };
-                    let Some(row) = part.left.peek() else { break };
+                    let Some(row) = part.left.front() else { break };
                     let end = ends[i] + row.height();
                     if !here[i].is_empty() {
-                        let split = row.row.as_ref().is_some_and(|r| r.page_break);
+                        let split = row.breaks_page();
                         let crossed = self
                             .exclusions
                             .iter()
                             .any(|(top, bottom)| ends[i] < bottom - 0.01 && end > top + 0.01);
                         let mut fits = !split
                             && !crossed
-                            && end + foot <= self.bottom + 0.01
+                            && end + foot <= self.floor() + 0.01
                             && self.page_glyphs + placed + row.glyphs() <= PAGE_GLYPHS;
-                        if let (true, Some(r)) = (fits, &row.row) {
+                        if fits {
                             let lowest = ends.iter().copied().fold(end + foot, f32::max);
-                            let para = &part.cell.paragraphs[row.paragraph];
-                            fits = self.notes_of(r, para, Some(lowest))?
+                            let mut noted = vec![];
+                            row.collect_lines(part.cell, &mut noted);
+                            fits = self.notes_of_all(&noted, row.height(), Some(lowest))?
                         }
                         if !fits {
                             open[i] = false;
@@ -4596,18 +4937,18 @@ impl<'a> Pager<'a> {
                         }
                     }
                     placed += row.glyphs();
-                    if let Some(row) = part.left.next() {
+                    if let Some(row) = part.left.pop_front() {
                         part.consumed += 1;
                         here[i].push((ends[i], row));
                         ends[i] = end
                     }
                 }
-                let done = parts.iter().all(|p| p.left.len() == 0);
+                let done = parts.iter().all(|p| p.left.is_empty());
                 let mut h = if here.iter().all(Vec::is_empty) {
                     need
                 } else {
                     let end = |(p, end): (&Part<'_>, &f32)| {
-                        end - y + if p.left.len() == 0 { p.pad[2] } else { 0. }
+                        end - y + if p.left.is_empty() { p.pad[2] } else { 0. }
                     };
                     parts.iter().zip(&ends).map(end).fold(0f32, f32::max)
                 };
@@ -4615,7 +4956,7 @@ impl<'a> Pager<'a> {
                     h = match (fixed, left) {
                         (Some((rh, _)), _) => rh,
                         (_, Some((rh, _))) if single => h.max(rh),
-                        (_, Some((rh, _))) => h.max(rh.min(self.bottom - y)),
+                        (_, Some((rh, _))) => h.max(rh.min(self.floor() - y)),
                         _ => h,
                     } + under
                 }
@@ -5338,6 +5679,7 @@ impl DocumentLayout {
             points: 0,
             shaped: 0,
             shaped_total: 0,
+            trial_shaped: 0,
             running_shaped: 0,
             crowded_pages: 0,
             page_glyphs: 0,
@@ -5369,6 +5711,13 @@ impl DocumentLayout {
             paused_at: None,
             converged_at: None,
             go_on,
+            ending,
+            target: f32::INFINITY,
+            leads: Default::default(),
+            trial: None,
+            again: Default::default(),
+            tried: None,
+            balanced: [0; 2],
         };
         let mut resumed_first_section = resume_page > 0;
         let resume_block_idx = self.frontier.block_idx;
@@ -5404,7 +5753,8 @@ impl DocumentLayout {
                         ps.skip_first_before = resume_skip_before;
                     }
                 } else if s.continuous && !pager.pages.is_empty() {
-                    pager.bottom = (s.height - bottom).min(pager.body_bottom);
+                    // The notes of the text above stay at the foot of the page.
+                    pager.bottom = (s.height - bottom).min(pager.bottom);
                     pager.begin_columns();
                 } else {
                     if let Some(odd) = s.parity.filter(|_| !pager.pages.is_empty()) {
@@ -5415,9 +5765,6 @@ impl DocumentLayout {
                     }
                     pager.first_page = pager.pages.len();
                     pager.new_page()?;
-                }
-                if sec_idx + 1 < num_sections && section_at(doc, sec_idx + 1).2.continuous {
-                    pager.balance(doc.blocks.get(start..end).ok_or("invalid section")?)?;
                 }
                 for (index, block) in doc
                     .blocks
@@ -5442,24 +5789,26 @@ impl DocumentLayout {
                         }
                         pager.maybe_stop_at_clean_page()?;
                     }
-                    match block {
-                        Block::Paragraph(p) => pager.paragraph(p, pager.neighbours(b_idx))?,
-                        Block::Break => {
-                            pager.in_clean_block_start = true;
-                            pager.block = Some(b_idx + 1);
-                            pager.new_page()?;
+                    pager.balance();
+                    loop {
+                        let laid = match block {
+                            Block::Paragraph(p) => pager.paragraph(p, pager.neighbours(b_idx)),
+                            Block::Break => {
+                                pager.in_clean_block_start = true;
+                                pager.block = Some(b_idx + 1);
+                                pager.new_page()
+                            }
+                            Block::Table(rows) => pager.table(rows),
+                        };
+                        match laid {
+                            // It opens a page and starts again above a floor.
+                            Err(STOP_BALANCED) => (),
+                            laid => break laid?,
                         }
-                        Block::Table(rows) => pager.table(rows)?,
                     }
                 }
                 pager.block = None;
-                for id in ending.remove(&sec_idx).unwrap_or_default() {
-                    if let Some(group) = pager.notes.remove(id) {
-                        for (i, note) in group.iter().enumerate() {
-                            pager.paragraph(note, around(i, |j| group.get(j).copied()))?;
-                        }
-                    }
-                }
+                pager.end_section()?;
             }
             for group in std::mem::take(&mut pager.notes).into_values() {
                 for (i, note) in group.iter().enumerate() {
@@ -5479,6 +5828,16 @@ impl DocumentLayout {
         let converged_at = pager.converged_at.take();
         let clipped = pager.clipped;
         let saw_numpages = pager.saw_numpages;
+        let [tried, balanced] = pager.balanced;
+        // Not for every key that is typed: those lay out from a later page or
+        // up to where the old pages still hold.
+        if tried > 0 && resume_page == 0 && !matches!(result, Err(STOP_CONVERGED)) {
+            tracing::debug!(
+                tried,
+                balanced,
+                "balanced columns above a continuous section"
+            );
+        }
         self.pages = pager.pages;
         self.page_lines = pager.page_lines;
         self.page_starts = pager.page_starts;
@@ -5554,6 +5913,13 @@ impl DocumentLayout {
                 Ok(())
             }
             Err(e) if e.ends_with("limit") && !self.pages.is_empty() => {
+                tracing::warn!(
+                    pages = self.pages.len(),
+                    blocks = doc.blocks.len(),
+                    shaped = self.shaped,
+                    reason = e,
+                    "the layout stopped at a limit"
+                );
                 self.frontier.finished = true;
                 self.frontier.stopped = true;
                 self.frontier.clipped |= clipped;

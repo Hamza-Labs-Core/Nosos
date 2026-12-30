@@ -942,8 +942,10 @@ fn more_than_one_hundred_images() {
 #[test]
 fn huge_xml_keeps_prefix() {
     let mut xml = String::from("<w:p><w:r><w:t>opening</w:t></w:r></w:p>");
-    for i in 0..180_000 {
-        xml.push_str(&format!("<w:p><w:r><w:t>{i}</w:t></w:r></w:p>"))
+    // Over a hundred nodes each: more than one part may have.
+    let empty = "<w:r/>".repeat(100);
+    for i in 0..26_000 {
+        xml.push_str(&format!("<w:p><w:r><w:t>{i}</w:t></w:r>{empty}</w:p>"))
     }
     let pages = rendered(doc(&xml));
     assert!(pages[0].text.contains("opening"));
