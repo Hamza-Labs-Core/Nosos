@@ -334,6 +334,107 @@ fn an_rtf_file_that_was_not_read_in_full_is_not_saved_over_in_silence() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// What was not read belongs to the file it is in. Once the document is in
+/// another, or over it, there is no more of it to lose.
+#[test]
+fn a_document_that_left_its_rtf_file_has_no_more_to_lose() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("left");
+    let path = folder.join("theirs.rtf");
+    for over in [false, true] {
+        fs::write(&path, rich::rtf(r"{\header canary}")).unwrap();
+        let (ui, _editor) = show(controller(&path), false);
+        act(&ui, "text", "A");
+        act(&ui, "track-changes", "");
+        if over {
+            act(&ui, "save", "");
+            assert_eq!(ui.get_dialog(), "rtf-loss", "{}", ui.get_notice());
+            assert!(ui.get_rtf_loss_text().contains(EN[0]));
+            act(&ui, "write", "");
+        } else {
+            let word = folder.join("copy.docx");
+            act(&ui, "save-as", "");
+            act(&ui, "extension", "docx");
+            act(&ui, "write", word.to_str().unwrap());
+            assert!(word.exists(), "{}", ui.get_notice());
+        }
+        saved(&ui);
+        let copy = folder.join(format!("copy-{over}.rtf"));
+        save_as(&ui, "save-as", &copy);
+        saved(&ui);
+        assert!(text(&copy).contains("Aletter"));
+        // What is taken back does not bring it with it.
+        act(&ui, "undo", "");
+        assert!(ui.get_state().dirty);
+        let copy = folder.join(format!("undone-{over}.rtf"));
+        save_as(&ui, "save-as", &copy);
+        saved(&ui);
+        assert!(text(&copy).contains("letter"));
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn hidden_text_of_an_rtf_file_does_not_show_up_in_silence() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("hidden");
+    let path = folder.join("theirs.rtf");
+    for (arabic, name) in [(false, "hidden text"), (true, "النص المخفي")] {
+        let before = rich::rtf(r"{\v secret}").into_bytes();
+        fs::write(&path, &before).unwrap();
+        let (ui, _editor) = show(controller(&path), arabic);
+        act(&ui, "text", "A");
+        act(&ui, "save", "");
+        assert_eq!(ui.get_dialog(), "rtf-loss", "{}", ui.get_notice());
+        let told = ui.get_rtf_loss_text();
+        assert!(told.contains(name), "{told}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        act(&ui, "write", "");
+        saved(&ui);
+        assert!(text(&path).contains("Aletter"));
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_question_names_bullets_and_header_rows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("names");
+    let word = folder.join("list.docx");
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="✓"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p><w:tbl><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>name</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
+    let parts = [("numbering", "numbering", "numbering", numbering)];
+    fs::write(&word, rich::docx(body, &parts)).unwrap();
+    for (arabic, names) in [
+        (
+            false,
+            [
+                "custom list numbering and bullets",
+                "table borders, shading, merged cells, repeating header rows and right-to-left columns",
+            ],
+        ),
+        (
+            true,
+            [
+                "ترقيم القوائم والرموز النقطية المخصّصة",
+                "حدود الجداول وتظليلها وخلاياها المدمجة وتكرار صفوف العنوان وترتيب أعمدتها من اليمين",
+            ],
+        ),
+    ] {
+        let (ui, _editor) = show(controller(&word), arabic);
+        save_as(&ui, "save-as", &folder.join("list.rtf"));
+        assert_eq!(ui.get_dialog(), "rtf-loss", "{}", ui.get_notice());
+        let told = ui.get_rtf_loss_text();
+        for name in names {
+            assert!(told.contains(name), "no {name} in {told}");
+        }
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
 /// The copy for a crash is a Word file, which does not say what was not read
 /// from the RTF file it belongs to.
 #[test]

@@ -145,6 +145,29 @@ fn a_simple_document_loses_nothing() {
     assert_eq!(rtf_losses(&read), NONE);
 }
 
+/// Another program's RTF file with this in it loses one thing when it is saved
+/// over, before and after an edit, and the file that is written has none of it.
+fn is_lost(body: &str, lost: RtfLoss) {
+    let doc = parse(rich::rtf(body).as_bytes()).unwrap();
+    assert_eq!(rtf_losses(&doc), [lost], "{body}");
+    let mut edit = EditSession::from_document(doc);
+    edit.insert_text(DocPos::new(0, 0), "A", None, false)
+        .unwrap();
+    assert_eq!(rtf_losses(edit.document()), [lost], "{body}");
+    assert!(edit.undo());
+    assert_eq!(rtf_losses(edit.document()), [lost], "{body}");
+    let read = parse(&rtf::write(edit.document()).unwrap()).unwrap();
+    assert_eq!(rtf_losses(&read), NONE, "{body}");
+    let text = EditSession::from_document(read).full_text();
+    assert!(text.starts_with("letter") && text.contains("end"), "{text}");
+    assert!(!text.contains("canary"), "{text}");
+}
+/// Nothing of this is worth a question.
+fn is_kept(body: &str) {
+    let doc = parse(rich::rtf(body).as_bytes()).unwrap();
+    assert_eq!(rtf_losses(&doc), NONE, "{body}");
+}
+
 #[test]
 fn what_was_not_read_from_an_rtf_file_is_lost_when_it_is_saved_over() {
     for (body, lost) in [
@@ -199,21 +222,7 @@ fn what_was_not_read_from_an_rtf_file_is_lost_when_it_is_saved_over() {
         (r"{\revised\revauth1 new}", RtfLoss::Changes),
         (r"{\deleted\revauthdel1 old}", RtfLoss::Changes),
     ] {
-        let doc = parse(rich::rtf(body).as_bytes()).unwrap();
-        assert_eq!(rtf_losses(&doc), [lost], "{body}");
-        // It is still so after an edit and its undo.
-        let mut edit = EditSession::from_document(doc);
-        edit.insert_text(DocPos::new(0, 0), "A", None, false)
-            .unwrap();
-        assert_eq!(rtf_losses(edit.document()), [lost], "{body}");
-        assert!(edit.undo());
-        assert_eq!(rtf_losses(edit.document()), [lost], "{body}");
-        // The file that is written has none of it.
-        let read = parse(&rtf::write(edit.document()).unwrap()).unwrap();
-        assert_eq!(rtf_losses(&read), NONE, "{body}");
-        let text = EditSession::from_document(read).full_text();
-        assert!(text.starts_with("letter") && text.contains("end"), "{text}");
-        assert!(!text.contains("canary"), "{text}");
+        is_lost(body, lost)
     }
     let all = [
         r"{\header canary}{\shp{\*\shpinst}}",
@@ -238,6 +247,107 @@ fn what_word_puts_into_every_rtf_file_is_no_loss() {
     let text = EditSession::from_document(doc).full_text();
     assert!(text.contains("letter") && text.contains('\u{fffc}'));
     assert!(!text.contains("canary"), "{text}");
+}
+
+#[test]
+fn a_change_by_way_of_a_package_does_not_forget_what_was_not_read() {
+    let doc = parse(rich::rtf(r"{\header canary}").as_bytes()).unwrap();
+    let mut edit = EditSession::from_document(doc);
+    let told = |edit: &EditSession| rtf_losses(edit.document()).contains(&RtfLoss::Headers);
+    edit.set_tracking(true).unwrap();
+    assert!(told(&edit));
+    assert!(edit.undo());
+    assert!(told(&edit));
+    assert!(edit.redo());
+    assert!(told(&edit));
+}
+
+#[test]
+fn hidden_text_of_an_rtf_file_is_known() {
+    is_lost(r"{\v secret}", RtfLoss::Hidden);
+    is_lost(r"\v secret\v0  shown", RtfLoss::Hidden);
+    for body in [r"{\v0 visible}", r"{\v}", r"{\v\plain visible}"] {
+        is_kept(body)
+    }
+}
+
+#[test]
+fn the_look_of_a_table_in_an_rtf_file_is_known() {
+    const COLOR: &str = r"{\colortbl;\red200\green200\blue200;}";
+    // What is said of a row, and of its one cell.
+    let table = |look: &str| format!(r"{COLOR}\trowd{look}\cellx1440\pard\intbl A\cell\row");
+    for look in [
+        r"\trhdr",
+        r"\rtlrow",
+        r"\clmgf",
+        r"\clmrg",
+        r"\clvmgf",
+        r"\clvmrg",
+        r"\clcbpat1",
+        r"\clcfpat1",
+        r"\clcbpatraw1",
+        r"\clshdng2500",
+        r"\clshdngraw2500",
+        r"\clbrdrt\brdrs\brdrw10",
+        r"\clbrdrb\brdrdb",
+        r"\clbrdrl\brdrw15",
+        r"\trbrdrt\brdrs\brdrw10\brdrcf1",
+        r"\trbrdrh\brdrth",
+        // One side without a line does not speak for the next.
+        r"\clbrdrt\brdrnone\clbrdrb\brdrs",
+    ] {
+        is_lost(&table(look), RtfLoss::Tables)
+    }
+    for look in [
+        "",
+        r"\ltrrow\trgaph108\trleft-108\trpaddl108\trpaddfl3",
+        r"\trhdr0\rtlrow0",
+        r"\clcbpat0\clcfpat0\clshdng0\clshdrawnil",
+        // A colour that the file does not have.
+        r"\clcbpat7",
+        r"\trgaph108\clbrdrt\brdrnone\clbrdrb\brdrnone\clcbpat0",
+        r"\clbrdrt\brdrnil\clbrdrl\brdrw0\brdrcf1",
+        // Word says this of each side of a cell without lines.
+        r"\clbrdrt\brdrtbl\clbrdrl\brdrtbl\clbrdrb\brdrtbl\clbrdrr\brdrtbl",
+    ] {
+        is_kept(&table(look))
+    }
+    // The line of a paragraph is not the line of a table.
+    is_kept(r"\trowd\clbrdrt\cellx1440\pard\intbl\brdrt\brdrs\brdrw10 A\cell\row");
+}
+
+#[test]
+fn a_picture_for_old_programs_is_the_twin_of_the_one_right_before_it() {
+    const NEW: &str = r"{\*\shppict{\pict\pngblip\picwgoal720\pichgoal360 89504e470d0a1a0a}}";
+    const OLD: &str = r"{\nonshppict{\pict\wmetafile8 0100}}";
+    const STARRED: &str = r"{\*\nonshppict{\pict\wmetafile8 0100}}";
+    for body in [
+        format!("{NEW}{OLD}"),
+        format!("{NEW}\r\n{OLD}"),
+        format!("{NEW}{STARRED}"),
+        format!("{NEW}{OLD}{NEW}{OLD}"),
+        format!(r"{{\b {NEW}{OLD}}}"),
+        NEW.to_string(),
+    ] {
+        is_kept(&body)
+    }
+    for body in [
+        OLD.to_string(),
+        STARRED.to_string(),
+        format!("{NEW}between{OLD}"),
+        format!(r"{NEW}\tab{OLD}"),
+        format!(r"{NEW}\par{OLD}"),
+        format!(r"{NEW}{{\b hi}}{OLD}"),
+        format!("{NEW}{{{OLD}}}"),
+        format!("{{{NEW}}}{OLD}"),
+        format!("{NEW}{OLD}{OLD}"),
+        format!(r"{{\*\shppict}}{OLD}"),
+        format!(r"{{\*\shppict{{\pict\wmetafile8 0100}}}}{OLD}"),
+        // A picture in the text has no twin.
+        format!(r"{{\pict\pngblip 89504e470d0a1a0a}}{OLD}"),
+    ] {
+        is_lost(&body, RtfLoss::Drawings)
+    }
 }
 
 /// A document whose first paragraph is in a list as the editor makes it.
