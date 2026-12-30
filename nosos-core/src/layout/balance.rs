@@ -163,19 +163,30 @@ impl<'a> Pager<'a> {
         // The rows take about the same area in columns of other widths. Half
         // of it is allowed for what does not.
         let count = self.columns.len() as f32;
+        let room = (self.bottom - self.top) * count;
         let mean = self.columns.iter().map(|(_, width)| width).sum::<f32>() / count;
-        let height = flow.rows.iter().map(|r| r.h).sum::<f32>();
-        let above = height * flow.width / mean.max(1.) / 2.;
-        // What pictures at the side did to its lines ended with their page.
-        let flow = Flow {
-            paired: vec![],
-            ..flow.clone()
-        };
-        self.may_fit(blocks.clone(), Some(above))
-            && self.balance_with(|pager| {
-                pager.place_rows(p, around, flow.clone())?;
-                pager.lay(blocks.clone())
-            })
+        let scale = flow.width / mean.max(1.) / 2.;
+        // Only as many as a page may hold are looked at: a long paragraph asks
+        // this on each of its pages.
+        let mut above = 0.;
+        for row in &flow.rows {
+            above += row.h * scale;
+            if above > room {
+                return false;
+            }
+        }
+        if !self.may_fit(blocks.clone(), Some(above)) {
+            return false;
+        }
+        self.balance_with(|pager| {
+            // What pictures at the side did to its lines ended with their page.
+            let flow = Flow {
+                paired: vec![],
+                ..flow.clone()
+            };
+            pager.place_rows(p, around, flow)?;
+            pager.lay(blocks.clone())
+        })
     }
 
     /// Find the lowest floor that what `run` lays out fits above.
@@ -350,6 +361,15 @@ impl<'a> Pager<'a> {
             trial.notes.push(found.clone())
         }
         Some(found)
+    }
+
+    /// Put back what [`Self::take_notes`] took last, to take it again.
+    pub(super) fn give_back_notes(&mut self, taken: Vec<(String, Vec<&'a Paragraph>)>) {
+        if let Some(trial) = &mut self.trial {
+            let before = trial.notes.len().saturating_sub(taken.len());
+            trial.notes.truncate(before)
+        }
+        self.notes.extend(taken)
     }
 
     /// The rows of a paragraph of the document for a column or cell of this

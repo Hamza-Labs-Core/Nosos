@@ -3325,13 +3325,20 @@ impl<'a> Pager<'a> {
         self.begin_columns();
         Ok(())
     }
+    /// Make room for the notes of a row of a table, which stays as it is
+    /// wherever they take it. They are broken for the column it ends up in.
     fn reserve_notes(&mut self, row: &OwnedRow, para: &Paragraph) -> Result<()> {
-        self.notes_of(row, para, None).map(|_| ())
+        // Each time that it is not done the row is a column or page further.
+        while !self.notes_of(row, para, None)? {}
+        Ok(())
     }
     /// Make room at the foot of the page for the notes that `row` refers to.
-    /// It goes to the next page with them when they do not fit here; or, when
-    /// `lowest` says how far down this page is taken with the row in place,
-    /// nothing changes and the answer is false.
+    /// It goes to the next column or page with them when they do not fit here.
+    /// Where text is broken in another way there, or its columns are to be
+    /// balanced, the answer is false and the notes are still to be placed.
+    ///
+    /// When `lowest` says how far down this page is taken with the row in
+    /// place, it does not go on: nothing changes and the answer is false.
     fn notes_of(&mut self, row: &OwnedRow, para: &Paragraph, lowest: Option<f32>) -> Result<bool> {
         let mut content: Vec<(OwnedRow, &'a Paragraph)> = vec![];
         let most = self.section.height * 0.6;
@@ -3373,12 +3380,22 @@ impl<'a> Pager<'a> {
         let whole: f32 = content.iter().map(|(line, _)| line.h).sum();
         let wanted = whole.min(most).max(height);
         if lowest.is_some_and(|y| y + wanted + 8. > self.bottom) {
-            self.notes.extend(taken);
+            self.give_back_notes(taken);
             self.clipped = clipped;
             return Ok(false);
         }
         if lowest.is_none() {
+            let (page, column, width) = (self.pages.len(), self.column, self.width);
             self.room_with(row.h, wanted + 8.)?;
+            let turned = self.pages.len() != page;
+            if turned || self.column != column {
+                let resized = (self.width - width).abs() > 0.01 && !sided(para);
+                if resized || turned && (self.has_page_field(para) || self.untried()) {
+                    self.give_back_notes(taken);
+                    self.clipped = clipped;
+                    return Ok(false);
+                }
+            }
             let own = least(row);
             while height + own + 6. > self.bottom - self.y {
                 self.clipped = true;
@@ -3932,7 +3949,7 @@ impl<'a> Pager<'a> {
         let has_page_field = self.has_page_field(p);
         let wrap_column = (self.pages.len(), self.column);
         let mut fragment_height = 0f32;
-        while let Some(mut row) = flow.rows.pop_front() {
+        'rows: while let Some(mut row) = flow.rows.pop_front() {
             let i = flow.next;
             let before_row_page = self.pages.len();
             if row.column_break {
@@ -3965,28 +3982,37 @@ impl<'a> Pager<'a> {
                 self.clear_exclusions(row.h)?;
                 self.room(row.h)?;
             }
-            // Text is broken for the column it is in and has the numbers of
-            // the page it is on, whatever else it holds.
-            let turned = has_page_field && self.pages.len() != flow.page;
-            let resized = (flow.width - self.width).abs() > 0.01 && !sided(p);
-            if turned || resized {
-                flow.rows.push_front(row);
-                self.break_again(p, around, has_page_field, &mut flow)?;
-                let Some(first) = flow.rows.pop_front() else {
+            let mut noted = false;
+            loop {
+                // Text is broken for the column it is in and has the numbers
+                // of the page it is on, whatever else it holds.
+                let turned = has_page_field && self.pages.len() != flow.page;
+                let resized = (flow.width - self.width).abs() > 0.01 && !sided(p);
+                if turned || resized {
+                    flow.rows.push_front(row);
+                    self.break_again(p, around, has_page_field, &mut flow)?;
+                    let Some(first) = flow.rows.pop_front() else {
+                        break 'rows;
+                    };
+                    row = first;
+                }
+                // The last page of a long paragraph has its columns balanced
+                // too. One that begins on a page was looked at before.
+                let opened = self.pages.len() != before_row_page && (i > 0 || noted);
+                if opened && self.untried() {
+                    flow.rows.push_front(row);
+                    self.balance_rest(p, around, &flow);
+                    let Some(first) = flow.rows.pop_front() else {
+                        break 'rows;
+                    };
+                    row = first;
+                }
+                if self.notes_of(&row, p, None)? {
                     break;
-                };
-                row = first;
+                }
+                // Its notes took the line to another column or page.
+                noted = true;
             }
-            // The last page of a long paragraph has its columns balanced too.
-            if i > 0 && self.pages.len() != before_row_page && self.untried() {
-                flow.rows.push_front(row);
-                self.balance_rest(p, around, &flow);
-                let Some(first) = flow.rows.pop_front() else {
-                    break;
-                };
-                row = first;
-            }
-            self.reserve_notes(&row, p)?;
             let y = self.y;
             if !flow.paired.is_empty() && wrap_column != (self.pages.len(), self.column) {
                 flow.paired.clear();
