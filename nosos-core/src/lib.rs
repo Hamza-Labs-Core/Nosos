@@ -1101,6 +1101,13 @@ impl Format {
 }
 
 impl Document {
+    /// Whether its changes and comments are written as OpenDocument text has
+    /// them, also when the file it was read from is not at hand. One that came
+    /// from a Word file, or is new, stays as Word has it until it is saved,
+    /// whatever format it is saved in.
+    pub(crate) fn reviewed_as_odt(&self) -> bool {
+        self.odt_origin.is_some() || (self.format.is_open_document() && !self.directed_runs)
+    }
     /// The fonts the text of the document asks for: the ones of its Arabic
     /// letters and of its other letters.
     pub fn fonts(&self) -> Vec<Arc<str>> {

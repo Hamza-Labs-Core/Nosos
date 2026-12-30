@@ -62,7 +62,15 @@ pub(super) fn notes(doc: &Document) -> Result<Vec<Comment>> {
 type Edits = Vec<(Range<usize>, String)>;
 fn change(edit: &mut EditSession, f: impl FnOnce(Node<'_>, &str) -> Result<Edits>) -> Result<()> {
     let package = write_odt(edit.document())?;
-    let parts = unpack(&package)?;
+    change_in(edit, &package, f)
+}
+/// Change the text of `package`, which is what the document is as a file.
+fn change_in(
+    edit: &mut EditSession,
+    package: &[u8],
+    f: impl FnOnce(Node<'_>, &str) -> Result<Edits>,
+) -> Result<()> {
+    let parts = unpack(package)?;
     let data = parts.get("content.xml").ok_or(BAD)?;
     let tree = xml(data)?;
     let raw = std::str::from_utf8(data).map_err(|_| BAD)?;
@@ -72,11 +80,17 @@ fn change(edit: &mut EditSession, f: impl FnOnce(Node<'_>, &str) -> Result<Edits
         return Err(BAD);
     }
     let bytes = repack(
-        &package,
+        package,
         BTreeMap::from([("content.xml".into(), splice(raw, edits).into_bytes())]),
         false,
     )?;
-    edit.commit_package(EditSession::open(&bytes)?)
+    let mut next = crate::parse(&bytes)?;
+    if edit.document().odt_origin.is_none() {
+        // The package was only a way to make the change, and is no file of the
+        // user.
+        next.odt_origin = None
+    }
+    edit.commit_package(EditSession::from_document(next))
 }
 fn fresh(body: Node<'_>) -> String {
     // Style names outlive the revisions that introduced them. Reserve the
@@ -91,10 +105,32 @@ fn fresh(body: Node<'_>) -> String {
     let i = (1usize..).find(|i| !used.contains(i)).unwrap();
     format!("nosos{i}")
 }
+/// The element of each block, in the order the reader has them. There is none
+/// for one in a list or an index, whose text is not all in the element.
+fn blocks<'a>(n: Node<'a>, plain: bool, out: &mut Vec<Option<Node<'a>>>) {
+    for x in n.children() {
+        match name(x) {
+            "p" | "h" | "table" => out.push(plain.then_some(x)),
+            "section" => blocks(x, plain, out),
+            "list" | "list-item" | "list-header" | "index-title" | "index-body" => {
+                blocks(x, false, out)
+            }
+            "table-of-content" | "alphabetical-index" | "illustration-index" | "table-index"
+            | "object-index" | "user-index" | "bibliography" => {
+                if let Some(entries) = find(x, "index-body") {
+                    blocks(entries, false, out)
+                }
+            }
+            _ => (),
+        }
+    }
+}
 fn paragraph<'a>(body: Node<'a>, i: usize) -> Result<Node<'a>> {
-    body.children()
-        .filter(|n| matches!(name(*n), "p" | "h" | "table"))
-        .nth(i)
+    let mut all = vec![];
+    blocks(body, true, &mut all);
+    all.get(i)
+        .copied()
+        .flatten()
         .filter(|n| matches!(name(*n), "p" | "h"))
         .ok_or(BAD)
 }
@@ -190,14 +226,7 @@ fn replace(
     if a.block != b.block {
         return Err(BAD);
     }
-    let p = body
-        .children()
-        .filter(|n| matches!(name(*n), "p" | "h" | "table"))
-        .nth(a.block)
-        .ok_or(BAD)?;
-    if name(p) == "table" {
-        return Err(BAD);
-    }
+    let p = paragraph(body, a.block)?;
     let mut offset = 0;
     for t in p.descendants().skip(1) {
         if t.ancestors().skip(1).any(|n| name(n) == "annotation") {
@@ -462,19 +491,23 @@ pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Res
     Ok(DocPos::new(a.block, a.offset + text.len()))
 }
 pub(super) fn decide(edit: &mut EditSession, index: Option<usize>, accept: bool) -> Result<()> {
+    let package = write_odt(edit.document())?;
     let target = if let Some(i) = index {
-        Some(
-            crate::review::Review::new(edit.document(), crate::review::View::All)
-                .entries
-                .get(i)
-                .ok_or(BAD)?
-                .info
-                .source,
-        )
+        // A text that is written anew has its changes in other places than the
+        // file it came in.
+        let entries =
+            |doc: &Document| crate::review::Review::new(doc, crate::review::View::All).entries;
+        let shown = entries(edit.document());
+        let written = entries(&crate::parse(&package)?);
+        let (old, new) = (shown.get(i).ok_or(BAD)?, written.get(i).ok_or(BAD)?);
+        if shown.len() != written.len() || old.info.kind != new.info.kind {
+            return Err(BAD);
+        }
+        Some(new.info.source)
     } else {
         None
     };
-    change(edit, |body, raw| {
+    change_in(edit, &package, |body, raw| {
         let mut edits = vec![];
         let mut marks: HashMap<&str, Vec<Node<'_>>> = HashMap::new();
         for n in body

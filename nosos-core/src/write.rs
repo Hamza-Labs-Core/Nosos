@@ -528,7 +528,13 @@ fn docx_issues(doc: &Document) -> Vec<(SaveIssue, &'static str)> {
     if odt && doc.any_paragraph(|p| p.runs.iter().any(|r| r.format.equation.is_some())) {
         add(SaveIssue::Equations, objects())
     }
-    if objects::kept(doc, true).is_none() {
+    // A placeholder stands for an object, and is not a picture that is drawn.
+    let lost = |g: &crate::Graphic| g.placeholder.is_some() && !objects::holds(doc, g);
+    let graphics = |p: &Paragraph, test: &dyn Fn(&crate::Graphic) -> bool| {
+        let all = p.format.graphics.as_deref().unwrap_or_default();
+        all.iter().any(test)
+    };
+    if objects::kept(doc, true).is_none() || doc.any_paragraph(|p| graphics(p, &lost)) {
         add(
             SaveIssue::UndrawnObjects,
             if doc.format.is_open_document() {
@@ -539,8 +545,7 @@ fn docx_issues(doc: &Document) -> Vec<(SaveIssue, &'static str)> {
         )
     }
     if doc.any_paragraph(|p| {
-        let graphics = p.format.graphics.as_deref().unwrap_or_default();
-        graphics.iter().any(|g| !objects::holds(doc, g))
+        graphics(p, &|g| g.placeholder.is_none())
             || p.runs
                 .iter()
                 .filter_map(|r| r.picture.as_ref())

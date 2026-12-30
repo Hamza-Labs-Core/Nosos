@@ -2693,7 +2693,7 @@ impl EditSession {
         if start == end {
             return Ok(());
         }
-        if self.doc.track_changes && self.doc.odt_origin.is_some() {
+        if self.doc.track_changes && self.doc.reviewed_as_odt() {
             return crate::patch::odt_review::format(
                 self,
                 DocRange::new(start, end),
@@ -2701,7 +2701,7 @@ impl EditSession {
                 None,
             );
         }
-        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+        if self.doc.track_changes && !self.doc.reviewed_as_odt() {
             return self.record_format(start.block, end.block, false, |e| {
                 e.apply_run_format(range, patch)
             });
@@ -2865,7 +2865,7 @@ impl EditSession {
         } else {
             (end_block, start_block)
         };
-        if self.doc.track_changes && self.doc.odt_origin.is_some() && !patch.is_empty() {
+        if self.doc.track_changes && self.doc.reviewed_as_odt() && !patch.is_empty() {
             return crate::patch::odt_review::format(
                 self,
                 DocRange::new(DocPos::new(lo, 0), DocPos::new(hi, 0)),
@@ -2873,7 +2873,7 @@ impl EditSession {
                 Some(patch),
             );
         }
-        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+        if self.doc.track_changes && !self.doc.reviewed_as_odt() {
             return self.record_format(lo, hi, true, |e| e.apply_paragraph_format(lo, hi, patch));
         }
         if hi >= self.doc.blocks.len() {

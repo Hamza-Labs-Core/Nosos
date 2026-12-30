@@ -255,7 +255,7 @@ impl Package<'_> {
 impl EditSession {
     fn research(&mut self, apply: impl FnOnce(&mut Package<'_>) -> Result<()>) -> Result<()> {
         self.ensure_editable()?;
-        if self.document().odt_origin.is_some() || self.document().restriction().is_some() {
+        if self.document().reviewed_as_odt() || self.document().restriction().is_some() {
             return Err(BAD);
         }
         let bytes = crate::write::write_docx(self.document())?;

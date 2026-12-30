@@ -117,7 +117,7 @@ fn describe(n: Node<'_>) -> Result<Control> {
     })
 }
 fn source(doc: &Document) -> Result<(Vec<u8>, Parts, String)> {
-    if doc.odt_origin.is_some() {
+    if doc.reviewed_as_odt() {
         return Err(BAD);
     }
     let bytes = crate::write::write_docx(doc)?;

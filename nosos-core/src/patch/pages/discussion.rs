@@ -83,7 +83,7 @@ impl EditSession {
         None
     }
     pub fn comments(&self) -> Result<Vec<Comment>> {
-        if self.document().odt_origin.is_some() {
+        if self.document().reviewed_as_odt() {
             return crate::patch::odt_review::notes(self.document());
         }
         comments(&unpack(&write_docx(self.document())?)?)
@@ -96,7 +96,7 @@ impl EditSession {
         message: &str,
     ) -> Result<()> {
         self.ensure_editable()?;
-        if self.document().odt_origin.is_some() {
+        if self.document().reviewed_as_odt() {
             return crate::patch::odt_review::comment(self, range, index, action, message);
         }
         let range = if action == "reply" {
