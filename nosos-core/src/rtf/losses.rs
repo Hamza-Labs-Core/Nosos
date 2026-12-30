@@ -2,7 +2,7 @@
 //! What [`write`](super::write) leaves out of a document, known before it
 //! writes. A change to the writer that keeps more has to be made here too.
 use crate::*;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// Something of a document that an RTF file written here does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,10 +32,11 @@ pub enum RtfLoss {
     Layout,
     /// Which paragraphs are headings. They keep their look.
     Headings,
-    /// Numbers other than 1, 2, 3.
+    /// Numbers other than 1, 2, 3, bullets other than the usual ones, and
+    /// lists with both.
     Lists,
-    /// Lines, shading and merged cells of tables, and tables that run from
-    /// right to left.
+    /// Lines, shading, merged cells and header rows of tables, and tables that
+    /// run from right to left.
     Tables,
     /// Hidden text shows.
     Hidden,
@@ -48,8 +49,12 @@ pub enum RtfLoss {
 /// Empty when the file has all that matters. Small measures, such as the space
 /// between lines, are not told of: nearly every document has them, and a
 /// question that always comes is not read.
+///
+/// What an RTF file has that was not read from it counts too: a save over that
+/// file would lose it.
 pub fn rtf_losses(doc: &Document) -> Vec<RtfLoss> {
-    let mut lost = BTreeSet::new();
+    let mut lost = doc.rtf_unread.clone();
+    let mut kinds = BTreeMap::new();
     let mut add = |on: bool, loss: RtfLoss| {
         if on {
             lost.insert(loss);
@@ -78,14 +83,14 @@ pub fn rtf_losses(doc: &Document) -> Vec<RtfLoss> {
     );
     for block in &doc.blocks {
         match block {
-            Block::Paragraph(p) => paragraph(doc, p, &mut add),
+            Block::Paragraph(p) => paragraph(doc, p, &mut kinds, &mut add),
             Block::Table(rows) => {
                 for cell in rows.iter().flatten() {
                     add(has_table_look(cell), RtfLoss::Tables);
                     for p in &cell.paragraphs {
                         // A table inside this cell becomes text of it.
                         add(p.format.inner > 0, RtfLoss::Tables);
-                        paragraph(doc, p, &mut add)
+                        paragraph(doc, p, &mut kinds, &mut add)
                     }
                 }
             }
@@ -138,6 +143,7 @@ fn unusual_page(s: &Section) -> bool {
 
 fn has_table_look(cell: &Cell) -> bool {
     cell.mirrored
+        || cell.header_row
         || cell.continuation
         || cell.span > 1
         || cell.rows > 1
@@ -152,7 +158,15 @@ fn tracked(f: &Format) -> bool {
         || f.format_revision.is_some()
 }
 
-fn paragraph(doc: &Document, p: &Paragraph, add: &mut impl FnMut(bool, RtfLoss)) {
+/// What marks the items of each list, by the first of them.
+type Kinds<'a> = BTreeMap<&'a str, &'static str>;
+
+fn paragraph<'a>(
+    doc: &Document,
+    p: &'a Paragraph,
+    kinds: &mut Kinds<'a>,
+    add: &mut impl FnMut(bool, RtfLoss),
+) {
     let f = &p.format;
     add(f.contents, RtfLoss::Fields);
     add(tracked(f), RtfLoss::Changes);
@@ -172,7 +186,12 @@ fn paragraph(doc: &Document, p: &Paragraph, add: &mut impl FnMut(bool, RtfLoss))
                 .any(|a| own_name(&a.name)),
         RtfLoss::Links,
     );
-    add(has_other_numbers(doc, p), RtfLoss::Lists);
+    let kind = edit::list_kind(doc, p);
+    if !kind.is_empty() {
+        // The writer marks all of a list as the first item is marked.
+        let mixed = *kinds.entry(&f.list).or_insert(kind) != kind;
+        add(mixed || has_other_marks(doc, p, kind), RtfLoss::Lists);
+    }
     for run in &p.runs {
         if !run.format.generated_marker {
             text(doc, run, add)
@@ -181,18 +200,69 @@ fn paragraph(doc: &Document, p: &Paragraph, add: &mut impl FnMut(bool, RtfLoss))
 }
 
 /// The writer numbers every level of a list 1, 2, 3 and marks the others with
-/// a dot.
-fn has_other_numbers(doc: &Document, p: &Paragraph) -> bool {
-    let kind = edit::list_kind(doc, p);
-    let Some(list) = doc.lists.get(&p.format.list).filter(|_| !kind.is_empty()) else {
+/// a dot. The marks that Nosos and Word give the levels of any list of bullets
+/// are not told of: nearly every such list has them.
+fn has_other_marks(doc: &Document, p: &Paragraph, kind: &str) -> bool {
+    let Some(list) = doc.lists.get(&p.format.list) else {
         return false;
     };
     let level = p.format.level.min(8);
     let own = &list.levels[level];
     if kind == "bullet" {
-        return &*own.format == "none";
+        let mark = parse::bullet_text(&own.text, &own.font);
+        let usual = [["•", "•"], ["◦", "o"], ["▪", "▪"]][level % 3];
+        return &*own.format == "none"
+            || own.after_text.contains("lvlPicBulletId")
+            || !(mark.is_empty() || mark == "•" || usual.contains(&mark.as_str()));
     }
-    &*own.format != "decimal" || *own.text != *format!("%{}.", level + 1) || own.start > 1
+    &*own.format != "decimal" || *own.text != *format!("%{}.", level + 1) || own.start != 1
+}
+
+/// What is lost with a field of an RTF file that does this.
+pub(super) fn field(instruction: &str) -> RtfLoss {
+    let name = instruction.split_whitespace().next().unwrap_or_default();
+    match name.to_ascii_uppercase().as_str() {
+        "HYPERLINK" => RtfLoss::Links,
+        "FORMTEXT" | "FORMCHECKBOX" | "FORMDROPDOWN" => RtfLoss::Forms,
+        _ => RtfLoss::Fields,
+    }
+}
+
+/// What is lost with a `\*` group of an RTF file, by its first word and what
+/// comes after that. Nothing for what a program keeps for itself.
+pub(super) fn ignorable(word: &[u8], rest: &[u8]) -> Option<RtfLoss> {
+    // To the end of the group, or as far as is needed to know.
+    let group = || {
+        let mut depth = 0;
+        rest.iter().take(512).take_while(move |b| {
+            match b {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => (),
+            }
+            depth >= 0
+        })
+    };
+    Some(match word {
+        b"bkmkstart" | b"bkmkend" => {
+            // The name is last. Word makes some of its own, as in a Word file.
+            let words: Vec<u8> = group().copied().collect();
+            let name = words.trim_ascii().rsplit(|b| *b == b' ').next();
+            if name.is_none_or(|name| name.starts_with(b"_")) {
+                return None;
+            }
+            RtfLoss::Links
+        }
+        b"annotation" | b"atnauthor" => RtfLoss::Comments,
+        b"footnote" => RtfLoss::Notes,
+        b"mmath" | b"moMath" | b"moMathPara" => RtfLoss::Equations,
+        b"shpinst" | b"do" => RtfLoss::Drawings,
+        b"background" => RtfLoss::Layout,
+        b"formfield" => RtfLoss::Forms,
+        // The first author is always there, and is nobody.
+        b"revtbl" if group().filter(|b| **b == b';').count() > 1 => RtfLoss::Changes,
+        _ => return None,
+    })
 }
 
 fn text(doc: &Document, run: &Run, add: &mut impl FnMut(bool, RtfLoss)) {

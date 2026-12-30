@@ -9,7 +9,7 @@ import { Button, DatePickerPopup, SpinBox, LineEdit, TextEdit, ComboBox, CheckBo
 import {
     Tokens, Glyph, Icons, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, MailIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
-    MissingFile, OpeningFile, RecentFiles, MaktabSettings,
+    MissingFile, OpeningFile, RecentFiles, MaktabSettings, SharedKeys,
     Field, PrintState,
 } from "@maktab-kit/kit.slint";
 import { WordForm, WordTools } from "word-tools.slint";
@@ -258,6 +258,8 @@ export component DocumentEditor inherits Rectangle {
     in property <[OutlineItem]> outline;
     private property <int> drop-row: -1;
     in property <string> notice;
+    // What an RTF file would lose, for as long as that is asked.
+    in property <string> rtf-loss-text;
     in-out property <ResearchForm> research;
     in property <[string]> research-choices;
     in property <image> math-preview;
@@ -620,6 +622,8 @@ export component DocumentEditor inherits Rectangle {
             keys.clear-focus();
             // Escape still cancels while the other windows are asked.
             if root.update-phase == UpdatePhase.waiting { banner-scope.focus(); }
+        } else if root.dialog == "rtf-loss" {
+            root.focus-dialog();
         }
     }
     public function focus-editor() {
@@ -627,6 +631,8 @@ export component DocumentEditor inherits Rectangle {
         // question about unsaved changes.
         if root.update-installing || PrintState.open || root.dialog == "close" { return; }
         if root.protecting { secret.focus(); return; }
+        // The question keeps the keys until it is answered.
+        if root.dialog == "rtf-loss" { loss-question.start(); return; }
         if root.dialog == "" { root.typing-in = ""; }
         keys.focus();
         root.blink = true;
@@ -810,7 +816,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "controls" { if root.control-names.length > 0 { field-picker.focus(); } else { new-picker.focus(); } }
         else if root.protecting { secret.focus(); }
         // Enter alone does not agree to lose something.
-        else if root.dialog == "rtf-loss" { loss-cancel.focus-button(); }
+        else if root.dialog == "rtf-loss" { loss-question.start(); }
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "comment" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if (root.dialog == "link-edit" || root.dialog == "bookmarks") { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
@@ -1433,7 +1439,7 @@ export component DocumentEditor inherits Rectangle {
         maximized: root.maximized;
         // A dialog is open: it answers first, so the palette has nothing to run.
         commands: root.dialog == "" && RecentFiles.missing == "" && !PrintState.open ? root.commands : [];
-        can-save: !PrintState.open;
+        can-save: root.dialog == "" && RecentFiles.missing == "" && !PrintState.open;
         installed: root.installed;
         maximize-hovered: root.maximize-hovered;
         maximize-pressed: root.maximize-pressed;
@@ -3459,44 +3465,73 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
-    // An RTF file has no place for some of the document. The notice says for
-    // what, and nothing is written before the answer.
-    FocusScope {
+    // Saving as RTF leaves some of the document out. The text says what, and
+    // nothing is written before the answer.
+    loss-question := FocusScope {
+        private property <bool> open: root.dialog == "rtf-loss" && !root.update-installing;
         visible: root.dialog == "rtf-loss";
-        enabled: self.visible;
+        enabled: self.open;
         focus-on-click: false;
         x: 0px; width: root.width; y: 40px; height: root.height - 40px;
-        key-pressed(e) => {
+        function start() { loss-list.content-y = 0px; loss-cancel.focus-button(); }
+        function scroll-by(way: length) {
+            loss-list.content-y = max(min(0px, loss-list.visible-height - loss-list.content-height),
+                min(0px, loss-list.content-y + way));
+        }
+        // Nothing below may see a key while the question is open. Help and
+        // Settings are windows of their own, so they open and it stays.
+        capture-key-pressed(e) => {
+            if !self.open { return reject; }
+            if SharedKeys.has(e) { return SharedKeys.run(e); }
             if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
-            return reject;
+            // There are two buttons: the next one, on either side, is the other.
+            if e.text == Key.Tab || e.text == Key.Backtab || e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                if loss-cancel.has-focus { loss-save.focus-button(); } else { loss-cancel.focus-button(); }
+                return accept;
+            }
+            if e.text == Key.UpArrow { self.scroll-by(40px); return accept; }
+            if e.text == Key.DownArrow { self.scroll-by(-40px); return accept; }
+            if e.text == Key.PageUp { self.scroll-by(max(40px, loss-list.visible-height - 20px)); return accept; }
+            if e.text == Key.PageDown { self.scroll-by(min(-40px, 20px - loss-list.visible-height)); return accept; }
+            // The button that has the keyboard answers.
+            if e.text == Key.Return || e.text == " " { return reject; }
+            return accept;
         }
         Rectangle { background: Tokens.scrim; TouchArea { clicked => { root.dispatch("cancel",""); } } }
-        Rectangle {
+        loss-box := Rectangle {
             width: min(parent.width - 16px, 520px);
+            // A long text scrolls; the buttons always show.
             height: min(parent.height - 16px, 50px + loss-text.preferred-height + 66px);
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
-            accessible-role: groupbox; accessible-label: loss-title.text;
+            accessible-role: groupbox; accessible-label: loss-title.text; accessible-description: root.rtf-loss-text;
             TouchArea {}
             loss-title := Text {
                 x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
                 font-weight: 600; font-size: 13.5px; horizontal-alignment: root.ar ? right : left; overflow: elide;
                 text: root.ar ? "هل تريد الحفظ بصيغة RTF رغم ما سيُفقد؟" : "Save as RTF and lose some of the document?";
             }
-            loss-text := Text {
+            loss-list := ScrollView {
                 x: 18px; y: 50px; width: parent.width - 36px; height: max(0px, parent.height - 116px);
-                wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
-                text: root.dialog == "rtf-loss" ? root.notice : ""; color: root.p.primary; font-size: 12.5px;
+                content-width: self.width; content-height: loss-text.preferred-height;
+                loss-text := Text {
+                    // Beside the scroll bar, which is on the right in both languages.
+                    x: 0px; y: 0px; width: loss-box.width - 48px; height: self.preferred-height;
+                    wrap: word-wrap; horizontal-alignment: root.ar ? right : left; vertical-alignment: top;
+                    text: root.rtf-loss-text; color: root.p.primary; font-size: 12.5px;
+                }
             }
+            // At the end side: the way out comes first when read.
             loss-save := IconLabelButton {
-                size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
-                enabled: root.dialog == "rtf-loss"; icon: AppIcons.save;
+                size: 32px; x: root.ar ? 18px : parent.width - 18px - self.width; y: parent.height - 49px;
+                enabled: loss-question.open; icon: AppIcons.save;
                 label: root.ar ? "حفظ على أي حال" : "Save anyway";
                 clicked => { root.dispatch("write",""); }
             }
             loss-cancel := IconLabelButton {
-                primary: true; size: 32px; x: parent.width - 26px - self.width - loss-save.width; y: parent.height - 49px;
-                enabled: root.dialog == "rtf-loss"; icon: AppIcons.close;
+                primary: true; size: 32px; y: parent.height - 49px;
+                x: root.ar ? 26px + loss-save.width : parent.width - 26px - self.width - loss-save.width;
+                enabled: loss-question.open; icon: AppIcons.close; description: root.rtf-loss-text;
                 label: root.ar ? "إلغاء" : "Cancel";
                 clicked => { root.dispatch("cancel",""); }
             }

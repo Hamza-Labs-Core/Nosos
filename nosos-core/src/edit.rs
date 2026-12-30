@@ -1024,6 +1024,15 @@ impl EditSession {
         self.doc.format = format
     }
 
+    /// The document belongs to an RTF file, though it was read from a copy of
+    /// another kind: `rtf` is what that file holds. What is not read from it is
+    /// told of again before a save ([`rtf_losses`](crate::rtf::rtf_losses)).
+    pub fn belongs_to_rtf(&mut self, rtf: &[u8]) {
+        if let Ok(own) = crate::rtf::read(rtf) {
+            self.doc.rtf_unread = own.rtf_unread
+        }
+    }
+
     /// Open a Markdown file for editing.
     pub fn open_markdown(bytes: &[u8]) -> Result<Self> {
         Ok(Self::from_document(crate::parse_markdown(bytes)?))

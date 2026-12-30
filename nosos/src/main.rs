@@ -262,6 +262,12 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     .map_err(|e| e.to_string())?;
     if let Some(out) = output {
         write_bytes_atomic(&exported, &out, Some(&input), force).map_err(|e| e.to_string())?;
+        if format == Export::File(DocumentFormat::RichText) {
+            // Only once there is a file, and never its name or its text.
+            if let Some(note) = nosos_slint::rtf_export_note(&doc) {
+                eprintln!("{note}");
+            }
+        }
     } else {
         print!("{}", String::from_utf8_lossy(&exported));
     }

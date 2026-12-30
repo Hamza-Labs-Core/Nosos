@@ -182,7 +182,7 @@ fn symbol(font: &str, code: &str) -> char {
 /// The character a bullet level draws. Symbol and Wingdings bullets are stored as
 /// characters of the font's own code page, often in the private use area: they are
 /// drawn as the Unicode characters they look like.
-fn bullet_text(text: &str, font: &str) -> String {
+pub(crate) fn bullet_text(text: &str, font: &str) -> String {
     let font = font.to_ascii_lowercase();
     let table: fn(u32) -> char = match font.as_str() {
         "symbol" => |c| match c {

@@ -3,7 +3,12 @@
 //! the user has read what would go, and has agreed.
 use super::EditorController;
 use crate::EditorWindow;
-use nosos_core::{rtf::RtfLoss, store::FileStamp, write::same_file_identity, Result};
+use nosos_core::{
+    rtf::{rtf_losses, RtfLoss},
+    store::FileStamp,
+    write::same_file_identity,
+    Document, Result,
+};
 use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
 
@@ -79,6 +84,36 @@ fn name(lost: RtfLoss, arabic: bool) -> &'static str {
     } else {
         en
     }
+}
+
+/// The kind of Word file that keeps all of the document.
+fn keeps_all(doc: &Document) -> &'static str {
+    if doc.has_macros() {
+        ".docm"
+    } else {
+        ".docx"
+    }
+}
+
+/// What the command line says after it wrote this document as RTF: how many
+/// kinds of things are not in the file, and no more than that. `None` when all
+/// that matters is there.
+pub fn rtf_export_note(doc: &Document) -> Option<String> {
+    let lost = rtf_losses(doc).len();
+    if lost == 0 {
+        return None;
+    }
+    tracing::warn!(losses = lost, "RTF export left out part of the document");
+    let kinds = if lost == 1 { "kind" } else { "kinds" };
+    let word = keeps_all(doc);
+    let advice = if doc.rtf_unread.is_empty() {
+        format!("To keep everything, export as {word}.")
+    } else {
+        format!("Keep the original file: it has things that Nosos did not read. Export as {word} to lose no more.")
+    };
+    Some(format!(
+        "warning: saving as RTF in Nosos left out {lost} {kinds} of content. {advice}"
+    ))
 }
 
 impl EditorController {
@@ -158,18 +193,35 @@ impl EditorController {
         Ok(())
     }
 
-    /// What to tell in the dialog.
+    /// What to tell in the dialog. Nothing while it does not ask.
     pub(super) fn about_loss(&self, arabic: bool) -> String {
-        let lost = self.rtf_answer.as_ref().map_or(&[][..], |a| &a.lost);
+        let (Some(_), Some(answer)) = (&self.rtf_ask, &self.rtf_answer) else {
+            return String::new();
+        };
+        let lost = &answer.lost;
+        let doc = self.edit.document();
+        let word = keeps_all(doc);
+        // What was not read from the file is in that file alone.
+        let unread = !doc.rtf_unread.is_empty();
         let names: Vec<&str> = lost.iter().map(|lost| name(*lost, arabic)).collect();
         if arabic {
+            let advice = if unread {
+                "لم يقرأ نصوص كل ما في الملف الأصلي، فهو وحده يضم كل شيء. لتركه كما هو، ألغِ واحفظ عملك بصيغة"
+            } else {
+                "للإبقاء على كل شيء، ألغِ واحفظ بصيغة"
+            };
             format!(
-                "لا يستطيع ملف RTF حفظ كل ما في هذا المستند. سيُفقد منه: {}.\nلم يُكتب شيء بعد. للإبقاء على كل شيء، ألغِ واحفظ بصيغة \u{200e}.docx.",
+                "لا يحتفظ الحفظ بصيغة RTF في نصوص بكل ما في هذا المستند. سيُفقد منه: {}.\nلم يُكتب شيء بعد. {advice} \u{200e}{word}.",
                 names.join("، ")
             )
         } else {
+            let advice = if unread {
+                "Nosos did not read all of the original file, so only that file has everything. To leave it as it is, cancel and save your work as"
+            } else {
+                "To keep everything, cancel and save as"
+            };
             format!(
-                "An RTF file can't keep everything in this document. It would lose: {}.\nNothing has been written yet. To keep everything, cancel and save as .docx.",
+                "Saving as RTF in Nosos can't keep everything in this document. It would lose: {}.\nNothing has been written yet. {advice} {word}.",
                 names.join("; ")
             )
         }

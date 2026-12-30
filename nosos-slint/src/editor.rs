@@ -82,6 +82,7 @@ mod word_tools;
 mod writing;
 use super::matching::Query;
 use caret::Taken;
+pub use rtf_loss::rtf_export_note;
 
 /// How often unsaved work is copied for recovery, when it changed.
 const COPY_EVERY: Duration = Duration::from_secs(10);
@@ -1685,6 +1686,12 @@ impl EditorController {
             let own = !format.is_open_document() || edit.document().odt_origin.is_some();
             if format != DocumentFormat::Word && own {
                 edit.set_format(format)
+            }
+            if format == DocumentFormat::RichText {
+                // The copy does not say what was not read from its file.
+                if let Ok(rtf) = crate::desktop::read(path) {
+                    edit.belongs_to_rtf(&rtf)
+                }
             }
         }
         edit.ensure_editable().map_err(|_| ERROR)?;
@@ -5560,6 +5567,8 @@ impl EditorController {
             .or(self.hint)
             .unwrap_or_default();
         let ar = ui.get_ui_rtl();
+        // For as long as the question is open, whatever else is told meanwhile.
+        ui.set_rtf_loss_text(self.about_loss(ar).into());
         if let Some(updater) = &self.updater {
             updater.refresh_language(ar);
         }
@@ -5589,10 +5598,8 @@ impl EditorController {
                 told = self.about_copy(message == COPY_OFFERED, ar);
                 told.as_str()
             }
-            rtf_loss::ASKS => {
-                told = self.about_loss(ar);
-                told.as_str()
-            }
+            // The dialog has words of its own.
+            rtf_loss::ASKS => "",
             TOLD => {
                 let refused = self.save_refused.as_ref();
                 told = refused.map_or_else(String::new, |refused| refused.message(ar));

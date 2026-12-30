@@ -135,6 +135,8 @@ export component EditorWindow inherits Window {
     public function scroll-canvas(y: float) { view.scroll-canvas(y); }
     in property <[OutlineItem]> outline <=> view.outline;
     in property <string> notice <=> view.notice;
+    // What an RTF file would lose, for as long as that is asked.
+    in property <string> rtf-loss-text <=> view.rtf-loss-text;
     // Word form fields and insertion settings.
     in property <[string]> control-names <=> view.control-names;
     in property <[string]> control-options <=> view.control-options;

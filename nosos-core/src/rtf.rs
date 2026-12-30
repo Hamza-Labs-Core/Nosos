@@ -105,6 +105,10 @@ enum Dest {
     Lists,
     Overrides,
     Image,
+    /// What a field does.
+    Instruction,
+    /// A header or footer. It is not read, only whether there is something in it.
+    Header,
 }
 #[derive(Clone, Default)]
 struct State {
@@ -142,9 +146,44 @@ struct Reader {
     data: Vec<u8>,
     high: Option<u8>,
     objects: u32,
+    /// The start of what the field does that is being read.
+    instruction: String,
+    /// The picture was there in a kind that is read. Its twin is for others.
+    twin: bool,
     work: usize,
 }
 impl Reader {
+    /// The file has something that the document does not get.
+    fn unread(&mut self, lost: RtfLoss) {
+        self.doc.rtf_unread.insert(lost);
+    }
+    /// A `\*` group, which a program that does not know it leaves out: `rest`
+    /// is what comes after the star.
+    fn ignorable(&mut self, rest: &[u8]) {
+        if self.s.dest == Dest::Skip {
+            return;
+        }
+        let rest = rest.trim_ascii_start();
+        let word = rest.strip_prefix(b"\\").unwrap_or_default();
+        let length = word.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        let (word, rest) = word.split_at(length);
+        if matches!(word, b"shppict" | b"listtable" | b"listoverridetable") {
+            return;
+        }
+        let instruction = word == b"fldinst";
+        let lost = losses::ignorable(word, rest);
+        if self.s.dest == Dest::Header {
+            if instruction || lost.is_some() {
+                self.unread(RtfLoss::Headers)
+            }
+        } else if let Some(lost) = lost {
+            self.unread(lost)
+        } else if instruction && matches!(self.s.dest, Dest::Body | Dest::Instruction) {
+            self.s.dest = Dest::Instruction;
+            return;
+        }
+        self.s.dest = Dest::Skip
+    }
     fn byte(&mut self, b: u8) -> Result<()> {
         if self.fallback > 0 {
             self.fallback -= 1;
@@ -178,6 +217,17 @@ impl Reader {
     fn unit(&mut self, u: u16) -> Result<()> {
         match self.s.dest {
             Dest::Skip | Dest::Image | Dest::Lists | Dest::Overrides => (),
+            Dest::Header => {
+                if u > 32 {
+                    self.unread(RtfLoss::Headers)
+                }
+            }
+            Dest::Instruction => {
+                if self.instruction.len() < 64 {
+                    self.instruction
+                        .push(char::from_u32(u.into()).unwrap_or(' '))
+                }
+            }
             Dest::Colors => {
                 if u == 59 {
                     if self.colors.len() > 65535 {
@@ -327,7 +377,14 @@ impl Reader {
                     picture: Some(pic),
                 });
                 self.work += 1
+            } else if !self.data.is_empty() {
+                // A drawing of Windows or the Mac, which is not read.
+                self.unread(RtfLoss::Drawings)
             }
+        }
+        if self.s.dest == Dest::Instruction && parent.dest != Dest::Instruction {
+            let instruction = std::mem::take(&mut self.instruction);
+            self.unread(losses::field(&instruction))
         }
         if self.s.dest == Dest::Fonts && parent.dest != Dest::Fonts {
             self.text.clear()
@@ -406,6 +463,9 @@ impl Reader {
             "rdblquote" => return self.unit(8221),
             _ => (),
         }
+        if self.s.dest == Dest::Header && w == "chpgn" {
+            self.unread(RtfLoss::Headers)
+        }
         if self.s.dest != Dest::Body {
             return Ok(());
         }
@@ -417,11 +477,25 @@ impl Reader {
             "listoverridetable" => s.dest = Dest::Overrides,
             "deff" => self.default_font = n,
             "colortbl" => s.dest = Dest::Colors,
-            "stylesheet" | "info" | "header" | "footer" | "headerl" | "headerr" | "footerl"
-            | "footerr" | "headerf" | "footerf" | "object" | "fldinst" | "filetbl"
-            | "datastore" | "xmlnstbl" | "themedata" | "generator" | "shp" | "nonshppict" => {
-                s.dest = Dest::Skip
+            "stylesheet" | "info" | "filetbl" | "datastore" | "xmlnstbl" | "themedata"
+            | "generator" => s.dest = Dest::Skip,
+            "header" | "footer" | "headerl" | "headerr" | "footerl" | "footerr" | "headerf"
+            | "footerf" => s.dest = Dest::Header,
+            "fldinst" => s.dest = Dest::Instruction,
+            "object" | "shp" => {
+                s.dest = Dest::Skip;
+                self.unread(RtfLoss::Drawings)
             }
+            "shppict" => self.twin = true,
+            "nonshppict" => {
+                s.dest = Dest::Skip;
+                if !std::mem::take(&mut self.twin) {
+                    self.unread(RtfLoss::Drawings)
+                }
+            }
+            // Its text is read, as text of the paragraph it is in.
+            "footnote" => self.unread(RtfLoss::Notes),
+            "revised" | "deleted" if n != 0 => self.unread(RtfLoss::Changes),
             "pict" => {
                 s.dest = Dest::Image;
                 self.data.clear();
@@ -560,6 +634,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Document> {
                         r.paragraph()
                     }
                     r.row();
+                    let unread = r.doc.rtf_unread.len();
+                    if unread > 0 {
+                        tracing::info!(losses = unread, "RTF file was not read in full");
+                    }
                     return Ok(r.doc);
                 }
                 r.close(parent)?
@@ -570,14 +648,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Document> {
                 i += 1;
                 match c {
                     b'\\' | b'{' | b'}' => r.byte(c)?,
-                    b'*' => {
-                        if !bytes[i..].starts_with(b"\\shppict")
-                            && !bytes[i..].starts_with(b"\\listtable")
-                            && !bytes[i..].starts_with(b"\\listoverridetable")
-                        {
-                            r.s.dest = Dest::Skip
-                        }
-                    }
+                    b'*' => r.ignorable(&bytes[i..]),
                     b'~' | b'-' | b'_' => {
                         if r.fallback > 0 {
                             r.fallback -= 1
