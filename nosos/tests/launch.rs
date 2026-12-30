@@ -2,6 +2,13 @@
 //! The app as it is started. On Windows it is a GUI program, with no console
 //! window of its own; the command line still writes to its streams, and an
 //! error still reaches standard error and ends the app.
+use nosos_slint::nosos_core::{
+    edit::{DocPos, EditSession},
+    parse,
+    rtf::rtf_losses,
+    write::write_docx,
+    Block,
+};
 use std::{
     ffi::OsStr,
     process::{Command, Output, Stdio},
@@ -117,4 +124,59 @@ fn an_error_reaches_standard_error_and_ends_the_app() {
     let twice = run(["a.docx", "b.docx"]);
     assert!(!twice.status.success());
     assert!(String::from_utf8_lossy(&twice.stderr).contains("expected one input document"));
+}
+
+#[test]
+fn an_rtf_export_says_how_much_it_leaves_out() {
+    let dir = std::env::temp_dir().join(format!("nosos-canary-rtf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "canary text", None, false)
+        .unwrap();
+    let simple = edit.document().clone();
+    let mut rich = simple.clone();
+    let Block::Paragraph(first) = &mut rich.blocks[0] else {
+        panic!("expected a paragraph")
+    };
+    first.format.heading = 1;
+    first.runs[0].format.caps = true;
+    let word = dir.join("canary.docx");
+    let rtf = dir.join("canary.rtf");
+    let export = |force: bool| {
+        let mut args = vec![OsStr::new("export")];
+        if force {
+            args.push(OsStr::new("--force"));
+        }
+        args.extend([word.as_os_str(), OsStr::new("-o"), rtf.as_os_str()]);
+        run(args)
+    };
+    let bytes = write_docx(&rich).unwrap();
+    let count = rtf_losses(&parse(&bytes).unwrap()).len();
+    assert!(count >= 2);
+    std::fs::write(&word, bytes).unwrap();
+    for force in [false, true] {
+        let done = export(force);
+        assert!(done.status.success(), "{done:?}");
+        assert!(done.stdout.is_empty(), "{done:?}");
+        let said = String::from_utf8_lossy(&done.stderr);
+        // One line, with the number alone: no name, place or text.
+        assert_eq!(said.trim_end().lines().count(), 1, "{said}");
+        assert!(said.contains(&count.to_string()), "{said}");
+        assert!(said.contains(".docx") && !said.contains(".docm"), "{said}");
+        assert!(!said.to_lowercase().contains("canary"), "{said}");
+        assert!(std::fs::read(&rtf).unwrap().starts_with(b"{\\rtf1"));
+    }
+    // Nothing was written, so nothing was left out.
+    let refused = export(false);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("already exists"), "{said}");
+    assert!(!said.contains(".docx"), "{said}");
+    // A simple document is all there.
+    std::fs::write(&word, write_docx(&simple).unwrap()).unwrap();
+    let done = export(true);
+    assert!(done.status.success(), "{done:?}");
+    assert!(done.stdout.is_empty() && done.stderr.is_empty(), "{done:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -4,7 +4,7 @@
 //! wanted is remembered for all of it.
 use nosos_slint::{
     nosos_core::{parse, rtf::rtf_losses},
-    EditorController, EditorWindow,
+    rtf_export_note, EditorController, EditorWindow,
 };
 use slint::ComponentHandle;
 use std::{
@@ -75,13 +75,31 @@ fn a_save_that_loses_something_logs_how_many_things() {
         act("write", "");
         assert!(folder.join("canary.rtf").exists(), "{}", ui.get_notice());
         ui.hide().unwrap();
+        // The command line writes such a file without a window.
+        let note = rtf_export_note(&parse(&bytes).unwrap()).unwrap();
+        assert!(note.contains(&count.to_string()), "{note}");
+        assert!(note.contains(".docx") && !note.contains(".docm"), "{note}");
+        let macros = parse(&rich::with_macros(rich::docx(rich::PLAIN, &[]))).unwrap();
+        let note = rtf_export_note(&macros).unwrap();
+        assert!(note.contains(".docm") && !note.contains(".docx"), "{note}");
+        let simple = parse(&rich::docx(rich::SIMPLE, &[])).unwrap();
+        assert_eq!(rtf_export_note(&simple), None);
+        // A file that was opened, with things in it that are not read.
+        parse(rich::rtf(r"{\header canary}{\*\annotation canary}").as_bytes()).unwrap();
     });
     let seen = seen.0.lock().unwrap();
-    for event in ["needs an answer", "goes on"] {
+    for (event, counts) in [
+        ("needs an answer", &[count][..]),
+        ("goes on", &[count]),
+        ("export left out", &[count, 1]),
+        ("not read in full", &[2]),
+    ] {
         let told = seen.iter().filter(|line| line.contains(event));
         let told: Vec<_> = told.collect();
-        assert_eq!(told.len(), 1, "{event}: {seen:?}");
-        assert!(told[0].contains(&format!("losses={count};")), "{told:?}");
+        assert_eq!(told.len(), counts.len(), "{event}: {seen:?}");
+        for (told, count) in told.iter().zip(counts) {
+            assert!(told.contains(&format!("losses={count};")), "{told:?}");
+        }
     }
     for line in seen.iter() {
         for told in ["canary", "letter", "Reviewer", "report"] {

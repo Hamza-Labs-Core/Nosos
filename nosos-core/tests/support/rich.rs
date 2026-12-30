@@ -122,3 +122,23 @@ pub fn report() -> Vec<u8> {
         &[HEADER_PART, FOOTNOTES_PART, ENDNOTES_PART, COMMENTS_PART],
     )
 }
+
+/// The same file with a macro project in it, which only a .docm keeps.
+pub fn with_macros(docx: Vec<u8>) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new_append(Cursor::new(docx)).unwrap();
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("word/vbaProject.bin", stored).unwrap();
+    zip.write_all(b"opaque project").unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+/// An RTF file as another program writes it, with this among its text.
+pub fn rtf(body: &str) -> String {
+    format!(r"{{\rtf1\ansi\deff0{{\fonttbl{{\f0 Arial;}}}}\pard letter\par {body}\pard end\par}}")
+}
+
+/// What Word puts into every RTF file it writes, though the document has
+/// nothing but text: tables of its own, an empty header, its own bookmark, and
+/// a picture written twice, the second time for old programs.
+pub const WORD_RTF: &str = r"{\stylesheet{\s0 Normal;}{\s1\outlinelevel0 heading 1;}{\*\cs10 Default Paragraph Font;}}{\info{\title canary title}{\*\company canary}}{\*\generator Microsoft Word 15;}{\*\themedata 504b}{\*\colorschememapping 3c3f}{\*\latentstyles\lsdstimax376}{\*\datastore 0105}{\*\xmlnstbl{\xmlns1 http://example.org}}{\*\rsidtbl\rsid1}{\*\defchp\fs22}{\*\defpap\ql}{\*\filetbl}{\*\mmathPr\mmathFont34}{\mmathPr\mmathFont34}{\*\revtbl{Unknown;}}{\*\pnseclvl1\pndec}{\header\pard\plain\par}{\footer\pard \par}{\*\bkmkstart _GoBack}{\*\bkmkend _GoBack}{\*\shppict{\pict{\*\picprop{\sp{\sn wzName}{\sv canary}}}\pngblip\picwgoal720\pichgoal360 89504e470d0a1a0a}}{\nonshppict{\pict\wmetafile8 0100}}";
