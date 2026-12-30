@@ -2061,7 +2061,7 @@ impl EditSession {
         let old_word_count = self.word_count;
         let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
-        let rtl = self.section_rtl_at(block);
+        let rtl = self.rtl_beside(block);
         let mut p = Paragraph::default();
         p.format.bidi = Some(rtl);
         p.format.rtl = rtl;
@@ -2809,6 +2809,19 @@ impl EditSession {
         Ok(())
     }
 
+    /// The direction of what is added beside a block. Few Arabic documents
+    /// say theirs of the section itself, so the block counts too.
+    fn rtl_beside(&self, block: usize) -> bool {
+        let section = self.section_rtl_at(block);
+        let own = match self.doc.blocks.get(block) {
+            Some(Block::Paragraph(p)) => p.format.bidi == Some(true),
+            Some(Block::Table(rows)) => rows.iter().flatten().next().is_some_and(|c| c.mirrored),
+            _ => false,
+        };
+        tracing::debug!(section, own, "direction of what is added");
+        section || own
+    }
+
     fn section_rtl_at(&self, block_idx: usize) -> bool {
         self.doc
             .sections
@@ -2961,7 +2974,7 @@ impl EditSession {
         let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
 
-        let rtl = self.section_rtl_at(after_block);
+        let rtl = self.rtl_beside(after_block);
         let p_fmt = Format {
             bidi: Some(rtl),
             rtl,
@@ -3018,7 +3031,7 @@ impl EditSession {
         let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
 
-        let rtl = self.section_rtl_at(after_block);
+        let rtl = self.rtl_beside(after_block);
         let mut table_rows = Vec::with_capacity(rows);
         for _ in 0..rows {
             let mut row = Vec::with_capacity(cols);
@@ -3050,7 +3063,12 @@ impl EditSession {
             table_rows.push(row);
         }
         // Word joins adjacent tables unless a paragraph separates them.
-        let separator = || Block::Paragraph(Box::default());
+        let separator = || {
+            let mut p = Paragraph::default();
+            p.format.bidi = rtl.then_some(true);
+            p.format.rtl = rtl;
+            Block::Paragraph(Box::new(p))
+        };
         let blocks = before
             .then(separator)
             .into_iter()
@@ -4069,7 +4087,15 @@ fn inherited<const N: usize>(
         // The mark of a list has a look of its own.
         .find(|f| lends_format(f) && !f.generated_marker)
         .cloned()
-        .unwrap_or_else(|| nearest_look(around, paragraph));
+        .unwrap_or_else(|| {
+            let mut f = nearest_look(around, paragraph);
+            // The first text goes with its paragraph, as in one that the user
+            // turned or that a blank document starts with.
+            if !mark::has_text(around.0) && !mark::has_text(around.1) {
+                f.rtl |= paragraph.bidi == Some(true)
+            }
+            f
+        });
     f.generated_marker = false;
     f.field_code = None;
     f.complex_field = 0;

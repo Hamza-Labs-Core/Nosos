@@ -1712,6 +1712,8 @@ fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
 /// stays as it was. Any other document gets a package of its own, and one that
 /// holds what that cannot keep is refused.
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
+    let directed = directed(doc);
+    let doc = directed.as_ref().unwrap_or(doc);
     let bytes = crate::patch::pages::decorate(serialize(doc)?, doc)?;
     let bytes = crate::patch::pages::footnotes(bytes, doc)?;
     let bytes = crate::properties::docx(bytes, doc)?;
@@ -1728,6 +1730,51 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     } else {
         Ok(bytes)
     }
+}
+
+/// OpenDocument text that says no direction goes with its page. In Word it
+/// goes from left to right, so there the paragraphs of a right-to-left page
+/// have to say theirs.
+fn directed(doc: &Document) -> Option<Document> {
+    let rtl = |s: &crate::Section| s.rtl == Some(true);
+    if doc.origin.is_some()
+        || !(doc.odt_origin.is_some() || doc.format.is_open_document())
+        || !(rtl(&doc.section) || doc.sections.iter().any(|(_, s)| rtl(s)))
+    {
+        return None;
+    }
+    let mut out = doc.clone();
+    let mut count = 0usize;
+    let mut turn = |p: &mut Paragraph| {
+        if p.format.bidi.is_none() {
+            p.format.bidi = Some(true);
+            count += 1
+        }
+    };
+    for (i, block) in out.blocks.iter_mut().enumerate() {
+        let section = doc.sections.iter().find(|(end, _)| i < *end);
+        if !rtl(section.map_or(&doc.section, |(_, s)| s)) {
+            continue;
+        }
+        match block {
+            Block::Paragraph(p) => turn(p),
+            Block::Table(rows) => rows
+                .iter_mut()
+                .flatten()
+                .flat_map(|cell| &mut cell.paragraphs)
+                .for_each(&mut turn),
+            Block::Break => {}
+        }
+    }
+    if rtl(&doc.section) {
+        out.header
+            .iter_mut()
+            .chain(&mut out.footer)
+            .chain(&mut out.footnotes)
+            .for_each(&mut turn)
+    }
+    tracing::debug!(count, "gave paragraphs the direction of their page");
+    (count > 0).then_some(out)
 }
 
 fn serialize(doc: &Document) -> Result<Vec<u8>> {

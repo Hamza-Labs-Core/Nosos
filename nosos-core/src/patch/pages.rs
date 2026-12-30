@@ -1649,11 +1649,8 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         .iter()
         .find(|p| p.format.numbered_note)
         .is_some_and(|p| p.format.bidi == Some(true));
-    let side = if rtl {
-        r#"<w:bidi/><w:jc w:val="right"/>"#
-    } else {
-        ""
-    };
+    // No `w:jc`: in a paragraph with `w:bidi`, "right" is the far edge.
+    let side = if rtl { "<w:bidi/>" } else { "" };
     let empty = format!(
         r#"<w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>{side}</w:pPr><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:pPr>{side}</w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"#
     );
@@ -1677,7 +1674,7 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         let mut value = String::new();
         if note.runs.first().is_some_and(|r| !r.text.is_empty()) {
             let bidi = if note.format.bidi == Some(true) {
-                r#"<w:bidi/><w:jc w:val="right"/>"#
+                "<w:bidi/>"
             } else {
                 ""
             };

@@ -71,7 +71,6 @@ def generate(index, data):
     title, brand, lead, grid, first, detail, second, close, footer = data
     rtl = index >= 6
     direction = '<w:bidi/>' if rtl else '<w:bidi w:val="0"/>'
-    side = "right" if rtl else "left"
     accent = ("11675F", "284C83", "7A4223", "534286", "135C77", "35623F")[index % 6]
     styles = []
     for name, size, color, after in [
@@ -81,9 +80,12 @@ def generate(index, data):
     ]:
         bold = "" if name in ("Normal", "Cell") else "<w:b/><w:bCs/>"
         heading = '<w:outlineLvl w:val="0"/>' if name == "Heading1" else ""
-        styles.append(f'<w:style w:type="paragraph" w:styleId="{name}"><w:name w:val="{name}"/>'
+        default = ' w:default="1"' if name == "Normal" else ""
+        # No w:jc: text starts at the side its direction starts from. In a w:bidi
+        # paragraph Word reads "right" as the far edge, which is on the left.
+        styles.append(f'<w:style w:type="paragraph"{default} w:styleId="{name}"><w:name w:val="{name}"/>'
                       f'<w:pPr>{direction}<w:spacing w:before="80" w:after="{after}"/>'
-                      f'<w:jc w:val="{side}"/>{heading}</w:pPr><w:rPr>{bold}'
+                      f'{heading}</w:pPr><w:rPr>{bold}'
                       f'<w:color w:val="{color}"/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/>'
                       '</w:rPr></w:style>')
 

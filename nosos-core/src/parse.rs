@@ -870,6 +870,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 if let Some(complex) = named("language-complex", "country-complex") {
                     proofing(f).complex = Some(complex)
                 }
+                let inherited = f.bidi;
                 for a in prop.attributes() {
                     let v = a.value();
                     match a.name() {
@@ -887,7 +888,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             let i = match a.name() {
                                 "margin-left" | "margin-right" => {
                                     let rtl = match attr(prop, "writing-mode") {
-                                        "" | "page" => f.bidi.unwrap_or(false),
+                                        "" | "page" => inherited.unwrap_or(false),
                                         mode => mode.starts_with("rl"),
                                     };
                                     usize::from((a.name() == "margin-right") != rtl)
@@ -973,7 +974,8 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             frame(f).fill = color(v)
                         }
                         "background-color" => f.highlight = color(v),
-                        "writing-mode" if v != "page" => f.bidi = Some(v.starts_with("rl")),
+                        // "page" goes with the page again, whatever the parent says.
+                        "writing-mode" => f.bidi = (v != "page").then(|| v.starts_with("rl")),
                         "text-align" => {
                             f.align = match v {
                                 "left" => "physical-left",
@@ -3520,7 +3522,10 @@ impl<'a> Reader<'a> {
             .get(attr(n, "style-name"))
             .and_then(|s| child(*s, "table-properties"));
         let mirrored = if tag(n) == "table" {
-            odt_props.is_some_and(|pr| attr(pr, "writing-mode").starts_with("rl"))
+            match odt_props.map_or("", |pr| attr(pr, "writing-mode")) {
+                "" | "page" => self.doc.section.rtl == Some(true),
+                mode => mode.starts_with("rl"),
+            }
         } else {
             props
                 .and_then(|v| child(v, "bidiVisual"))
@@ -4700,6 +4705,24 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 reader.metadata(n)
             }
         }
+    }
+    // The text starts on the first master page. The layouts of other pages can
+    // stand after its own in the file, and the last one read is not the first.
+    let first_page = extras
+        .iter()
+        .chain(std::iter::once(&main))
+        .filter(|_| !word)
+        .flat_map(|tree| tree.descendants())
+        .find(|n| tag(*n) == "master-page")
+        .and_then(|master| reader.layouts.get(attr(master, "page-layout-name")))
+        .and_then(|layout| child(*layout, "page-layout-properties"))
+        .map(|props| match attr(props, "writing-mode") {
+            "" | "page" => None,
+            mode => Some(mode.starts_with("rl")),
+        });
+    if let Some(rtl) = first_page {
+        reader.doc.section.rtl = rtl;
+        tracing::debug!(?rtl, "read the direction of the first page");
     }
     if word {
         let own = extras

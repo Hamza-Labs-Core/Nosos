@@ -697,11 +697,17 @@ impl EditSession {
             .checked_sub(1)
             .and_then(|i| self.doc.sections.get(i));
         let from = before.map_or(0, |(end, _)| *end);
-        let mut texts = self.doc.blocks.iter().skip(from).filter_map(|b| match b {
-            Block::Paragraph(p) if p.runs.iter().any(|r| !r.text.trim().is_empty()) => Some(p),
-            _ => None,
-        });
-        texts.next().is_some_and(|p| p.format.bidi == Some(true))
+        let paragraphs = || {
+            self.doc.blocks.iter().skip(from).filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+        };
+        // A template can have no text yet. Its first paragraph says it then.
+        paragraphs()
+            .find(|p| p.runs.iter().any(|r| !r.text.trim().is_empty()))
+            .or_else(|| paragraphs().next())
+            .is_some_and(|p| p.format.bidi == Some(true))
     }
 
     /// Put an edited header or footer back, as one step. `name` and `story`
