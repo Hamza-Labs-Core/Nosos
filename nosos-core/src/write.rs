@@ -45,8 +45,8 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 /// Maximum single XML part size (matches `package.rs` 24 MiB cap).
 pub(crate) const MAX_XML_ENTRY_BYTES: usize = 24 * 1024 * 1024;
-/// Maximum XML nodes per part (safely under `package.rs`'s 2,991,808-node cap).
-pub(crate) const MAX_XML_NODES: u32 = 2_980_000;
+/// Maximum XML nodes per part (safely under `package.rs`'s 2,391,808-node cap).
+pub(crate) const MAX_XML_NODES: u32 = 2_380_000;
 /// Safe expansion-ratio ceiling below `package.rs`'s 200× bomb cap.
 pub(crate) const MAX_SAFE_RATIO: u64 = 150;
 

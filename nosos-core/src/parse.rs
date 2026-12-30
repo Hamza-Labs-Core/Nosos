@@ -4576,10 +4576,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     if word {
         inventory_fields(&main, &mut reader.doc.external);
     }
+    let allowed = budget.min(package::AUX);
+    let mut aux = allowed;
     let primary_bytes = parts
         .get(&primary_name)
         .filter(|_| word)
-        .map(|data| package::bounded_xml(data, &mut budget))
+        .map(|data| package::bounded_xml(data, &mut aux))
         .transpose()?;
     let primary = primary_bytes
         .as_ref()
@@ -4607,12 +4609,13 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 parts.get(name).map(|bytes| bytes.as_ref())
             };
             if let Some(data) = data {
-                let (prefix, truncated) = package::bounded_xml(data, &mut budget)?;
+                let (prefix, truncated) = package::bounded_xml(data, &mut aux)?;
                 reader.doc.truncated |= truncated;
                 extra_bytes.push(prefix)
             }
         }
     }
+    budget -= allowed - aux;
     let extras = extra_bytes
         .iter()
         .map(|bytes| xml(bytes))

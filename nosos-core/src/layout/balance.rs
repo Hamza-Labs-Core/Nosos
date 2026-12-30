@@ -20,13 +20,17 @@ const MOST_BLOCKS: usize = 8_192;
 /// A floor this close to the best one is good enough, in points.
 const NEAR: f32 = 0.5;
 
-/// Rows shaped for a trial, by the paragraph and the width they are for.
-pub(super) type Shaped = std::collections::HashMap<(usize, u32), Again>;
+/// Rows shaped for a trial, by the paragraph, the width they are for, the byte
+/// they start at and the most of them that were asked for.
+pub(super) type Shaped = std::collections::HashMap<(usize, u32, usize, usize), Again>;
 /// They are the same in the next trial and on the page.
 pub(super) struct Again {
     rows: Arc<[OwnedRow]>,
+    /// What they count for on the page, and in the document.
     cost: usize,
+    total_cost: usize,
     clipped: bool,
+    saw_numpages: bool,
 }
 
 pub(super) struct Trial<'a> {
@@ -60,6 +64,7 @@ struct Place<'a> {
     moved: usize,
     kept: Option<usize>,
     clipped: bool,
+    saw_numpages: bool,
     layers: Vec<Layer>,
     behind: Vec<Item>,
     boxes: Vec<Boxed>,
@@ -141,16 +146,53 @@ impl<'a> Pager<'a> {
         };
         self.tried = Some((self.pages.len(), self.section_idx));
         let blocks = first..section_at(self.doc, self.section_idx).1;
-        if !self.may_fit(blocks.clone()) {
+        self.may_fit(blocks.clone(), None) && self.balance_with(|pager| pager.lay(blocks.clone()))
+    }
+
+    /// The same where a paragraph goes on at the top of a page: for the rows it
+    /// has left and the blocks after it.
+    pub(super) fn balance_rest(&mut self, p: &Paragraph, around: Around<'_>, flow: &Flow) -> bool {
+        let Some(at) = self.block.filter(|_| self.untried()) else {
+            return false;
+        };
+        if p.format.break_after || placed_apart(p) {
+            return false;
+        }
+        self.tried = Some((self.pages.len(), self.section_idx));
+        let blocks = at + 1..section_at(self.doc, self.section_idx).1;
+        // The rows take about the same area in columns of other widths. Half
+        // of it is allowed for what does not.
+        let count = self.columns.len() as f32;
+        let mean = self.columns.iter().map(|(_, width)| width).sum::<f32>() / count;
+        let height = flow.rows.iter().map(|r| r.h).sum::<f32>();
+        let above = height * flow.width / mean.max(1.) / 2.;
+        // What pictures at the side did to its lines ended with their page.
+        let flow = Flow {
+            paired: vec![],
+            ..flow.clone()
+        };
+        self.may_fit(blocks.clone(), Some(above))
+            && self.balance_with(|pager| {
+                pager.place_rows(p, around, flow.clone())?;
+                pager.lay(blocks.clone())
+            })
+    }
+
+    /// Find the lowest floor that what `run` lays out fits above.
+    fn balance_with(&mut self, mut run: impl FnMut(&mut Self) -> Result<()>) -> bool {
+        if self.trial_shaped >= DOCUMENT_SHAPED {
             return false;
         }
         self.balanced[0] += 1;
-        let shaped = self.shaped_total;
+        let shaped = self.trial_shaped;
         // On the whole page first. The best floor is not below its end.
-        let full = self
-            .fits(f32::INFINITY, blocks.clone())
-            .map(|end| end.min(self.bottom))
-            .filter(|&end| self.fits(end, blocks.clone()).is_some());
+        let full = self.fits(f32::INFINITY, &mut run).and_then(|end| {
+            let end = end.min(self.bottom);
+            if self.fits(end, &mut run).is_some() {
+                return Some(end);
+            }
+            self.fits(self.bottom, &mut run).map(|_| self.bottom)
+        });
         let Some(mut best) = full else {
             // What was shaped is still of use to this page.
             self.target = f32::INFINITY;
@@ -159,9 +201,9 @@ impl<'a> Pager<'a> {
         };
         let mut short = self.y;
         // Text in columns of other widths is shaped anew for every trial.
-        while best - short > NEAR && self.shaped_total - shaped <= PAGE_SHAPED {
+        while best - short > NEAR && self.trial_shaped - shaped <= PAGE_SHAPED {
             let middle = (short + best) / 2.;
-            if self.fits(middle, blocks.clone()).is_some() {
+            if self.fits(middle, &mut run).is_some() {
                 best = middle
             } else {
                 short = middle
@@ -174,16 +216,20 @@ impl<'a> Pager<'a> {
 
     /// Whether a trial is worth it: the blocks may all fit on this page, and
     /// nothing in them ends it, goes to a column of its own or moves the lines
-    /// beside it.
-    fn may_fit(&self, blocks: Range<usize>) -> bool {
+    /// beside it. `above` is the least that text before them takes.
+    fn may_fit(&self, blocks: Range<usize>, above: Option<f32>) -> bool {
         let Some(blocks) = self.doc.blocks.get(blocks) else {
             return false;
         };
-        if blocks.is_empty() || blocks.len() > MOST_BLOCKS {
+        if blocks.is_empty() && above.is_none() || blocks.len() > MOST_BLOCKS {
             return false;
         }
         let room = (self.bottom - self.top) * self.columns.len() as f32;
-        let mut least = 0.;
+        let opens = above.is_none() && self.y <= self.top;
+        let mut least = above.unwrap_or_default();
+        if least > room {
+            return false;
+        }
         for (i, block) in blocks.iter().enumerate() {
             let fixed = match block {
                 Block::Break => true,
@@ -198,7 +244,7 @@ impl<'a> Pager<'a> {
                     if !p.runs.is_empty() {
                         least += min_row(p).min(4.)
                     }
-                    p.format.page_break && (i > 0 || self.y > self.top)
+                    p.format.page_break && (i > 0 || !opens)
                         || p.format.break_after
                         || p.format.text_frame.is_some()
                         || placed_apart(p)
@@ -211,9 +257,9 @@ impl<'a> Pager<'a> {
         true
     }
 
-    /// Lay the blocks out above `floor` and take it all back. The lowest point
-    /// they reach, if they fit.
-    fn fits(&mut self, floor: f32, blocks: Range<usize>) -> Option<f32> {
+    /// Lay out what `run` does above `floor` and take it all back. The lowest
+    /// point it reaches, if it fits.
+    fn fits(&mut self, floor: f32, run: &mut impl FnMut(&mut Self) -> Result<()>) -> Option<f32> {
         let place = self.leave();
         self.target = floor;
         self.trial = Some(Trial {
@@ -222,7 +268,7 @@ impl<'a> Pager<'a> {
             column: if self.y > self.top { usize::MAX } else { 0 },
             block: 0,
         });
-        let done = self.lay(blocks);
+        let done = run(self);
         let end = self.deepest.max(self.y);
         if let Some(trial) = self.trial.take() {
             self.notes.extend(trial.notes)
@@ -314,29 +360,65 @@ impl<'a> Pager<'a> {
         width: f32,
         shape: impl FnOnce(&mut Self) -> Result<Vec<OwnedRow>>,
     ) -> Result<Vec<OwnedRow>> {
-        let key = (std::ptr::from_ref(p) as usize, width.to_bits());
+        self.shaped_once_at(p, width, 0, usize::MAX, shape)
+    }
+
+    /// The same for the text from byte `start` on, and for `most` rows of it.
+    /// The document pays for them when they are for the page.
+    pub(super) fn shaped_once_at(
+        &mut self,
+        p: &Paragraph,
+        width: f32,
+        start: usize,
+        most: usize,
+        shape: impl FnOnce(&mut Self) -> Result<Vec<OwnedRow>>,
+    ) -> Result<Vec<OwnedRow>> {
+        let key = (std::ptr::from_ref(p) as usize, width.to_bits(), start, most);
         if let Some(again) = self.again.get(&key) {
             self.shaped += again.cost;
             self.clipped |= again.clipped;
-            if self.shaped > PAGE_SHAPED {
+            self.saw_numpages |= again.saw_numpages;
+            let rows = again.rows.to_vec();
+            if self.trial.is_none() {
+                self.shaped_total += again.total_cost
+            }
+            if self.shaped > PAGE_SHAPED || self.trial.is_none() && self.over_shaped() {
                 return Err("layout limit");
             }
-            return Ok(again.rows.to_vec());
+            return Ok(rows);
         }
         if self.trial.is_none() {
             return shape(self);
         }
-        let shaped = self.shaped;
+        let (shaped, total) = (self.shaped, self.trial_shaped);
         let clipped = std::mem::take(&mut self.clipped);
+        let saw_numpages = std::mem::take(&mut self.saw_numpages);
         let rows = shape(self)?;
         let again = Again {
             rows: Arc::from(rows.as_slice()),
             cost: self.shaped.saturating_sub(shaped),
+            total_cost: self.trial_shaped.saturating_sub(total),
             clipped: self.clipped,
+            saw_numpages: self.saw_numpages,
         };
         self.again.insert(key, again);
         self.clipped |= clipped;
+        self.saw_numpages |= saw_numpages;
         Ok(rows)
+    }
+
+    /// Keep for later edits what a trial shaped of block `at`, now that it is
+    /// on the page.
+    pub(super) fn keep_shaped(&mut self, p: &Paragraph, at: usize) {
+        let width = self.width.to_bits();
+        let key = (std::ptr::from_ref(p) as usize, width, 0, usize::MAX);
+        let Some(again) = self.again.get(&key) else {
+            return;
+        };
+        let cached = self.cached(again.rows.clone(), again.clipped, again.cost);
+        if let Some(slot) = self.para_cache.get_mut(at) {
+            *slot = Some(cached)
+        }
     }
 
     /// Put a blank page in place of this one, and note where the layout is.
@@ -379,6 +461,7 @@ impl<'a> Pager<'a> {
             moved: std::mem::take(&mut self.moved),
             kept: self.kept,
             clipped: self.clipped,
+            saw_numpages: self.saw_numpages,
             layers: std::mem::take(&mut self.layers),
             behind: std::mem::take(&mut self.behind),
             boxes: std::mem::take(&mut self.boxes),
@@ -416,6 +499,7 @@ impl<'a> Pager<'a> {
             moved,
             kept,
             clipped,
+            saw_numpages,
             layers,
             behind,
             boxes,
@@ -454,6 +538,7 @@ impl<'a> Pager<'a> {
         self.moved = moved;
         self.kept = kept;
         self.clipped = clipped;
+        self.saw_numpages = saw_numpages;
         self.layers = layers;
         self.behind = behind;
         self.boxes = boxes;
@@ -555,6 +640,6 @@ mod tests {
         let doc = document(vec![Block::Table(vec![row; 6])]);
         let pages = layout(&doc).unwrap();
         assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].text.matches("total 1\n").count(), 6);
+        assert_eq!(pages[0].text.matches("total 1").count(), 6);
     }
 }

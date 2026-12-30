@@ -20,9 +20,9 @@ pub(crate) fn part_path(dir: &str, target: &str) -> String {
 const MB: usize = 1024 * 1024;
 /// The most bytes of one part.
 pub(crate) const ENTRY: usize = 24 * MB;
-/// Nodes in one parsed part. Thirty thousand paragraphs with a hundred nodes
+/// Nodes in one parsed part. Twenty thousand paragraphs with a hundred nodes
 /// each stay below this. The memory they take is bounded by [`MAIN`].
-const NODES: usize = 3_000_000;
+const NODES: usize = 2_400_000;
 /// The most bytes of a file that is read as text and not as a package.
 pub(crate) const INPUT: usize = 56 * MB;
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
@@ -137,9 +137,9 @@ pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
 /// The most estimated memory for a part that is parsed, read and dropped on
 /// its own: a header, the notes, the comments, a relationship part.
 pub const PART: usize = 16 * MB;
-/// Estimated memory for the main document part: a full [`ENTRY`] of the markup
-/// Word writes, which has a node or an attribute for every ten bytes or so.
-pub const MAIN: usize = 240 * MB;
+/// Estimated memory for the main document part: as many nodes as it may have
+/// of the markup Word writes, or fewer with more attributes.
+pub const MAIN: usize = 176 * MB;
 /// Estimated memory for every parsed part alive at one time: the main part,
 /// the parts that stay parsed beside it (styles, settings, numbering and its
 /// relationships), and the one part being read on its own.
@@ -147,6 +147,9 @@ pub const SHARED: usize = MAIN + 16 * MB;
 /// The share of [`SHARED`] kept back for the part being read on its own, so
 /// that a large body and large styles cannot leave nothing for the notes.
 pub const RESERVE: usize = 8 * MB;
+/// Estimated memory for all the parts that stay parsed beside the main one. A
+/// small body does not leave them what it did not take.
+pub const AUX: usize = 32 * MB;
 
 /// Bound the DOM without dropping the entire body. Close open elements at a token
 /// boundary, and keep the normal strict XML parser for the retained prefix.
