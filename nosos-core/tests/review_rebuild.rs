@@ -113,7 +113,7 @@ fn with_parts(bytes: &[u8], changes: &[(&str, String)]) -> Vec<u8> {
         let mut file = zip.by_index(i).unwrap();
         let mut text = String::new();
         file.read_to_string(&mut text).unwrap();
-        files.push((file.name().to_owned(), text));
+        files.push((file.name().unwrap().into_owned(), text));
     }
     for (name, text) in changes {
         files.retain(|(old, _)| old != name);
@@ -212,6 +212,7 @@ fn open_document_review_becomes_native_word_review() {
 #[test]
 fn threads_authors_and_status_go_to_the_word_comment_parts() {
     let saved = write_docx(&parse(&reviewed_odt()).unwrap()).unwrap();
+    keep("threads-from-odt", &saved);
     let notes = part(&saved, "word/comments.xml");
     assert!(notes.contains(r#"w:author="Omar""#) && notes.contains("w14:paraId="));
     assert!(notes.contains("جواب"));
@@ -245,6 +246,7 @@ fn threads_authors_and_status_go_to_the_word_comment_parts() {
 #[test]
 fn foreign_notes_get_parts_with_separators_in_schema_order() {
     let saved = write_docx(&parse(&reviewed_odt()).unwrap()).unwrap();
+    keep("foreign-notes", &saved);
     for (kind, text) in [("footnote", "Foot text"), ("endnote", "End text")] {
         let xml = part(&saved, &format!("word/{kind}s.xml"));
         let tree = roxmltree::Document::parse(&xml).unwrap();
@@ -444,6 +446,7 @@ fn an_edit_of_a_word_file_leaves_its_review_parts_as_they_were() {
     edit.insert_text(DocPos::new(2, 0), "Now ", None, false)
         .unwrap();
     let saved = write_docx(edit.document()).unwrap();
+    keep("edited-word-review", &saved);
     for name in [
         "word/comments.xml",
         "word/commentsExtended.xml",
@@ -1016,4 +1019,368 @@ fn a_mixed_arabic_and_english_text_keeps_all_of_its_review() {
     keep("mixed-back", &back);
     check(&back);
     assert!(part(&back, "word/document.xml").contains('※'));
+}
+
+/// The names in a package, which are all different.
+fn names(bytes: &[u8]) -> Vec<String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let all: Vec<String> = (0..zip.len())
+        .map(|i| {
+            let file = zip.by_index(i).unwrap();
+            file.name().unwrap().into_owned()
+        })
+        .collect();
+    let mut different: Vec<_> = all.iter().map(|n| n.to_ascii_lowercase()).collect();
+    different.sort();
+    different.dedup();
+    assert_eq!(different.len(), all.len(), "{all:?}");
+    all
+}
+const NAMES: &str = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+const XLINK: &str = "http://www.w3.org/1999/xlink";
+const SHARED: &str = "Pictures/shared.svg";
+const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+
+fn frame(inner: &str) -> String {
+    format!(
+        r#"<draw:frame {NAMES} text:anchor-type="as-char" svg:width="2in" svg:height="1in">{inner}</draw:frame>"#
+    )
+}
+/// OpenDocument text with these files in its package. A folder has a type only.
+fn packed_odt(body: &str, files: &[(&str, &str, String)]) -> Vec<u8> {
+    let source = odt("", body);
+    let entries: String = files
+        .iter()
+        .map(|(name, mime, _)| {
+            format!(
+                r#"<manifest:file-entry manifest:full-path="{name}" manifest:media-type="{mime}"/>"#
+            )
+        })
+        .collect();
+    let manifest = part(&source, "META-INF/manifest.xml").replace(
+        "</manifest:manifest>",
+        &format!("{entries}</manifest:manifest>"),
+    );
+    let mut parts = vec![("META-INF/manifest.xml", manifest)];
+    let real = files.iter().filter(|(name, ..)| !name.ends_with('/'));
+    parts.extend(real.map(|(name, _, text)| (*name, text.clone())));
+    with_parts(&source, &parts)
+}
+fn chart_object(inner: &str) -> String {
+    format!(
+        r#"<office:document-content {ODT} {NAMES}><office:scripts/><office:body><office:chart>{inner}</office:chart></office:body></office:document-content>"#
+    )
+}
+/// What each frame has: the link of its object, and the one of its picture.
+fn frames(bytes: &[u8]) -> Vec<(Option<String>, Option<String>)> {
+    let xml = part(bytes, "content.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let all = tree
+        .descendants()
+        .filter(|n| n.has_tag_name((DRAW, "frame")));
+    all.map(|n| {
+        let link = |name: &str| {
+            let own = n.children().find(|c| c.has_tag_name((DRAW, name)))?;
+            own.attribute((XLINK, "href")).map(str::to_owned)
+        };
+        (link("object"), link("image"))
+    })
+    .collect()
+}
+
+#[test]
+fn an_edit_that_needs_a_new_open_document_file_is_assessed_as_one() {
+    let bytes = charted_odt(r#"<draw:object-ole xlink:href="./Object 1"/>"#);
+    let doc = parse(&bytes).unwrap();
+    assert!(doc.odt_origin.is_some() && doc.undrawn);
+    let found = assess_save(&doc, DocumentFormat::OpenDocument);
+    assert_eq!(found.route, SaveRoute::Patch);
+    assert_eq!((found.issues.as_slice(), found.refusal()), (&[][..], None));
+    assert!(write_odt(&doc).is_ok());
+    let flat = assess_save(&doc, DocumentFormat::FlatOpenDocument);
+    assert_ne!(flat.route, SaveRoute::Patch);
+
+    // Words that change still fit the file. A new paragraph does not.
+    let mut edit = EditSession::from_document(doc);
+    edit.set_tracking(false).unwrap();
+    edit.insert_text(DocPos::new(1, 0), "Now ", None, false)
+        .unwrap();
+    let found = assess_save(edit.document(), DocumentFormat::OpenDocument);
+    assert_eq!((found.route, found.refusal()), (SaveRoute::Patch, None));
+    assert!(write_odt(edit.document()).is_ok());
+    edit.split_paragraph(DocPos::new(1, 3)).unwrap();
+    let doc = edit.document();
+    assert!(doc.odt_origin.is_some());
+    let found = assess_save(doc, DocumentFormat::OpenDocument);
+    assert_eq!(found.route, SaveRoute::Rebuild);
+    assert!(found.issues.contains(&SaveIssue::UndrawnObjects));
+    assert!(found.refusal().is_some());
+    assert_eq!(found.refusal(), write_odt(doc).err());
+    let flat = assess_save(doc, DocumentFormat::FlatOpenDocument);
+    assert_ne!(flat.route, SaveRoute::Patch);
+}
+
+#[test]
+fn objects_with_the_same_preview_as_a_picture_stay_apart() {
+    let image = format!(r#"<draw:image xlink:href="{SHARED}"/>"#);
+    let object = |n: u8| {
+        let link = format!(r#"<draw:object xlink:href="./Object {n}"/>"#);
+        frame(&(link + &image))
+    };
+    let body = format!(
+        "<text:p>Picture {}</text:p><text:p>First {}</text:p><text:p>Second {}</text:p>",
+        frame(&image),
+        object(1),
+        object(2)
+    );
+    let kind = "application/vnd.oasis.opendocument.chart";
+    let mut source = packed_odt(
+        &body,
+        &[
+            (SHARED, "image/svg+xml", SVG.into()),
+            ("Object 1/", kind, String::new()),
+            ("Object 1/content.xml", "text/xml", chart_object("")),
+            ("Object 2/", kind, String::new()),
+            ("Object 2/content.xml", "text/xml", chart_object("")),
+        ],
+    );
+    let links = |bytes: &[u8]| -> Vec<_> { frames(bytes).into_iter().map(|f| f.0).collect() };
+    let (one, two) = (Some("./Object 1".to_owned()), Some("./Object 2".to_owned()));
+    for _ in 0..2 {
+        let doc = alone(&source);
+        let found = assess_save(&doc, DocumentFormat::OpenDocument);
+        assert_eq!((found.issues, found.preserved_objects), (vec![], 2));
+        let saved = write_odt(&doc).unwrap();
+        let xml = part(&saved, "content.xml");
+        assert_eq!(xml.matches("./Object 1").count(), 1, "{xml}");
+        assert_eq!(xml.matches("./Object 2").count(), 1, "{xml}");
+        assert_eq!(links(&saved), [None, one.clone(), two.clone()], "{xml}");
+        for (_, picture) in frames(&saved) {
+            assert_eq!(part(&saved, &picture.unwrap()), SVG);
+        }
+        source = saved
+    }
+    // The user takes one of the objects out. The others stay where they are.
+    for (gone, left) in [(1, two), (2, one)] {
+        let mut doc = alone(&source);
+        doc.track_changes = false;
+        let mut edit = EditSession::from_document(doc);
+        let at = edit.paragraph_text(gone).unwrap().find('\u{fffc}').unwrap();
+        edit.remove_picture((gone, None), at).unwrap();
+        let found = assess_save(edit.document(), DocumentFormat::OpenDocument);
+        assert_eq!((found.issues, found.preserved_objects), (vec![], 1));
+        let saved = write_odt(edit.document()).unwrap();
+        assert_eq!(links(&saved), [None, left]);
+        let object = format!("Object {gone}/content.xml");
+        assert!(!names(&saved).contains(&object));
+    }
+}
+
+/// A Word file with charts that each have these links, and these other parts.
+fn many_charts(count: usize, links: &str, more: &[(&str, String)]) -> Vec<u8> {
+    let (mut body, mut rels, mut types) = (String::new(), String::new(), String::new());
+    let mut parts: Vec<(String, String)> = vec![];
+    for n in 1..=count {
+        let drawn = drawn_chart(n).replace("rIdChart", &format!("rIdChart{n}"));
+        body.push_str(&format!("<w:p>{drawn}</w:p>"));
+        rels.push_str(&format!(
+            r#"<Relationship Id="rIdChart{n}" Type="{REL}/chart" Target="charts/chart{n}.xml"/>"#
+        ));
+        if n > 1 {
+            types.push_str(&format!(r#"<Override PartName="/word/charts/chart{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#));
+        }
+        parts.push((format!("word/charts/chart{n}.xml"), chart_part()));
+        parts.push((
+            format!("word/charts/_rels/chart{n}.xml.rels"),
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{links}</Relationships>"#
+            ),
+        ));
+    }
+    let source = linked(&body, &rels);
+    let all = part(&source, "[Content_Types].xml").replace("</Types>", &format!("{types}</Types>"));
+    let mut changes: Vec<(&str, String)> = vec![("[Content_Types].xml", all)];
+    changes.extend(
+        parts
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.clone())),
+    );
+    changes.extend(more.iter().cloned());
+    with_parts(&source, &changes)
+}
+const CHART_STYLE: &str = "http://schemas.microsoft.com/office/2011/relationships/chartStyle";
+
+#[test]
+fn objects_pay_once_for_a_part_they_share() {
+    let link = format!(r#"<Relationship Id="rId1" Type="{CHART_STYLE}" Target="style1.xml"/>"#);
+    // Two copies of it would be more than all objects can have.
+    let style = format!("<style>{}</style>", "style ".repeat(10 * 1024 * 1024 / 6));
+    let doc = alone(&many_charts(
+        2,
+        &link,
+        &[("word/charts/style1.xml", style.clone())],
+    ));
+    let found = assess_save(&doc, DocumentFormat::Word);
+    assert_eq!((found.issues, found.preserved_objects), (vec![], 2));
+    let saved = write_docx(&doc).unwrap();
+    assert!(part(&saved, "word/charts/style1.xml") == style);
+    let styles = names(&saved);
+    let styles = styles.iter().filter(|n| n.contains("charts/style"));
+    assert_eq!(styles.count(), 1);
+}
+
+#[test]
+fn what_the_links_of_objects_say_counts_too() {
+    let long = "r".repeat(6 * 1024 * 1024);
+    let link = format!(r#"<Relationship Id="{long}" Type="{CHART_STYLE}" Target="style1.xml"/>"#);
+    let doc = alone(&many_charts(
+        3,
+        &link,
+        &[("word/charts/style1.xml", "<style/>".into())],
+    ));
+    let found = assess_save(&doc, DocumentFormat::Word);
+    assert_eq!(found.issues, [SaveIssue::UndrawnObjects]);
+    assert_eq!(found.refusal(), write_docx(&doc).err());
+}
+
+#[test]
+fn an_object_takes_the_pictures_it_uses_and_nothing_else() {
+    let kind = "application/vnd.oasis.opendocument.chart";
+    let with = |inner: &str| {
+        let body = format!(
+            "<text:p>Before {}</text:p>",
+            frame(r#"<draw:object xlink:href="./Object 1"/>"#)
+        );
+        packed_odt(
+            &body,
+            &[
+                ("Object 1/", kind, String::new()),
+                ("Object 1/content.xml", "text/xml", chart_object(inner)),
+                ("Pictures/bg.png", "image/png", "<picture/>".into()),
+            ],
+        )
+    };
+    let fill = |link: &str| format!(r#"<draw:fill-image xlink:href="{link}"/>"#);
+    let doc = alone(&with(&fill("../Pictures/bg.png")));
+    let found = assess_save(&doc, DocumentFormat::OpenDocument);
+    assert_eq!((found.issues, found.preserved_objects), (vec![], 1));
+    let saved = write_odt(&doc).unwrap();
+    assert_eq!(part(&saved, "Pictures/bg.png"), "<picture/>");
+    let manifest = part(&saved, "META-INF/manifest.xml");
+    let entry = r#"manifest:full-path="Pictures/bg.png" manifest:media-type="image/png""#;
+    assert_eq!(manifest.matches(entry).count(), 1, "{manifest}");
+
+    for inner in [
+        fill("https://example.org/x"),
+        fill("../Pictures/missing.png"),
+        fill("../../bg.png"),
+        fill("../styles.xml"),
+        fill("missing.png"),
+        "<office:script/>".to_owned(),
+        "<office:event-listeners/>".to_owned(),
+        r#"<draw:object-ole xlink:href="content.xml"/>"#.to_owned(),
+    ] {
+        let doc = alone(&with(&inner));
+        let found = assess_save(&doc, DocumentFormat::OpenDocument);
+        assert_eq!(found.issues, [SaveIssue::UndrawnObjects], "{inner}");
+        assert!(found.refusal().is_some(), "{inner}");
+        assert_eq!(found.refusal(), write_odt(&doc).err(), "{inner}");
+    }
+}
+
+fn cited_odt(mark: &str) -> Vec<u8> {
+    let note = format!(
+        r#"<text:note text:id="ftn1" text:note-class="footnote"><text:note-citation text:label="{mark}">{mark}</text:note-citation><text:note-body><text:p>Words</text:p></text:note-body></text:note>"#
+    );
+    odt("", &format!("<text:p>Cited{note} text</text:p>"))
+}
+fn cited_word(mark: &str) -> Vec<u8> {
+    let source = word(&format!(
+        r#"<w:p><w:r><w:t>Cited</w:t></w:r><w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>{mark}</w:t></w:r><w:r><w:t xml:space="preserve"> text</w:t></w:r></w:p>"#
+    ));
+    let notes = part(&source, "word/footnotes.xml");
+    let notes = notes.replace("<w:footnoteRef/>", &format!("<w:t>{mark}</w:t>"));
+    with_parts(&source, &[("word/footnotes.xml", notes)])
+}
+
+#[test]
+fn a_long_mark_of_a_note_is_whole_or_refused() {
+    let long = "mark".repeat(20);
+    for (name, source) in [("odt", cited_odt(&long)), ("word", cited_word(&long))] {
+        let doc = alone(&source);
+        assert_eq!(citations(&write_odt(&doc).unwrap()), [long.as_str()]);
+        let saved = write_docx(&doc).unwrap();
+        keep(&format!("long-citation-{name}"), &saved);
+        let xml = part(&saved, "word/document.xml");
+        assert!(xml.contains(r#"w:customMarkFollows="1""#), "{xml}");
+        assert_eq!(said(&xml, (W, "p"))[0], format!("Cited{long} text"));
+        let again = write_odt(&alone(&saved)).unwrap();
+        assert_eq!(citations(&again), [long.as_str()]);
+    }
+    let most = "m".repeat(1024);
+    for source in [cited_odt(&most), cited_word(&most)] {
+        let saved = write_odt(&alone(&source)).unwrap();
+        assert_eq!(citations(&saved), [most.as_str()]);
+    }
+    let over = "m".repeat(1025);
+    for source in [cited_odt(&over), cited_word(&over)] {
+        let doc = alone(&source);
+        for (format, saved) in [
+            (DocumentFormat::Word, write_docx(&doc)),
+            (DocumentFormat::OpenDocument, write_odt(&doc)),
+        ] {
+            let found = assess_save(&doc, format);
+            assert_eq!(found.issues, [SaveIssue::CommentsAndNotes]);
+            assert_eq!(found.refusal(), saved.err());
+        }
+    }
+}
+
+#[test]
+fn a_chart_keeps_its_part_beside_one_the_new_file_has() {
+    let theme =
+        r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#;
+    let styles = format!(r#"<w:styles xmlns:w="{W}"/>"#);
+    for (kind, target, text) in [
+        ("themeOverride", "theme/theme1.xml", theme.to_owned()),
+        ("styles", "styles.xml", styles),
+    ] {
+        let link = format!(r#"<Relationship Id="rId1" Type="{REL}/{kind}" Target="../{target}"/>"#);
+        let name = format!("word/{target}");
+        let mut source = many_charts(1, &link, &[(name.as_str(), text.clone())]);
+        if kind == "themeOverride" {
+            let types = part(&source, "[Content_Types].xml").replace("</Types>", r#"<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.themeOverride+xml"/></Types>"#);
+            source = with_parts(&source, &[("[Content_Types].xml", types)]);
+        }
+        let doc = alone(&source);
+        let found = assess_save(&doc, DocumentFormat::Word);
+        assert_eq!((found.issues, found.preserved_objects), (vec![], 1));
+        let saved = write_docx(&doc).unwrap();
+        // A chart may not have a link to styles, so the Open XML SDK does not
+        // get that one.
+        if kind == "themeOverride" {
+            keep("chart-shared-core", &saved);
+        }
+        let all = names(&saved);
+        let types = part(&saved, "[Content_Types].xml");
+        let tree = roxmltree::Document::parse(&types).unwrap();
+        let mut said: Vec<_> = tree
+            .descendants()
+            .filter_map(|n| n.attribute("PartName"))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let count = said.len();
+        said.sort();
+        said.dedup();
+        assert_eq!(said.len(), count, "{types}");
+        // The link of the chart leads to its own part, which is as it was.
+        let rels = part(&saved, "word/charts/_rels/chart1.xml.rels");
+        let tree = roxmltree::Document::parse(&rels).unwrap();
+        let link = tree.descendants().find_map(|n| n.attribute("Target"));
+        let link = link.unwrap().trim_start_matches('/').to_owned();
+        assert!(all.contains(&link), "{link}");
+        assert_eq!(part(&saved, &link), text);
+        assert!(part(&saved, "word/styles.xml").contains("Heading1"));
+    }
 }
