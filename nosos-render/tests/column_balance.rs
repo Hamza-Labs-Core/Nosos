@@ -4,9 +4,9 @@
 #![cfg(feature = "bundled-fonts")]
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession},
-    layout, layout_for_editing, Block, Cell, Document, DocumentLayout, Graphic, GraphicPlacement,
-    Item, Page, PageField, Paragraph, PathCommand, Picture, Run, TextLine, TruncationKind,
-    VectorPath,
+    layout, layout_for_editing, parse, Block, Cell, Document, DocumentLayout, Graphic,
+    GraphicPlacement, Item, Page, PageField, Paragraph, PathCommand, Picture, Run, TextLine,
+    TruncationKind, VectorPath,
 };
 
 /// One line of the default text, with room for rounding.
@@ -1006,6 +1006,266 @@ fn a_note_that_goes_to_the_next_page_has_the_number_of_it() {
             assert!(!nine.contains("note page"), "{label}");
             assert_eq!(ten.matches("marked*").count(), 1, "{label}");
             assert_eq!(ten.matches("note page 10 n0y").count(), 1, "{label}");
+        }
+    }
+}
+
+/// A cell with a table in it and a line under that. Each inner cell has its
+/// paragraphs, and each inner column its width in points.
+fn nested(rows: Vec<Vec<Vec<Paragraph>>>, widths: &[u32]) -> Cell {
+    let grid = |widths: &[u32]| {
+        let columns = widths.iter().map(|w| w * 20);
+        let columns: String = columns
+            .map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#))
+            .collect();
+        format!(
+            r#"<w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{columns}</w:tblGrid>"#
+        )
+    };
+    let place = "<w:p><w:r><w:t>a</w:t></w:r></w:p>";
+    let inner: String = rows
+        .iter()
+        .map(|row| {
+            let cells: String = row
+                .iter()
+                .map(|cell| format!("<w:tc>{}</w:tc>", place.repeat(cell.len())))
+                .collect();
+            format!("<w:tr>{cells}</w:tr>")
+        })
+        .collect();
+    let xml = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>{}<w:tr><w:tc><w:tbl>{}{inner}</w:tbl>{place}</w:tc></w:tr></w:tbl><w:p/></w:body></w:document>"#,
+        grid(&[450]),
+        grid(widths)
+    );
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(xml.as_bytes()).unwrap();
+    let doc = parse(&zip.finish().unwrap().into_inner()).unwrap();
+    let table = doc.blocks.into_iter().find_map(|b| match b {
+        Block::Table(rows) => Some(rows),
+        _ => None,
+    });
+    let mut cell = table.expect("the table").remove(0).remove(0);
+    let mut texts: Vec<_> = rows.into_iter().flatten().flatten().collect();
+    texts.push(paragraph("tail"));
+    assert_eq!(cell.paragraphs.len(), texts.len());
+    for (p, text) in cell.paragraphs.iter_mut().zip(texts) {
+        p.runs = text.runs
+    }
+    cell
+}
+
+/// None of the row is drawn before it goes on, and there its number needs a
+/// line more than it did.
+#[test]
+fn an_inner_table_that_goes_to_page_ten_whole_keeps_all_of_its_lines() {
+    let mut longer = 0;
+    for width in (44..=66).step_by(2) {
+        let table = || {
+            let mut numbered = paragraph("word p");
+            numbered.runs.push(page_number());
+            let row = vec![vec![numbered], vec![paragraph("beta")]];
+            Block::Table(vec![vec![nested(vec![row], &[width, 100])]])
+        };
+        let starts = |page: &Page, with: &str| {
+            let mut lines = page.lines.iter();
+            lines.any(|l| shown(page, l).starts_with(with))
+        };
+        let on_nine = layout(&from_page_nine(vec![table()], 1)).unwrap();
+        assert!(bare(&on_nine[8].text).contains("p9"), "{width}");
+
+        let mut blocks = lines(47);
+        blocks.push(table());
+        let pages = layout(&from_page_nine(blocks, 1)).unwrap();
+        assert_eq!(pages.len(), 10, "{width}");
+        assert!(!pages[8].text.contains("word"), "{width}");
+        let ten = bare(&pages[9].text);
+        for name in ["word", "p10", "beta", "tail", "BELOW"] {
+            assert_eq!(ten.matches(name).count(), 1, "{width}: {name} in {ten}");
+        }
+        longer += usize::from(starts(&pages[9], "p10") && !starts(&on_nine[8], "p9"));
+    }
+    assert!(longer > 0, "no width where only the longer number wraps");
+}
+
+/// One cell is at its end on page nine, one is within a paragraph and one goes
+/// from paragraph to paragraph.
+#[test]
+fn an_inner_table_row_of_two_pages_goes_on_after_page_nine_where_it_stopped() {
+    const NUMBERS: usize = 60;
+    for lines_above in 0..6 {
+        let mut numbered = paragraph("");
+        for i in 0..NUMBERS {
+            numbered.runs.push(run(&(words(i * 4..i * 4 + 4) + "p")));
+            numbered.runs.push(page_number());
+            numbered.runs.push(run(" "));
+        }
+        let named = |from: usize, to: usize, a: char, b: char| {
+            let text: String = (from..to).map(|i| format!("{a}{i}{b} ")).collect();
+            paragraph(&text)
+        };
+        let short = named(0, 10, 'b', 'y');
+        let many = (0..12).map(|i| named(i * 30, i * 30 + 30, 'c', 'z'));
+        let rows = vec![
+            vec![vec![numbered], vec![short], many.collect()],
+            vec![
+                vec![paragraph("second")],
+                vec![paragraph("")],
+                vec![paragraph("")],
+            ],
+        ];
+        let mut blocks = lines(lines_above);
+        blocks.push(Block::Table(vec![vec![nested(rows, &[140, 140, 140])]]));
+        let pages = layout(&from_page_nine(blocks, 1)).unwrap();
+        let label = format!("{lines_above} lines above");
+        assert!(pages.len() >= 10, "{label}");
+        let texts: Vec<_> = pages[8..].iter().map(|p| bare(&p.text)).collect();
+        assert!(
+            texts[0].contains("c0z") && texts[0].contains("b9y"),
+            "{label}"
+        );
+        assert!(
+            !texts[0].contains("c359z") && !texts[0].contains("w239x"),
+            "{label}"
+        );
+        let all = texts.concat();
+        let expected = (0..NUMBERS * 4)
+            .map(|i| format!("w{i}x"))
+            .chain((0..10).map(|i| format!("b{i}y")))
+            .chain((0..360).map(|i| format!("c{i}z")))
+            .chain(["second", "tail", "BELOW"].map(String::from));
+        for name in expected {
+            assert_eq!(all.matches(&name).count(), 1, "{label}: {name}");
+        }
+        // Nothing else there has the letter p.
+        let mut numbers = 0;
+        for (i, text) in texts.iter().enumerate() {
+            let found = text.matches('p').count();
+            let right = text.matches(&format!("p{}", i + 9)).count();
+            assert_eq!(found, right, "{label}, page {}", i + 9);
+            numbers += found;
+        }
+        assert_eq!(numbers, NUMBERS, "{label}");
+    }
+}
+
+/// Only the second line of the row refers to the note.
+#[test]
+fn a_row_that_is_kept_whole_goes_on_with_the_notes_of_all_its_lines() {
+    for count in [1u16, 2] {
+        for inner in [false, true] {
+            for above in 42..=45 {
+                let mut kept = paragraph("K0\nK1");
+                kept.runs.push(mark("f1"));
+                let mut first = if inner {
+                    nested(vec![vec![vec![kept]]], &[180])
+                } else {
+                    let mut plain = cell("");
+                    plain.paragraphs = vec![kept];
+                    plain
+                };
+                first.origin.keep = true;
+                let mut blocks = lines(above);
+                blocks.push(Block::Table(vec![vec![first]]));
+                blocks.extend(lines(80));
+                let mut doc = columns(blocks, count, &[], false);
+                doc.footnotes.push(note("f1", 90));
+                let pages = layout(&doc).unwrap();
+                let label = format!("{count} columns, inner: {inner}, {above} lines above");
+                let page = &pages[2 - usize::from(count)];
+                let text = bare(&page.text);
+                for name in ["K0", "K1*", "n0y", "n89y"] {
+                    assert_eq!(text.matches(name).count(), 1, "{label}: {name}");
+                    let all = bare(&all_text(&pages));
+                    assert_eq!(all.matches(name).count(), 1, "{label}: {name}");
+                }
+                let mut at = page
+                    .lines
+                    .iter()
+                    .filter(|l| shown(page, l).starts_with('K'));
+                assert!(at.all(|l| l.column.0 + 1 == usize::from(count)), "{label}");
+            }
+        }
+    }
+}
+
+/// No page holds the row and its note, so the row is divided after all.
+#[test]
+fn a_kept_row_with_a_note_that_no_page_holds_with_it_is_still_laid_out() {
+    for count in [1u16, 2] {
+        let text: Vec<_> = (0..30).map(|i| format!("K{i}z")).collect();
+        let mut kept = noted_cell(&text.join("\n"), "f1");
+        kept.origin.keep = true;
+        let mut blocks = lines(10);
+        blocks.push(Block::Table(vec![vec![kept]]));
+        blocks.extend(lines(5));
+        let mut doc = columns(blocks, count, &[], false);
+        doc.footnotes.push(note("f1", 900));
+        let pages = layout(&doc).unwrap();
+        assert!(pages.len() <= 6, "{count} columns: {} pages", pages.len());
+        let all = bare(&all_text(&pages));
+        for name in text.iter().map(String::as_str).chain(["n0y", "BELOW"]) {
+            assert_eq!(all.matches(name).count(), 1, "{count} columns: {name}");
+        }
+        for page in &pages {
+            let text = bare(&page.text);
+            assert_eq!(text.contains("K29z*"), text.contains("n0y"), "{count}");
+        }
+    }
+}
+
+#[test]
+fn notes_of_an_inner_table_are_at_the_foot_of_the_page_of_their_line() {
+    let short = |id: &str, text: &str| {
+        let mut short = paragraph(text);
+        short.format.note = Some(id.into());
+        short
+    };
+    for above in [0, 5, 40, 41, 42, 43, 44, 45, 46] {
+        let mut long = paragraph("A0");
+        long.runs.push(mark("f1"));
+        long.runs.push(run("\nA1"));
+        long.runs.push(mark("f2"));
+        for i in 2..60 {
+            long.runs.push(run(&format!("\nA{i}")));
+            if i == 50 {
+                long.runs.push(mark("f3"))
+            }
+        }
+        let row = vec![vec![long], vec![paragraph("B0")]];
+        let mut blocks = lines(above);
+        blocks.push(Block::Table(vec![vec![nested(vec![row], &[200, 200])]]));
+        blocks.extend(lines(80));
+        let mut doc = columns(blocks, 1, &[], false);
+        doc.footnotes = vec![
+            short("f1", "m0y m1y"),
+            note("f2", 30),
+            short("f3", "q0y q1y"),
+        ];
+        let pages = layout(&doc).unwrap();
+        let label = format!("{above} lines above");
+        let all = bare(&all_text(&pages));
+        for (line, note) in [("A0*", "m0ym1y"), ("A1*", "n0yn1y"), ("A50*", "q0yq1y")] {
+            assert_eq!(all.matches(line).count(), 1, "{label}: {line}");
+            assert_eq!(all.matches(note).count(), 1, "{label}: {note}");
+            for page in &pages {
+                let text = bare(&page.text);
+                assert_eq!(text.contains(line), text.contains(note), "{label}: {line}");
+            }
+        }
+        for page in &pages {
+            let is_note = |l: &&TextLine| shown(page, l).starts_with(['m', 'n', 'q']);
+            let (notes, body): (Vec<_>, Vec<_>) = page.lines.iter().partition(is_note);
+            let top = notes.iter().map(|l| l.bounds.y).fold(f32::MAX, f32::min);
+            assert!(top > page.height * 0.7, "{label}: a note at {top}");
+            for l in body {
+                assert!(l.bounds.y + l.bounds.h <= top + 0.5, "{label}");
+            }
         }
     }
 }
