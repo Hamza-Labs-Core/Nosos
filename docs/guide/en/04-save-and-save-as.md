@@ -106,7 +106,7 @@ The copy that Nosos keeps for a crash is made in the same way. If you restore on
 
 Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>. Press <kbd>Tab</kbd> to reach the file type list, use the arrow keys to choose **Rich Text Format**, **Word template** or **Word macro-enabled template**, then enter a name and press <kbd>Enter</kbd>. You can also type the extension in the file name field.
 
-- Use .rtf for formatted paragraphs, numbered and bulleted lists, simple tables and PNG or JPEG pictures. Nosos writes Arabic as Unicode. Keep a Word copy for macros, headers, fields and complex layouts. Saving as RTF rewrites the body and can discard unsupported content.
+- Use .rtf for formatted paragraphs, numbered and bulleted lists, simple tables and PNG or JPEG pictures. Nosos writes Arabic as Unicode. An RTF file has no place for headers, fields, notes, comments, tracked changes, drawings, equations and some other things. If your document has any of them, a box names them before anything is written. **Cancel** leaves every file as it was, and **Save anyway** writes the file without them. Keep a Word copy of such a document. For an open `.rtf` file, Nosos asks again only when there is something else to lose.
 - Use .dotx for a template without macros or .dotm to keep a VBA project. To update a template, open it, edit the new document and use Save As to select the original template and confirm replacement. Choose a different name to keep both.
 
 ## Save an OpenDocument file as Word

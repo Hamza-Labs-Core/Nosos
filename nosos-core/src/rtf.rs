@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Rich Text Format interchange. Control words are ASCII even in legacy files.
 use crate::*;
+mod losses;
+pub use losses::{rtf_losses, RtfLoss};
 use std::{collections::BTreeMap, fmt::Write as _};
 const CP1252: [char; 128] = [
     '\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
@@ -791,6 +793,7 @@ impl Writer {
 }
 
 /// Serialize editable body content using Unicode RTF with ANSI fallbacks.
+/// What that leaves out of `doc` is what [`rtf_losses`] says.
 pub fn write(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");

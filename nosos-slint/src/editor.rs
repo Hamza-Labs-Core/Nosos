@@ -65,6 +65,7 @@ mod pictures;
 mod replace;
 mod research;
 mod review;
+mod rtf_loss;
 mod ruler;
 mod security;
 mod selection;
@@ -341,6 +342,10 @@ pub struct EditorController {
     unwritten: Option<&'static str>,
     /// The copy that is offered then, or that was restored.
     copy: Option<PlainCopy>,
+    /// An RTF file that waits for an answer: it would not keep everything.
+    rtf_ask: Option<rtf_loss::Ask>,
+    /// The answer to it, for the file it was about.
+    rtf_answer: Option<rtf_loss::Answer>,
     /// The version an interrupted save left beside the file.
     interrupted: Option<maktab_kit::store::Recovered>,
     /// The document is signed, and the user was told what an edit does.
@@ -1125,6 +1130,8 @@ impl EditorController {
             save_refused: None,
             unwritten: None,
             copy: None,
+            rtf_ask: None,
+            rtf_answer: None,
             interrupted: None,
             signature_told: false,
             signature_removed: false,
@@ -1413,6 +1420,8 @@ impl EditorController {
         self.restricted = !self.security.mode.is_empty();
         self.signature_told = false;
         self.signature_removed = false;
+        self.rtf_ask = None;
+        self.rtf_answer = None;
         if self.restricted {
             self.hint = Some(RESTRICTED);
         } else if doc.is_signed() {
@@ -4272,11 +4281,14 @@ impl EditorController {
                     let saved = editor.close_margin().and_then(|()| {
                         editor.transact(|e| {
                             e.unwritten = None;
+                            e.rtf_answer = None;
                             let saved = e.save_chosen(&ui, path, aside);
                             saved.map_err(|error| e.offer_copy(&ui, error))
                         })
                     });
-                    let closing = std::mem::take(&mut editor.closing);
+                    // The window still closes once the user agrees to the loss.
+                    let asks = saved == Err(rtf_loss::ASKS);
+                    let closing = !asks && std::mem::take(&mut editor.closing);
                     // A notice, such as the place of another version, is there to be read.
                     let closing = closing && saved.is_ok();
                     editor.sync(&ui, saved.err());
@@ -4319,11 +4331,30 @@ impl EditorController {
             Some(_) if own => self.stamp,
             seen => seen,
         };
+        self.save_over(ui, path, aside, stamp)
+    }
+
+    /// Save to the chosen place, which held what `stamp` says when it was
+    /// chosen. Without one there was no file.
+    fn save_over(
+        &mut self,
+        ui: &EditorWindow,
+        path: &Path,
+        aside: bool,
+        stamp: Option<FileStamp>,
+    ) -> Result<()> {
+        let own = self
+            .place()
+            .is_some_and(|own| same_file_identity(own, path));
+        let ask = |e: &mut Self, error| {
+            let way = rtf_loss::Way::Chosen(aside, stamp);
+            e.ask_about_loss(ui, error, path, way)
+        };
         let Some(stamp) = stamp.filter(|_| !self.is_in_managed_install_dir(path)) else {
             // A new file, or one that is never saved over.
-            return self.save(path, aside);
+            return self.save(path, aside).map_err(|e| ask(self, e));
         };
-        let bytes = self.written(path)?;
+        let bytes = self.written(path).map_err(|e| ask(self, e))?;
         let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
         // The open file itself keeps the mark it has, or that the user took away.
         if !own || matches!(done, Err(Refused::Deleted(_))) {
@@ -4353,7 +4384,9 @@ impl EditorController {
         self.unwritten = None;
         self.security.destination(path)?;
         let doc = self.edit.document();
+        let mut lost = vec![];
         if has_extension(path, &["rtf"]) {
+            lost = nosos_core::rtf::rtf_losses(doc);
             let result = nosos_core::rtf::write(doc);
             tracing::info!(success = result.is_ok(), "RTF serialization completed");
             result
@@ -4397,6 +4430,7 @@ impl EditorController {
                 self.signature_told = true;
                 return Err(SIGN_FIRST);
             }
+            self.agreed_to_lose(path, lost)?;
             Ok(bytes)
         })
     }
@@ -4600,7 +4634,9 @@ impl EditorController {
         }
         let destination = self.place().ok_or("no destination")?.to_owned();
         let path = destination.as_path();
-        let bytes = self.written(path)?;
+        let bytes = self
+            .written(path)
+            .map_err(|e| self.ask_about_loss(ui, e, path, rtf_loss::Way::InPlace))?;
         let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
         if self.restored {
             self.mark.give_back(path, &bytes, &done);
@@ -4758,6 +4794,10 @@ impl EditorController {
             "refresh" => {
                 if ui.get_dialog().is_empty() {
                     self.security.pending = None;
+                    // The question about an RTF file was answered with Cancel.
+                    if self.rtf_ask.take().is_some() {
+                        self.closing = false;
+                    }
                 }
             }
             "track-changes" => {
@@ -5343,6 +5383,7 @@ impl EditorController {
                 ui.invoke_focus_editor();
             }
             "write" if ui.get_dialog() == "save-copy" => self.save_copy(ui, Path::new(arg))?,
+            "write" if ui.get_dialog() == rtf_loss::DIALOG => self.save_with_loss(ui)?,
             "write" => {
                 let path = Path::new(arg);
                 let aside = ui.get_dialog() != "save";
@@ -5350,7 +5391,11 @@ impl EditorController {
                     return Err(SAVE_AS);
                 }
                 self.unwritten = None;
-                self.save(path, aside).map_err(|e| self.offer_copy(ui, e))?;
+                self.rtf_answer = None;
+                self.save(path, aside).map_err(|e| {
+                    let e = self.ask_about_loss(ui, e, path, rtf_loss::Way::Typed(aside));
+                    self.offer_copy(ui, e)
+                })?;
                 ui.set_dialog("".into());
                 if self.closing && !self.dirty() {
                     ui.hide().map_err(|_| "could not close editor")?;
@@ -5542,6 +5587,10 @@ impl EditorController {
             }
             COPY_OFFERED | COPY_RESTORED => {
                 told = self.about_copy(message == COPY_OFFERED, ar);
+                told.as_str()
+            }
+            rtf_loss::ASKS => {
+                told = self.about_loss(ar);
                 told.as_str()
             }
             TOLD => {

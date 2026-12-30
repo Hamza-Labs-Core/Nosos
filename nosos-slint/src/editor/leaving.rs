@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the system hears when it wants to end the app: at a shutdown, when the
 //! user signs out, for an installer, and with Quit from the Dock.
-use super::EditorController;
+use super::{rtf_loss::DIALOG, EditorController};
 use crate::EditorWindow;
 use maktab_kit::session::{self, Unsaved};
 use std::{cell::RefCell, rc::Rc};
@@ -58,8 +58,9 @@ impl EditorController {
     }
 
     /// The answer was to save, and the document has no name yet. Where the system
-    /// has no window for that, a dialog asks for the path.
+    /// has no window for that, a dialog asks for the path. Or the file would not
+    /// keep everything, and a dialog asks about that.
     fn is_saving_to_close(&self, ui: &EditorWindow) -> bool {
-        self.closing && (self.naming || ui.get_dialog() == "save")
+        self.closing && (self.naming || ["save", DIALOG].contains(&ui.get_dialog().as_str()))
     }
 }
