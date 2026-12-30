@@ -1293,6 +1293,58 @@ fn objects_with_the_same_preview_as_a_picture_stay_apart() {
 }
 
 #[test]
+fn a_change_of_a_paragraph_in_a_note_or_comment_is_never_lost() {
+    let source = word(
+        r#"<w:p><w:r><w:t>Text</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:endnoteReference w:id="2"/></w:r><w:commentRangeStart w:id="4"/><w:r><w:t>marked</w:t></w:r><w:commentRangeEnd w:id="4"/><w:r><w:commentReference w:id="4"/></w:r></w:p>"#,
+    );
+    let two = |change: &str, id: &str| {
+        format!(
+            r#"<w:p><w:pPr>{change}</w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p{id}><w:r><w:t>Two</w:t></w:r></w:p>"#
+        )
+    };
+    let note = |kind: &str, change: &str| {
+        let words = two(change, "");
+        format!(
+            r#"<w:{kind}s xmlns:w="{W}"><w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}><w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}><w:{kind} w:id="2">{words}</w:{kind}></w:{kind}s>"#
+        )
+    };
+    let comment = |change: &str| {
+        let old = r#"<w:p w14:paraId="00000011"><w:r><w:t>look here</w:t></w:r></w:p>"#;
+        let xml = part(&source, "word/comments.xml");
+        assert!(xml.contains(old));
+        xml.replace(old, &two(change, r#" w14:paraId="00000011""#))
+    };
+    let added = format!(r#"<w:rPr><w:ins w:id="1" {WHO}/></w:rPr>"#);
+    let deleted = format!(r#"<w:rPr><w:del w:id="2" {WHO}/></w:rPr>"#);
+    let look =
+        format!(r#"<w:jc w:val="center"/><w:pPrChange w:id="3" {WHO}><w:pPr/></w:pPrChange>"#);
+    for (i, change) in [added, deleted, look].iter().enumerate() {
+        for (name, xml) in [
+            ("footnotes", note("footnote", change)),
+            ("endnotes", note("endnote", change)),
+            ("comments", comment(change)),
+        ] {
+            let path = format!("word/{name}.xml");
+            let bytes = with_parts(&source, &[(path.as_str(), xml)]);
+            let doc = alone(&bytes);
+            let found = assess_save(&doc, DocumentFormat::OpenDocument);
+            assert!(
+                found.issues.contains(&SaveIssue::TrackedChanges),
+                "{name} {i}"
+            );
+            assert!(found.refusal().is_some(), "{name} {i}");
+            assert_eq!(found.refusal(), write_odt(&doc).err(), "{name} {i}");
+            // A Word file has a place for it, new or not.
+            for doc in [&parse(&bytes).unwrap(), &doc] {
+                assert_eq!(assess_save(doc, DocumentFormat::Word).refusal(), None);
+                assert!(write_docx(doc).is_ok(), "{name} {i}");
+            }
+            keep(&format!("aside-{name}-{i}"), &write_docx(&doc).unwrap());
+        }
+    }
+}
+
+#[test]
 fn a_picture_beside_a_deleted_object_stays() {
     let image = format!(r#"<draw:image xlink:href="{SHARED}"/>"#);
     let object = format!(r#"<draw:object xlink:href="./Object 1"/>{image}"#);
@@ -1402,6 +1454,57 @@ fn a_deleted_object_leaves_nothing_in_the_package() {
     assert_eq!(frames(&saved).len(), 1);
 }
 
+#[test]
+fn an_object_that_a_style_still_uses_keeps_its_pictures() {
+    let kind = "application/vnd.oasis.opendocument.chart";
+    let preview = "Pictures/preview.svg";
+    let body = format!(
+        "<text:p>First {}</text:p><text:p>Other</text:p>",
+        frame(&format!(
+            r#"<draw:object xlink:href="./Object 1"/><draw:image xlink:href="{preview}"/>"#
+        ))
+    );
+    let chart = chart_object(r#"<draw:fill-image xlink:href="../Pictures/bg.png"/>"#);
+    let source = packed_odt(
+        &body,
+        &[
+            (preview, "image/svg+xml", SVG.into()),
+            ("Pictures/bg.png", "image/png", "<picture/>".into()),
+            ("Object 1/", kind, String::new()),
+            ("Object 1/content.xml", "text/xml", chart.clone()),
+        ],
+    );
+    // Only the object itself says that it needs the other picture.
+    let styles = format!(
+        r#"<office:document-styles {ODT} {NAMES}><office:styles><style:style style:name="Kept" style:family="graphic"><draw:object xlink:href="./Object 1"/></style:style></office:styles></office:document-styles>"#
+    );
+    let source = with_parts(&source, &[("styles.xml", styles)]);
+    let mut edit = EditSession::from_document(parse(&source).unwrap());
+    edit.set_tracking(false).unwrap();
+    let at = edit.paragraph_text(0).unwrap().find('\u{fffc}').unwrap();
+    edit.remove_picture((0, None), at).unwrap();
+    edit.split_paragraph(DocPos::new(1, 3)).unwrap();
+    let doc = edit.document();
+    assert!(doc.odt_origin.is_some());
+    let found = assess_save(doc, DocumentFormat::OpenDocument);
+    assert_eq!(found.route, SaveRoute::Rebuild);
+    assert_eq!((found.issues, found.preserved_objects), (vec![], 0));
+    let saved = write_odt(doc).unwrap();
+    assert!(part(&saved, "styles.xml").contains("./Object 1"));
+    assert_eq!(part(&saved, "Object 1/content.xml"), chart);
+    let all = names(&saved);
+    let manifest = part(&saved, "META-INF/manifest.xml");
+    for (name, count) in [
+        ("Object 1/content.xml", 1),
+        ("Pictures/bg.png", 1),
+        (preview, 0),
+    ] {
+        assert_eq!(all.iter().filter(|n| *n == name).count(), count, "{all:?}");
+        let entry = format!(r#"manifest:full-path="{name}""#);
+        assert_eq!(manifest.matches(&entry).count(), count, "{manifest}");
+    }
+}
+
 /// A Word file with charts that each have these links, and these other parts.
 fn many_charts(count: usize, links: &str, more: &[(&str, String)]) -> Vec<u8> {
     let (mut body, mut rels, mut types) = (String::new(), String::new(), String::new());
@@ -1434,41 +1537,43 @@ fn many_charts(count: usize, links: &str, more: &[(&str, String)]) -> Vec<u8> {
     changes.extend(more.iter().cloned());
     with_parts(&source, &changes)
 }
+/// A Word file with charts that share this part, which changes the theme.
+fn themed_charts(count: usize, target: &str, theme: &str) -> Vec<u8> {
+    let link =
+        format!(r#"<Relationship Id="rId1" Type="{REL}/themeOverride" Target="../{target}"/>"#);
+    let name = format!("word/{target}");
+    let source = many_charts(count, &link, &[(name.as_str(), theme.to_owned())]);
+    let entry = format!(
+        r#"<Override PartName="/{name}" ContentType="application/vnd.openxmlformats-officedocument.themeOverride+xml"/></Types>"#
+    );
+    let types = part(&source, "[Content_Types].xml").replace("</Types>", &entry);
+    with_parts(&source, &[("[Content_Types].xml", types)])
+}
 const CHART_STYLE: &str = "http://schemas.microsoft.com/office/2011/relationships/chartStyle";
 
 #[test]
 fn objects_pay_once_for_a_part_they_share() {
-    let link = format!(r#"<Relationship Id="rId1" Type="{CHART_STYLE}" Target="style1.xml"/>"#);
     // Two copies of it would be more than all objects can have.
-    let style = format!("<style>{}</style>", "style ".repeat(10 * 1024 * 1024 / 6));
-    let doc = alone(&many_charts(
-        2,
-        &link,
-        &[("word/charts/style1.xml", style.clone())],
-    ));
+    let theme = format!(
+        r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><!-- {} --></a:themeOverride>"#,
+        "style ".repeat(10 * 1024 * 1024 / 6)
+    );
+    let doc = alone(&themed_charts(2, "theme/themeOverride1.xml", &theme));
     let found = assess_save(&doc, DocumentFormat::Word);
     assert_eq!((found.issues, found.preserved_objects), (vec![], 2));
     let saved = write_docx(&doc).unwrap();
-    assert!(part(&saved, "word/charts/style1.xml") == style);
-    let styles = names(&saved);
-    let styles = styles.iter().filter(|n| n.contains("charts/style"));
-    assert_eq!(styles.count(), 1);
+    keep("charts-shared-10mb", &saved);
+    let all = names(&saved);
+    let shared: Vec<_> = all.iter().filter(|n| n.contains("themeOverride")).collect();
+    assert_eq!(shared.len(), 1, "{all:?}");
+    assert!(part(&saved, shared[0]) == theme);
 }
 
 #[test]
 fn charts_share_one_part_of_a_theme() {
-    let link = format!(
-        r#"<Relationship Id="rId1" Type="{REL}/themeOverride" Target="../theme/themeOverride1.xml"/>"#
-    );
     let theme =
         r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#;
-    let source = many_charts(
-        2,
-        &link,
-        &[("word/theme/themeOverride1.xml", theme.to_owned())],
-    );
-    let types = part(&source, "[Content_Types].xml").replace("</Types>", r#"<Override PartName="/word/theme/themeOverride1.xml" ContentType="application/vnd.openxmlformats-officedocument.themeOverride+xml"/></Types>"#);
-    let doc = alone(&with_parts(&source, &[("[Content_Types].xml", types)]));
+    let doc = alone(&themed_charts(2, "theme/themeOverride1.xml", theme));
     let found = assess_save(&doc, DocumentFormat::Word);
     assert_eq!((found.issues, found.preserved_objects), (vec![], 2));
     let saved = write_docx(&doc).unwrap();
@@ -1608,27 +1713,12 @@ fn a_long_mark_of_a_note_is_whole_or_refused() {
 fn a_chart_keeps_its_part_beside_one_the_new_file_has() {
     let theme =
         r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#;
-    let styles = format!(r#"<w:styles xmlns:w="{W}"/>"#);
-    for (kind, target, text) in [
-        ("themeOverride", "theme/theme1.xml", theme.to_owned()),
-        ("styles", "styles.xml", styles),
-    ] {
-        let link = format!(r#"<Relationship Id="rId1" Type="{REL}/{kind}" Target="../{target}"/>"#);
-        let name = format!("word/{target}");
-        let mut source = many_charts(1, &link, &[(name.as_str(), text.clone())]);
-        if kind == "themeOverride" {
-            let types = part(&source, "[Content_Types].xml").replace("</Types>", r#"<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.themeOverride+xml"/></Types>"#);
-            source = with_parts(&source, &[("[Content_Types].xml", types)]);
-        }
-        let doc = alone(&source);
+    for (i, target) in ["theme/theme1.xml", "styles.xml"].iter().enumerate() {
+        let doc = alone(&themed_charts(1, target, theme));
         let found = assess_save(&doc, DocumentFormat::Word);
         assert_eq!((found.issues, found.preserved_objects), (vec![], 1));
         let saved = write_docx(&doc).unwrap();
-        // A chart may not have a link to styles, so the Open XML SDK does not
-        // get that one.
-        if kind == "themeOverride" {
-            keep("chart-shared-core", &saved);
-        }
+        keep(&format!("chart-shared-core-{i}"), &saved);
         let all = names(&saved);
         let types = part(&saved, "[Content_Types].xml");
         let tree = roxmltree::Document::parse(&types).unwrap();
@@ -1647,7 +1737,8 @@ fn a_chart_keeps_its_part_beside_one_the_new_file_has() {
         let link = tree.descendants().find_map(|n| n.attribute("Target"));
         let link = link.unwrap().trim_start_matches('/').to_owned();
         assert!(all.contains(&link), "{link}");
-        assert_eq!(part(&saved, &link), text);
+        assert_ne!(link, format!("word/{target}"));
+        assert_eq!(part(&saved, &link), theme);
         assert!(part(&saved, "word/styles.xml").contains("Heading1"));
     }
 }
