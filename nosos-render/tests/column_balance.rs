@@ -841,3 +841,171 @@ fn a_line_that_goes_to_the_next_page_with_its_note_has_the_number_of_it() {
         }
     }
 }
+
+/// A cell with the mark of a note after its text.
+fn noted_cell(text: &str, id: &str) -> Cell {
+    let mut cell = cell(text);
+    cell.paragraphs[0].runs.push(mark(id));
+    cell
+}
+fn page_number() -> Run {
+    let mut number = run("1");
+    number.format.field = Some(PageField::Page);
+    number
+}
+/// `blocks` from the top of page nine on.
+fn from_page_nine(blocks: Vec<Block>, count: u16) -> Document {
+    let mut all = vec![];
+    for _ in 0..8 {
+        all.extend([text("before"), Block::Break]);
+    }
+    all.extend(blocks);
+    columns(all, count, &[], false)
+}
+
+#[test]
+fn a_table_row_goes_to_the_next_column_with_all_of_its_notes() {
+    let all_sizes: [&[(f32, f32)]; 3] = [&[], &UNEVEN[0], &UNEVEN[1]];
+    for sizes in all_sizes {
+        for above in 36..=45 {
+            let mut blocks = lines(above);
+            blocks.push(Block::Table(vec![vec![
+                noted_cell("A0", "f1"),
+                noted_cell("B0", "f2"),
+            ]]));
+            blocks.extend(lines(80));
+            let mut doc = columns(blocks, 2, sizes, false);
+            let mut short = paragraph("m0y m1y");
+            short.format.note = Some("f1".into());
+            doc.footnotes = vec![short, note("f2", 60)];
+            let pages = layout(&doc).unwrap();
+            let label = format!("{sizes:?}, {above} lines above");
+            let page = &pages[0];
+            let named = |name: &str| {
+                let mut found = page.lines.iter();
+                found.find(|l| shown(page, l).starts_with(name))
+            };
+            let first = named("A0").expect("the first cell");
+            let second = named("B0").expect("the second cell");
+            assert_eq!(first.column, second.column, "{label}");
+            // Only the longer note does not fit under the row there.
+            assert!(above < 41 || first.column.0 == 1, "{label}");
+            let (at, _, left, width) = first.column;
+            let inside = |l: &TextLine| {
+                l.bounds.x >= left - 0.5 && l.bounds.x + l.line.width <= left + width + 8.
+            };
+            assert!(inside(first) && inside(second), "{label}");
+            let notes: Vec<_> = page
+                .lines
+                .iter()
+                .filter(|l| shown(page, l).starts_with(['m', 'n']))
+                .collect();
+            assert!(named("m").is_some() && named("n").is_some(), "{label}");
+            assert!(notes.iter().all(|l| inside(l)), "{label}");
+            let top = notes.iter().map(|l| l.bounds.y).fold(f32::MAX, f32::min);
+            for l in &page.lines {
+                if l.column.1 == 2 && l.column.0 == at {
+                    assert!(l.bounds.y + l.bounds.h <= top + 0.5, "{label}");
+                }
+            }
+            let all = bare(&all_text(&pages));
+            for name in ["A0*", "B0*", "m0ym1y", "n0yn1y", "n58yn59y"] {
+                assert_eq!(all.matches(name).count(), 1, "{label}: {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_table_row_that_goes_to_the_next_page_with_its_note_has_the_number_of_it() {
+    for count in [1u16, 2] {
+        for rows_above in [0, 1] {
+            for above in 42..=45 {
+                let above = above - 2 * rows_above;
+                let mut blocks = lines(47 * (usize::from(count) - 1) + above);
+                let mut numbered = cell("page ");
+                numbered.paragraphs[0].runs.push(page_number());
+                let mut rows = vec![vec![cell("top"), cell("row")]; rows_above];
+                rows.push(vec![numbered, noted_cell("B0", "f1")]);
+                blocks.push(Block::Table(rows));
+                blocks.extend(lines(5));
+                let mut doc = from_page_nine(blocks, count);
+                doc.footnotes.push(note("f1", 90));
+                let pages = layout(&doc).unwrap();
+                let label = format!("{count} columns, {rows_above} rows, {above} lines");
+                assert_eq!(pages.len(), 10, "{label}");
+                let [nine, ten] = [&pages[8].text, &pages[9].text];
+                assert!(!nine.contains("page") && !nine.contains("n0y"), "{label}");
+                assert_eq!(ten.matches("page 10").count(), 1, "{label}");
+                assert_eq!(ten.matches("n0y").count(), 1, "{label}");
+                assert_eq!(nine.matches("top").count(), rows_above, "{label}");
+                // A table that begins on a page has its columns balanced.
+                if count == 2 && rows_above == 0 {
+                    let ends = bottoms(&pages[9], 2);
+                    assert!(ends[1] > 0., "{label}: {ends:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cell_of_two_pages_goes_on_after_page_nine_where_it_stopped() {
+    let segment = |i: usize| words(i * 11..i * 11 + 11) + "p";
+    for lines_above in 0..6 {
+        let mut p = paragraph("");
+        for i in 0..70 {
+            p.runs.push(run(&segment(i)));
+            p.runs.push(page_number());
+            p.runs.push(run(" "));
+        }
+        let mut long = cell("first of the cell");
+        long.paragraphs.push(p);
+        long.paragraphs.push(paragraph("last of the cell"));
+        let mut blocks = lines(lines_above);
+        blocks.push(Block::Table(vec![vec![long]]));
+        let pages = layout(&from_page_nine(blocks, 1)).unwrap();
+        let label = format!("{lines_above} lines above");
+        assert_eq!(pages.len(), 10, "{label}");
+        let on_nine = bare(&pages[8].text).matches("p9").count();
+        assert!(on_nine > 10 && on_nine < 70, "{label}: {on_nine}");
+        let expected: String = (0..70)
+            .map(|i| {
+                let page = if i < on_nine { "9" } else { "10" };
+                bare(&segment(i)) + page
+            })
+            .collect();
+        let all = bare(&all_text(&pages[8..]));
+        let expected = format!("firstofthecell{expected}lastofthecell");
+        assert!(all.contains(&expected), "{label}: {all}");
+    }
+}
+
+/// The text that refers to the note has no number, so only the note has to be
+/// broken again.
+#[test]
+fn a_note_that_goes_to_the_next_page_has_the_number_of_it() {
+    for count in [1u16, 2] {
+        for above in 42..=46 {
+            let mut blocks = lines(47 * (usize::from(count) - 1) + above);
+            let mut marked = paragraph("marked");
+            marked.runs.push(mark("f1"));
+            blocks.push(block(marked));
+            blocks.extend(lines(5));
+            let mut doc = from_page_nine(blocks, count);
+            let mut numbered = note("f1", 90);
+            numbered.runs.insert(0, page_number());
+            numbered.runs.insert(0, run("note page "));
+            numbered.runs.insert(2, run(" "));
+            doc.footnotes.push(numbered);
+            let pages = layout(&doc).unwrap();
+            let label = format!("{count} columns, {above} lines");
+            assert_eq!(pages.len(), 10, "{label}");
+            let [nine, ten] = [&pages[8].text, &pages[9].text];
+            assert!(!nine.contains("marked"), "{label}");
+            assert!(!nine.contains("note page"), "{label}");
+            assert_eq!(ten.matches("marked*").count(), 1, "{label}");
+            assert_eq!(ten.matches("note page 10 n0y").count(), 1, "{label}");
+        }
+    }
+}

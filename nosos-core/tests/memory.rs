@@ -82,6 +82,10 @@ fn attributes() -> String {
 fn nodes() -> String {
     "<a/>".repeat(2_450_000)
 }
+/// The same with an end tag each, which is a second `<` for every node.
+fn paired_nodes() -> String {
+    "<a></a>".repeat(2_450_000)
+}
 /// An ordinary long report: 20,000 paragraphs of ninety nodes each.
 fn dense() -> String {
     let look = "<w:b/><w:bCs/><w:i/><w:iCs/><w:noProof/><w:strike/><w:snapToGrid/>";
@@ -180,9 +184,10 @@ fn parts_share_one_memory_budget() {
     }
     // One main part as large as an entry may be, which takes all of its
     // allowance by itself.
-    let whole: [Whole; 3] = [
+    let whole: [Whole; 4] = [
         ("a full part of 64 attributes an element", attributes, true),
         ("a full part of empty elements", nodes, true),
+        ("a full part of elements with end tags", paired_nodes, true),
         ("20,000 dense paragraphs", dense, false),
     ];
     let mut worst_whole = 0;
@@ -202,10 +207,11 @@ fn parts_share_one_memory_budget() {
         "peak memory during parse was {} MB\n{report}",
         worst / MB
     );
-    // roxmltree 0.21 reserves a node for every `<` and an attribute for every
-    // `=`, and gives back what it did not use with `shrink_to_fit`. The
-    // allocator above counts the old and the new block of that together, so
-    // these take about twice the 176 MB of the main part, and the package.
+    // roxmltree 0.21.3 reserves a node for every `<`, up to the limit on nodes,
+    // and an attribute for every `=`. It gives back what it did not use with
+    // `shrink_to_fit`. The allocator above counts the old and the new block of
+    // that together, so these take about twice the 176 MB of the main part, and
+    // the package.
     assert!(
         worst_whole < 416 * MB,
         "peak memory for one full part was {} MB\n{report}",
