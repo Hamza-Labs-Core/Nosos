@@ -512,10 +512,10 @@ impl CellRow<'_> {
                 .map(Self::glyphs)
                 .sum::<usize>()
     }
-    /// Whether a page break comes before a line of text in this one.
+    /// Whether the cell goes on with this on a new page. A page break in an
+    /// inner table does not do that.
     fn breaks_page(&self) -> bool {
-        let mut inner = self.inner.iter().filter_map(|c| c.line.as_ref());
-        self.row.as_ref().is_some_and(|r| r.page_break) || inner.any(Self::breaks_page)
+        self.row.as_ref().is_some_and(|r| r.page_break)
     }
     /// The lines of text in this one, also those of inner tables, each with
     /// its paragraph. `cell` is the outer cell, which has the text of all.
@@ -3533,6 +3533,13 @@ impl<'a> Pager<'a> {
         let shortened = self.top > self.section.margins[0] && self.section.continuous;
         self.y <= self.top && !(shortened && self.placed)
     }
+    /// Whether notes, or the text above a continuous section, leave less room
+    /// in the columns of this page than those of a new one have. A trial has
+    /// the places of the notes that were on the page before it.
+    fn is_shortened(&self) -> bool {
+        let under = self.top > self.section.margins[0] && self.section.continuous && self.placed;
+        under || !self.note_positions.is_empty()
+    }
     /// Go on in the next column or page.
     fn move_on(&mut self) -> Result<()> {
         self.advance_column()?;
@@ -4748,12 +4755,21 @@ impl<'a> Pager<'a> {
                     self.leads.insert((at, self.width.to_bits()), lead);
                 }
                 let mut before_tbl_page = self.pages.len();
-                if parts.iter().any(|p| {
-                    p.left
-                        .front()
-                        .is_some_and(|r| r.row.as_ref().is_some_and(|row| row.page_break))
-                }) {
+                let [top, _, foot, _] = self.section.margins;
+                if parts
+                    .iter()
+                    .any(|p| p.left.front().is_some_and(CellRow::breaks_page))
+                {
                     self.new_page()?
+                } else if may_keep
+                    && !keep_whole
+                    && first.origin.keep
+                    && entire <= self.section.height - top - foot
+                    && self.is_shortened()
+                {
+                    // Too tall for the columns here, but not for a page.
+                    self.new_page()?;
+                    self.carried_over()
                 }
                 self.crowded(glyphs_of(&parts, 1))?;
                 self.clear_exclusions(need)?;
@@ -4900,7 +4916,7 @@ impl<'a> Pager<'a> {
                     let Some(row) = part.left.front() else { break };
                     let end = ends[i] + row.height();
                     if !here[i].is_empty() {
-                        let split = row.row.as_ref().is_some_and(|r| r.page_break);
+                        let split = row.breaks_page();
                         let crossed = self
                             .exclusions
                             .iter()
