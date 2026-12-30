@@ -26,7 +26,10 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - run: rustup target add wasm32-unknown-unknown
+      # Only main saves the cache: those of pull requests would push it out.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify decoded font hashes and sizes
         working-directory: nosos-text/fonts
         run: |
@@ -56,6 +59,11 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Quicker to compile. The release itself keeps its own profile.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v6
       - name: Install Linux window and font development packages
@@ -70,6 +78,8 @@ jobs:
           components: clippy, rustfmt
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -j 4
       - run: cargo test --release --locked -j 4 --no-fail-fast
         env:
@@ -79,6 +89,8 @@ jobs:
       - name: Check saved Word files with the Open XML SDK
         if: runner.os == 'Linux'
         run: dotnet run --project packaging/validate -- "$RUNNER_TEMP/packages"
+      # With --workspace also for a single test: with one package alone, cargo
+      # would choose other features and compile the windows again.
       # USB sticks have exFAT or FAT32, which know no hard links and more.
       - name: Make a drive with exFAT and one with FAT32
         if: ${{ !cancelled() }}
@@ -88,12 +100,12 @@ jobs:
         if: ${{ !cancelled() && env.STICK_EXFAT }}
         env:
           STICK_DIR: ${{ env.STICK_EXFAT }}
-        run: cargo test --release --locked -j 4 -p nosos-slint --test usb_stick
+        run: cargo test --release --locked -j 4 --workspace --test usb_stick
       - name: Save and export on FAT32
         if: ${{ !cancelled() && env.STICK_FAT32 }}
         env:
           STICK_DIR: ${{ env.STICK_FAT32 }}
-        run: cargo test --release --locked -j 4 -p nosos-slint --test usb_stick
+        run: cargo test --release --locked -j 4 --workspace --test usb_stick
       # Text, fonts and links as programs that share no code with ours read them.
       - name: Read the PDFs with Poppler and PDFium
         if: runner.os == 'Linux'
@@ -111,9 +123,8 @@ jobs:
       - name: Capture the print window at 2x
         if: runner.os == 'Linux'
         env:
-          SLINT_EMIT_DEBUG_INFO: "1"
           NOSOS_PRINT_OUT: ${{ runner.temp }}/print
-        run: cargo test --release --locked -j 4 -p nosos-slint --test print print_window_captures -- --ignored
+        run: cargo test --release --locked -j 4 --workspace --test print print_window_captures -- --ignored
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && runner.os == 'Linux'
         with:
@@ -124,7 +135,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           NOSOS_TAB_IMAGE: ${{ runner.temp }}/after-2x.png
-        run: cargo test --release --locked -j 2 -p nosos-render --test word_layout render_invoice_at_double_scale
+        run: cargo test --release --locked -j 2 --workspace --test word_layout render_invoice_at_double_scale
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: runner.os == 'Linux'
         with:
@@ -137,8 +148,8 @@ jobs:
           UPDATE_GOLDENS: "1"
           NOSOS_LINES_IMAGE: ${{ runner.temp }}/arabic-lines-2x.png
         run: |
-          cargo test --release --locked -j 2 -p nosos-render --test documents -- english arabic
-          cargo test --release --locked -j 2 -p nosos-render --test spacing arabic_lines || test -f "$NOSOS_LINES_IMAGE"
+          cargo test --release --locked -j 2 --workspace --test documents -- english arabic
+          cargo test --release --locked -j 2 --workspace --test spacing arabic_lines || test -f "$NOSOS_LINES_IMAGE"
           cp docs/english.png docs/arabic.png "$RUNNER_TEMP"
           git checkout -- docs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -152,9 +163,8 @@ jobs:
       - name: Render website samples at 1x and 2x
         if: always() && runner.os == 'Linux'
         env:
-          SLINT_EMIT_DEBUG_INFO: "1"
           NOSOS_SHOTS: ${{ runner.temp }}/website
-        run: cargo test --release --locked -j 2 -p nosos-slint --test screenshots --test settings_shots --no-fail-fast -- --ignored
+        run: cargo test --release --locked -j 2 --workspace --test screenshots --test settings_shots --no-fail-fast -- --ignored
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && runner.os == 'Linux'
         with:
@@ -197,6 +207,8 @@ jobs:
     env:
       # The checks do not need the symbols, which take gigabytes.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v6
       - name: Install Linux window and font development packages
@@ -209,6 +221,8 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test the debug build
         if: runner.os == 'Linux'
         run: cargo test --locked -j 4 --no-fail-fast
