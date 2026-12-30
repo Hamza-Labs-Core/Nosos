@@ -952,6 +952,9 @@ pub struct Document {
     pub odt_origin: Option<Origin>,
     /// The format of the file it is from, which a save keeps.
     pub format: DocumentFormat,
+    /// What the RTF file this was read from has and the document does not. A
+    /// save over that file would lose it.
+    pub rtf_unread: std::collections::BTreeSet<rtf::RtfLoss>,
     /// What a text file says beside its text. None for one that was not in a
     /// text file.
     pub text_file: Option<Arc<TextFile>>,

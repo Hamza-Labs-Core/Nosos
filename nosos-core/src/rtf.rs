@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Rich Text Format interchange. Control words are ASCII even in legacy files.
 use crate::*;
+mod losses;
+pub use losses::{rtf_losses, RtfLoss};
 use std::{collections::BTreeMap, fmt::Write as _};
 const CP1252: [char; 128] = [
     '\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
@@ -103,6 +105,10 @@ enum Dest {
     Lists,
     Overrides,
     Image,
+    /// What a field does.
+    Instruction,
+    /// A header or footer. It is not read, only whether there is something in it.
+    Header,
 }
 #[derive(Clone, Default)]
 struct State {
@@ -113,6 +119,17 @@ struct State {
     uc: usize,
     font: i32,
     table: bool,
+    /// What comes next is about a line of a table.
+    table_border: bool,
+    /// In a group with a picture for programs that know its kind.
+    shppict: bool,
+    /// There was a picture in that group, and it was read.
+    shppict_decoded: bool,
+    /// The group that just ended was one with a picture that was read.
+    after_shppict: bool,
+    /// This group comes right after such a group. If it is the same picture
+    /// for old programs, nothing is lost with it.
+    twin_slot: bool,
 }
 #[derive(Default)]
 struct Reader {
@@ -140,9 +157,54 @@ struct Reader {
     data: Vec<u8>,
     high: Option<u8>,
     objects: u32,
+    /// The start of what the field does that is being read.
+    instruction: String,
     work: usize,
 }
 impl Reader {
+    /// The file has something that the document does not get.
+    fn unread(&mut self, lost: RtfLoss) {
+        self.doc.rtf_unread.insert(lost);
+    }
+    /// A picture for old programs, which is only a loss when it is not the twin
+    /// of one that was read right before it.
+    fn old_picture(&mut self, twin: bool) {
+        if !twin {
+            self.unread(RtfLoss::Drawings)
+        }
+        self.s.dest = Dest::Skip
+    }
+    /// A `\*` group, which a program that does not know it leaves out: `rest`
+    /// is what comes after the star.
+    fn ignorable(&mut self, rest: &[u8]) {
+        if self.s.dest == Dest::Skip {
+            return;
+        }
+        let rest = rest.trim_ascii_start();
+        let word = rest.strip_prefix(b"\\").unwrap_or_default();
+        let length = word.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        let (word, rest) = word.split_at(length);
+        if matches!(word, b"shppict" | b"listtable" | b"listoverridetable") {
+            return;
+        }
+        if word == b"nonshppict" && self.s.dest == Dest::Body {
+            let twin = std::mem::take(&mut self.s.twin_slot);
+            return self.old_picture(twin);
+        }
+        let instruction = word == b"fldinst";
+        let lost = losses::ignorable(word, rest);
+        if self.s.dest == Dest::Header {
+            if instruction || lost.is_some() {
+                self.unread(RtfLoss::Headers)
+            }
+        } else if let Some(lost) = lost {
+            self.unread(lost)
+        } else if instruction && matches!(self.s.dest, Dest::Body | Dest::Instruction) {
+            self.s.dest = Dest::Instruction;
+            return;
+        }
+        self.s.dest = Dest::Skip
+    }
     fn byte(&mut self, b: u8) -> Result<()> {
         if self.fallback > 0 {
             self.fallback -= 1;
@@ -174,8 +236,21 @@ impl Reader {
         self.unit(c as u16)
     }
     fn unit(&mut self, u: u16) -> Result<()> {
+        self.s.after_shppict = false;
+        self.s.twin_slot = false;
         match self.s.dest {
             Dest::Skip | Dest::Image | Dest::Lists | Dest::Overrides => (),
+            Dest::Header => {
+                if u > 32 {
+                    self.unread(RtfLoss::Headers)
+                }
+            }
+            Dest::Instruction => {
+                if self.instruction.len() < 64 {
+                    self.instruction
+                        .push(char::from_u32(u.into()).unwrap_or(' '))
+                }
+            }
             Dest::Colors => {
                 if u == 59 {
                     if self.colors.len() > 65535 {
@@ -300,7 +375,7 @@ impl Reader {
         self.edges.clear();
         self.s.table = false
     }
-    fn close(&mut self, parent: State) -> Result<()> {
+    fn close(&mut self, mut parent: State) -> Result<()> {
         self.flush();
         if self.s.dest == Dest::Image && parent.dest != Dest::Image {
             if self.high.is_some() {
@@ -324,11 +399,26 @@ impl Reader {
                     format,
                     picture: Some(pic),
                 });
+                self.s.shppict_decoded = true;
                 self.work += 1
+            } else if !self.data.is_empty() {
+                // A drawing of Windows or the Mac, which is not read.
+                self.unread(RtfLoss::Drawings)
             }
+        }
+        if self.s.dest == Dest::Instruction && parent.dest != Dest::Instruction {
+            let instruction = std::mem::take(&mut self.instruction);
+            self.unread(losses::field(&instruction))
         }
         if self.s.dest == Dest::Fonts && parent.dest != Dest::Fonts {
             self.text.clear()
+        }
+        if self.s.shppict {
+            if parent.shppict {
+                parent.shppict_decoded |= self.s.shppict_decoded
+            } else {
+                parent.after_shppict = self.s.shppict_decoded
+            }
         }
         self.s = parent;
         Ok(())
@@ -337,6 +427,9 @@ impl Reader {
         if self.s.dest == Dest::Skip {
             return Ok(());
         }
+        // Only the first thing in the next group can be a twin.
+        self.s.after_shppict = false;
+        let twin = std::mem::take(&mut self.s.twin_slot);
         if matches!(self.s.dest, Dest::Lists | Dest::Overrides) {
             if self.definitions.len() > 1024 || self.overrides.len() > 1024 {
                 return Err("document work limit");
@@ -404,22 +497,38 @@ impl Reader {
             "rdblquote" => return self.unit(8221),
             _ => (),
         }
+        if self.s.dest == Dest::Header && w == "chpgn" {
+            self.unread(RtfLoss::Headers)
+        }
         if self.s.dest != Dest::Body {
             return Ok(());
         }
         self.flush();
         let s = &mut self.s;
+        let color = |n: i32| n > 0 && self.colors.get(n as usize).copied().flatten().is_some();
         match w {
             "fonttbl" => s.dest = Dest::Fonts,
             "listtable" => s.dest = Dest::Lists,
             "listoverridetable" => s.dest = Dest::Overrides,
             "deff" => self.default_font = n,
             "colortbl" => s.dest = Dest::Colors,
-            "stylesheet" | "info" | "header" | "footer" | "headerl" | "headerr" | "footerl"
-            | "footerr" | "headerf" | "footerf" | "object" | "fldinst" | "filetbl"
-            | "datastore" | "xmlnstbl" | "themedata" | "generator" | "shp" | "nonshppict" => {
-                s.dest = Dest::Skip
+            "stylesheet" | "info" | "filetbl" | "datastore" | "xmlnstbl" | "themedata"
+            | "generator" => s.dest = Dest::Skip,
+            "header" | "footer" | "headerl" | "headerr" | "footerl" | "footerr" | "headerf"
+            | "footerf" => s.dest = Dest::Header,
+            "fldinst" => s.dest = Dest::Instruction,
+            "object" | "shp" => {
+                s.dest = Dest::Skip;
+                self.unread(RtfLoss::Drawings)
             }
+            "shppict" => {
+                s.shppict = true;
+                s.shppict_decoded = false
+            }
+            "nonshppict" => self.old_picture(twin),
+            // Its text is read, as text of the paragraph it is in.
+            "footnote" => self.unread(RtfLoss::Notes),
+            "revised" | "deleted" if n != 0 => self.unread(RtfLoss::Changes),
             "pict" => {
                 s.dest = Dest::Image;
                 self.data.clear();
@@ -454,13 +563,15 @@ impl Reader {
             "ul" => s.fmt.underline = n != 0,
             "ulnone" => s.fmt.underline = false,
             "strike" => s.fmt.strike = n != 0,
+            "v" => s.fmt.hidden = n != 0,
             "fs" => s.fmt.size = Some((n as f32 / 2.).clamp(1., 1638.)),
             "cf" => s.fmt.color = self.colors.get(n as usize).copied().flatten(),
             "highlight" => s.fmt.highlight = self.colors.get(n as usize).copied().flatten(),
             "rtlch" | "ltrch" => s.fmt.rtl = w == "rtlch",
             "pard" => {
                 s.para = Format::default();
-                s.table = false
+                s.table = false;
+                s.table_border = false
             }
             "rtlpar" | "ltrpar" => {
                 s.para.bidi = Some(w == "rtlpar");
@@ -495,16 +606,39 @@ impl Reader {
                 self.doc.blocks.push(Block::Break);
                 self.work += 1
             }
-            "trowd" => self.edges.clear(),
+            "trhdr" | "rtlrow" if n != 0 => self.unread(RtfLoss::Tables),
+            "clmgf" | "clmrg" | "clvmgf" | "clvmrg" => self.unread(RtfLoss::Tables),
+            "clcbpat" | "clcfpat" | "clcbpatraw" | "clcfpatraw" if color(n) => {
+                self.unread(RtfLoss::Tables)
+            }
+            "clshdng" | "clshdngraw" if n > 0 => self.unread(RtfLoss::Tables),
+            "clbrdrt" | "clbrdrb" | "clbrdrl" | "clbrdrr" | "trbrdrt" | "trbrdrb" | "trbrdrl"
+            | "trbrdrr" | "trbrdrh" | "trbrdrv" => s.table_border = true,
+            // Word says the last of these of each cell without lines.
+            "brdrnone" | "brdrnil" | "brdrtbl" => s.table_border = false,
+            "brdrw" if n <= 0 => (),
+            "brdrcf" => (),
+            _ if s.table_border && w.starts_with("brdr") => self.unread(RtfLoss::Tables),
+            "trowd" => {
+                s.table_border = false;
+                self.edges.clear()
+            }
             "cellx" => {
+                s.table_border = false;
                 if self.edges.len() > 1024 {
                     return Err("document work limit");
                 }
                 self.edges.push(n)
             }
             "intbl" => s.table = true,
-            "cell" => self.cell(),
-            "row" => self.row(),
+            "cell" => {
+                s.table_border = false;
+                self.cell()
+            }
+            "row" => {
+                s.table_border = false;
+                self.row()
+            }
             _ => (),
         }
         Ok(())
@@ -541,7 +675,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Document> {
             b'{' => {
                 r.flush();
                 r.fallback = 0;
-                stack.push(r.s.clone())
+                let twin_slot = std::mem::take(&mut r.s.after_shppict);
+                r.s.twin_slot = false;
+                stack.push(r.s.clone());
+                r.s.twin_slot = twin_slot
             }
             b'}' => {
                 let parent = stack.pop().ok_or("invalid RTF")?;
@@ -558,6 +695,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Document> {
                         r.paragraph()
                     }
                     r.row();
+                    let unread = r.doc.rtf_unread.len();
+                    if unread > 0 {
+                        tracing::info!(losses = unread, "RTF file was not read in full");
+                    }
                     return Ok(r.doc);
                 }
                 r.close(parent)?
@@ -568,14 +709,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Document> {
                 i += 1;
                 match c {
                     b'\\' | b'{' | b'}' => r.byte(c)?,
-                    b'*' => {
-                        if !bytes[i..].starts_with(b"\\shppict")
-                            && !bytes[i..].starts_with(b"\\listtable")
-                            && !bytes[i..].starts_with(b"\\listoverridetable")
-                        {
-                            r.s.dest = Dest::Skip
-                        }
-                    }
+                    b'*' => r.ignorable(&bytes[i..]),
                     b'~' | b'-' | b'_' => {
                         if r.fallback > 0 {
                             r.fallback -= 1
@@ -791,6 +925,7 @@ impl Writer {
 }
 
 /// Serialize editable body content using Unicode RTF with ANSI fallbacks.
+/// What that leaves out of `doc` is what [`rtf_losses`] says.
 pub fn write(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
