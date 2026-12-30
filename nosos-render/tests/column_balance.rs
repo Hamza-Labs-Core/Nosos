@@ -1306,7 +1306,9 @@ fn a_kept_row_with_a_page_break_has_its_note_on_the_page_of_the_line() {
             assert_eq!(text.contains("KB*"), text.contains("n0y"), "{inner}");
         }
         // Only a break in the cell itself ends the page.
-        if !inner {
+        if inner {
+            assert_eq!(pages.len(), 1);
+        } else {
             assert_eq!(pages.len(), 2);
             assert!(texts[0].contains("KA") && !texts[0].contains("KB"));
             assert!(texts[1].contains("KB*") && texts[1].contains("n0y"));
@@ -1378,5 +1380,92 @@ fn a_kept_row_with_two_long_notes_is_divided_and_shows_all_of_both() {
     for i in 0..360 {
         assert_eq!(at(&format!("n{i}y")), at("K0*"));
         assert_eq!(at(&format!("q{i}y")), at("K1*"));
+    }
+}
+
+/// `count` lines of a row that all have a name.
+fn tall_row(count: usize, keep: bool) -> (Block, Vec<String>) {
+    let names: Vec<_> = (0..count).map(|i| format!("K{i}z")).collect();
+    let mut tall = cell(&names.join("\n"));
+    tall.origin.keep = keep;
+    (Block::Table(vec![vec![tall]]), names)
+}
+/// `above` in one column, and under it on the same page `blocks` in two.
+fn columns_under(above: usize, blocks: Vec<Block>) -> Document {
+    let mut all = lines(above);
+    all.extend(blocks);
+    let mut doc = columns(all, 2, &[], false);
+    let mut one = doc.sections[0].1.clone();
+    one.columns = Some(1);
+    doc.sections[0].1.continuous = true;
+    doc.sections.insert(0, (above, one));
+    doc
+}
+
+/// Notes of the first column, or text above the columns, leave less room than
+/// the row takes. A page of its own has enough.
+#[test]
+fn a_tall_kept_row_goes_whole_to_a_page_that_holds_it() {
+    let mut docs = vec![];
+    for above in [1, 5, 20, 21, 22, 23, 24, 25, 26] {
+        let mut blocks = lines(above);
+        let Block::Paragraph(p) = &mut blocks[0] else {
+            unreachable!()
+        };
+        p.runs.push(mark("f1"));
+        blocks.push(tall_row(30, true).0);
+        blocks.extend(lines(80));
+        let mut doc = columns(blocks, 2, &[], false);
+        doc.footnotes.push(other_note("f1", 160));
+        docs.push((format!("a note and {above} lines"), doc));
+    }
+    let mut blocks = vec![tall_row(30, true).0];
+    blocks.extend(lines(80));
+    docs.push(("text above".into(), columns_under(20, blocks)));
+    for (label, doc) in docs {
+        let pages = layout(&doc).unwrap();
+        assert!(!pages[0].text.contains('K'), "{label}");
+        let two = bare(&pages[1].text);
+        for name in tall_row(30, true).1 {
+            assert_eq!(two.matches(&name).count(), 1, "{label}: {name}");
+        }
+        let mut row = pages[1].lines.iter();
+        let first = |l: &TextLine| l.column.0 == 0 || !shown(&pages[1], l).starts_with('K');
+        assert!(row.all(first), "{label}");
+    }
+}
+
+/// A row that may be divided still fills both columns under other text.
+#[test]
+fn a_tall_row_that_may_be_divided_balances_under_other_text() {
+    let (row, names) = tall_row(40, false);
+    let pages = layout(&columns_under(20, vec![row])).unwrap();
+    assert_eq!(pages.len(), 1);
+    check(&pages[0], 2, 3. * LINE, "a tall row");
+    let text = bare(&pages[0].text);
+    for name in names {
+        assert_eq!(text.matches(&name).count(), 1, "{name}");
+    }
+}
+
+/// A break in an inner table does not end the page, so it is no reason to
+/// divide the row around it either.
+#[test]
+fn a_kept_row_with_a_page_break_in_an_inner_table_stays_whole() {
+    for above in 43..=46 {
+        let broken = paragraph("K0\nK1\u{c}K2\nK3\nK4");
+        let mut kept = nested(vec![vec![vec![broken]]], &[200]);
+        kept.origin.keep = true;
+        let mut blocks = lines(above);
+        blocks.push(Block::Table(vec![vec![kept]]));
+        blocks.extend(lines(5));
+        let pages = layout(&columns(blocks, 1, &[], false)).unwrap();
+        let label = format!("{above} lines above");
+        assert_eq!(pages.len(), 2, "{label}");
+        assert!(!pages[0].text.contains('K'), "{label}");
+        let two = bare(&pages[1].text);
+        for name in ["K0", "K1", "K2", "K3", "K4", "tail"] {
+            assert_eq!(two.matches(name).count(), 1, "{label}: {name}");
+        }
     }
 }
