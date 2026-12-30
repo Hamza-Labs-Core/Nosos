@@ -2119,3 +2119,221 @@ fn words_typed_before_a_picture_go_before_its_frame() {
         whole(edit.document(), &picture, &[]);
     }
 }
+
+/// This paragraph with changes recorded, in the file it came in and without one.
+fn recorded(words: &str) -> [EditSession; 2] {
+    let source = odt("", &format!("<text:p>{words}</text:p>"));
+    [parse(&source).unwrap(), alone(&source)].map(|doc| {
+        assert!(doc.track_changes);
+        EditSession::from_document(doc)
+    })
+}
+fn type_at(edit: &mut EditSession, block: usize, offset: usize, text: &str) {
+    edit.insert_text(DocPos::new(block, offset), text, None, false)
+        .unwrap();
+}
+/// The text, which has no change with another one in it.
+fn apart(edit: &EditSession) -> String {
+    let xml = part(&write_odt(edit.document()).unwrap(), "content.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let mut open = 0;
+    for n in tree.descendants() {
+        match n.tag_name().name() {
+            "change-start" => {
+                open += 1;
+                assert_eq!(open, 1, "{xml}");
+            }
+            "change-end" => open -= 1,
+            _ => (),
+        }
+    }
+    assert_eq!(open, 0, "{xml}");
+    xml
+}
+
+#[test]
+fn words_typed_beside_a_tracked_insertion_are_changes_of_their_own() {
+    for mut edit in recorded("Hello") {
+        type_at(&mut edit, 0, 5, "one");
+        type_at(&mut edit, 0, 8, "two");
+        type_at(&mut edit, 0, 5, "zero");
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hellozeroonetwo");
+        apart(&edit);
+        assert_eq!(kinds(&edit), [Kind::Insertion; 3]);
+        edit.decide_changes(Some(1), false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hellozerotwo");
+        assert_eq!(kinds(&edit), [Kind::Insertion; 2]);
+        edit.decide_changes(None, false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello");
+    }
+    // The same where the paragraph starts and goes on with the insertion.
+    for mut edit in recorded("tail") {
+        type_at(&mut edit, 0, 0, "one");
+        type_at(&mut edit, 0, 3, "two");
+        type_at(&mut edit, 0, 0, "zero");
+        assert_eq!(edit.paragraph_text(0).unwrap(), "zeroonetwotail");
+        apart(&edit);
+        edit.decide_changes(Some(1), false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "zerotwotail");
+    }
+    // Its words can end with a space or a sign that is written in another way.
+    for words in ["one ", "a&", "a&b<"] {
+        for mut edit in recorded("Hello") {
+            type_at(&mut edit, 0, 5, words);
+            type_at(&mut edit, 0, 5 + words.len(), "two");
+            assert_eq!(edit.paragraph_text(0).unwrap(), format!("Hello{words}two"));
+            apart(&edit);
+            edit.decide_changes(Some(0), false).unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), "Hellotwo");
+        }
+    }
+}
+
+#[test]
+fn words_typed_beside_a_tracked_look_are_not_in_it() {
+    let bold = RunFormatPatch {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let word = DocRange::new(DocPos::new(0, 6), DocPos::new(0, 9));
+    for mut edit in recorded("Hello one") {
+        edit.apply_run_format(word, &bold).unwrap();
+        type_at(&mut edit, 0, 9, " tail");
+        apart(&edit);
+        assert_eq!(kinds(&edit), [Kind::Formatting, Kind::Insertion]);
+        edit.decide_changes(Some(0), false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello one tail");
+        assert_eq!(kinds(&edit), [Kind::Insertion]);
+        assert!(!runs(edit.document()).iter().any(|r| r.format.bold));
+    }
+    for mut edit in recorded("Hello one") {
+        edit.apply_run_format(word, &bold).unwrap();
+        type_at(&mut edit, 0, 6, "new ");
+        apart(&edit);
+        assert_eq!(kinds(&edit), [Kind::Insertion, Kind::Formatting]);
+        edit.decide_changes(Some(1), false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello new one");
+    }
+    // A word whose look changed can still be typed in.
+    for mut edit in recorded("Hello one") {
+        edit.apply_run_format(word, &bold).unwrap();
+        type_at(&mut edit, 0, 7, "X");
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello oXne");
+        assert!(kinds(&edit).contains(&Kind::Insertion));
+    }
+}
+
+#[test]
+fn words_typed_after_a_comment_are_not_what_it_is_about() {
+    for words in ["Hello marked", "Hello marked words"] {
+        for mut edit in recorded(words) {
+            let marked = DocRange::new(DocPos::new(0, 6), DocPos::new(0, 12));
+            edit.comment(marked, 0, "add", "note").unwrap();
+            type_at(&mut edit, 0, "Hello [*]marked".len(), " after");
+            assert_eq!(
+                edit.paragraph_text(0).unwrap(),
+                words.replace("marked", "[*]marked after")
+            );
+            let xml = apart(&edit);
+            let end = at(&xml, "<office:annotation-end");
+            assert!(at(&xml, "marked<") < end, "{xml}");
+            assert!(end < at(&xml, "<text:change-start"), "{xml}");
+            assert_eq!(edit.comments().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn words_typed_beside_a_tracked_break_leave_it_whole() {
+    for mut edit in recorded("Hello world") {
+        edit.split_paragraph(DocPos::new(0, 5)).unwrap();
+        type_at(&mut edit, 0, 5, "!");
+        type_at(&mut edit, 1, 0, " big");
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello!");
+        assert_eq!(edit.paragraph_text(1).unwrap(), " big world");
+        apart(&edit);
+        // The change of the first paragraph is the first one.
+        edit.decide_changes(Some(0), false).unwrap();
+        assert_eq!(edit.block_count(), 1);
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello! big world");
+        assert_eq!(kinds(&edit), [Kind::Insertion; 2]);
+    }
+    // A break right after a tracked insertion is not in it.
+    for mut edit in recorded("Hello world") {
+        type_at(&mut edit, 0, 5, "one");
+        edit.split_paragraph(DocPos::new(0, 8)).unwrap();
+        apart(&edit);
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Helloone");
+        assert_eq!(edit.paragraph_text(1).unwrap(), " world");
+        edit.decide_changes(None, false).unwrap();
+        assert_eq!(edit.block_count(), 1);
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello world");
+    }
+    // One right after a tracked look closes what is around both.
+    let bold = RunFormatPatch {
+        bold: Some(true),
+        ..Default::default()
+    };
+    for mut edit in recorded("Hello one world") {
+        let word = DocRange::new(DocPos::new(0, 6), DocPos::new(0, 9));
+        edit.apply_run_format(word, &bold).unwrap();
+        edit.split_paragraph(DocPos::new(0, 9)).unwrap();
+        apart(&edit);
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello one");
+        assert_eq!(edit.paragraph_text(1).unwrap(), " world");
+    }
+}
+
+#[test]
+fn a_tracked_look_of_a_paragraph_is_around_words_typed_at_its_ends() {
+    let source = odt(
+        &region(
+            "p1",
+            r#" nr:scope="paragraph" nr:previous-style="""#,
+            "format-change",
+            "",
+        ),
+        r#"<text:p text:style-name="P1"><text:change-start text:change-id="p1"/>Hello<text:change-end text:change-id="p1"/></text:p>"#,
+    );
+    let mut edit = EditSession::open(&source).unwrap();
+    type_at(&mut edit, 0, 5, "two");
+    type_at(&mut edit, 0, 0, "one");
+    assert_eq!(edit.paragraph_text(0).unwrap(), "oneHellotwo");
+    let xml = part(&write_odt(edit.document()).unwrap(), "content.xml");
+    let own = xml.split_once("<text:p ").unwrap().1;
+    let first = r#"text:style-name="P1"><text:change-start text:change-id="p1"/><"#;
+    assert!(own.starts_with(first), "{xml}");
+    let last = r#"/><text:change-end text:change-id="p1"/></text:p>"#;
+    assert!(own.contains(last), "{xml}");
+}
+
+#[test]
+fn a_change_in_a_tracked_insertion_is_refused() {
+    for mut edit in recorded("Hello") {
+        type_at(&mut edit, 0, 5, "one");
+        for offset in [6, 7] {
+            let inside = DocPos::new(0, offset);
+            assert!(edit.insert_text(inside, "X", None, false).is_err());
+            assert!(edit.split_paragraph(inside).is_err());
+        }
+        let letter = DocRange::new(DocPos::new(0, 6), DocPos::new(0, 7));
+        assert!(edit.replace_selection(letter, "X", None).is_err());
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Helloone");
+        assert_eq!(kinds(&edit), [Kind::Insertion]);
+        apart(&edit);
+    }
+    // One of more paragraphs, as other programs write it.
+    let source = odt(
+        &region("i1", "", "insertion", ""),
+        r#"<text:p>A<text:change-start text:change-id="i1"/>one</text:p><text:p>two<text:change-end text:change-id="i1"/> B</text:p>"#,
+    );
+    let mut edit = EditSession::open(&source).unwrap();
+    for pos in [DocPos::new(0, 2), DocPos::new(1, 0), DocPos::new(1, 1)] {
+        assert!(edit.insert_text(pos, "X", None, false).is_err());
+    }
+    type_at(&mut edit, 1, 3, "X");
+    type_at(&mut edit, 0, 1, "Y");
+    apart(&edit);
+    assert_eq!(edit.paragraph_text(0).unwrap(), "AYone");
+    assert_eq!(edit.paragraph_text(1).unwrap(), "twoX B");
+}
