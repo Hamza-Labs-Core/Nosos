@@ -611,8 +611,19 @@ fn an_undrawn_object_goes_into_a_new_open_document_file_whole() {
         assert!(manifest.contains("opendocument.chart"));
         let xml = part(&saved, "content.xml");
         assert_eq!(xml.matches("./Object 1").count(), 1, "{xml}");
-        assert!(at(&xml, "Before") < at(&xml, "<draw:object"));
-        assert!(at(&xml, "<draw:object") < at(&xml, "/>after"));
+        // The object is between the words it was between.
+        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let object = tree
+            .descendants()
+            .find(|n| n.has_tag_name((DRAW, "object")))
+            .unwrap();
+        let p = object
+            .ancestors()
+            .find(|n| n.has_tag_name((TEXT, "p")))
+            .unwrap();
+        let place = object.range();
+        assert_eq!(words_in(p, 0..place.start), "Before ", "{xml}");
+        assert_eq!(words_in(p, place.end..xml.len()), " after", "{xml}");
         source = saved
     }
     // One flat file has no room for the parts of an object.
@@ -1873,11 +1884,32 @@ fn between(inner: &str, files: &[(&str, &str, String)], flat: bool) -> Vec<Docum
     docs.push(doc);
     docs
 }
+/// The text of `n` in this part of the file, with the spaces that are elements.
+fn words_in(n: roxmltree::Node<'_, '_>, place: std::ops::Range<usize>) -> String {
+    n.descendants()
+        .filter(|x| place.contains(&x.range().start))
+        .map(|x| {
+            if x.has_tag_name((TEXT, "s")) {
+                let count = x.attribute((TEXT, "c")).map_or(1, |c| c.parse().unwrap());
+                " ".repeat(count)
+            } else if x.is_text() {
+                x.text().unwrap().to_owned()
+            } else {
+                String::new()
+            }
+        })
+        .collect()
+}
+/// Whether a save changes the file the document came in. One with a text box, or
+/// with an object and its picture, is written anew even so.
+fn patched(doc: &Document) -> bool {
+    assess_save(doc, DocumentFormat::OpenDocument).route == SaveRoute::Patch
+}
 /// The only frame of the document has these words once and no mark of a review.
-/// In the file it came in it is `own`, as it was.
+/// In a file that is only changed it is `own`, as it was.
 fn whole(doc: &Document, own: &str, words: &[&str]) {
     let xml = part(&write_odt(doc).unwrap(), "content.xml");
-    if doc.odt_origin.is_some() {
+    if patched(doc) {
         assert!(xml.contains(own), "{xml}");
     }
     let tree = roxmltree::Document::parse(&xml).unwrap();
@@ -1899,15 +1931,9 @@ fn whole(doc: &Document, own: &str, words: &[&str]) {
             .any(|n| marks.contains(&n.tag_name().name())),
         "{xml}"
     );
-    // A new file has an element for each space.
-    let all: String = frame
-        .descendants()
-        .filter(|n| n.is_text())
-        .filter_map(|n| n.text())
-        .collect::<String>()
-        .replace(' ', "");
+    let all = words_in(frame, frame.range());
     for text in words {
-        assert_eq!(all.matches(&text.replace(' ', "")).count(), 1, "{xml}");
+        assert_eq!(all.matches(text).count(), 1, "{xml}");
     }
 }
 /// Every kind of review of the last word of `doc`, whose text is `text`.
@@ -1971,11 +1997,19 @@ fn reviews_the_tail(doc: &Document, text: &str, unharmed: &dyn Fn(&EditSession))
     let notes = edit.comments().unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].text, "note");
-    if doc.odt_origin.is_some() {
-        let xml = part(&write_odt(edit.document()).unwrap(), "content.xml");
-        let (_, after) = xml.split_once("</office:annotation>").unwrap();
-        assert!(after.starts_with("tail<office:annotation-end"), "{xml}");
-    }
+    // The comment is about the word and nothing beside it.
+    let xml = part(&write_odt(edit.document()).unwrap(), "content.xml");
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let mark = |name: &str| {
+        let mut all = tree
+            .descendants()
+            .filter(|n| n.has_tag_name((OFFICE, name)));
+        let one = all.next().unwrap();
+        assert!(all.next().is_none(), "{xml}");
+        one.range()
+    };
+    let about = mark("annotation").end..mark("annotation-end").start;
+    assert_eq!(words_in(tree.root(), about), "tail", "{xml}");
     unharmed(&edit);
 
     // An object is changed as a whole or not at all.
@@ -2018,6 +2052,7 @@ fn a_review_after_a_picture_or_an_object_is_at_its_words() {
             &["Long desc text"]
         };
         reviews_the_tail(&doc, "A \u{fffc} tail", &|edit| {
+            assert_eq!(patched(edit.document()), doc.odt_origin.is_some());
             whole(edit.document(), &picture, words)
         });
     }
