@@ -512,6 +512,11 @@ impl CellRow<'_> {
                 .map(Self::glyphs)
                 .sum::<usize>()
     }
+    /// Whether a page break comes before a line of text in this one.
+    fn breaks_page(&self) -> bool {
+        let mut inner = self.inner.iter().filter_map(|c| c.line.as_ref());
+        self.row.as_ref().is_some_and(|r| r.page_break) || inner.any(Self::breaks_page)
+    }
     /// The lines of text in this one, also those of inner tables, each with
     /// its paragraph. `cell` is the outer cell, which has the text of all.
     fn collect_lines<'a>(&'a self, cell: &'a Cell, out: &mut Vec<(&'a OwnedRow, &'a Paragraph)>) {
@@ -535,6 +540,11 @@ struct Part<'c> {
     column: usize,
     /// The paragraphs that `left` starts within.
     tails: Vec<CellTail>,
+}
+/// The glyphs in the next `lines` of each cell.
+fn glyphs_of(parts: &[Part<'_>], lines: usize) -> usize {
+    let next = parts.iter().flat_map(|p| p.left.iter().take(lines));
+    next.map(CellRow::glyphs).sum()
 }
 /// The end of a paragraph of a cell, without the lines on earlier pages.
 struct CellTail {
@@ -3403,6 +3413,7 @@ impl<'a> Pager<'a> {
         let most = self.section.height * 0.6;
         let mut height = 0.;
         let mut taken = vec![];
+        let mut overflowed = false;
         let clipped = self.clipped;
         let glyphs = rows
             .iter()
@@ -3424,6 +3435,7 @@ impl<'a> Pager<'a> {
                         for line in flowed {
                             let room = least(&line);
                             if height + room > most {
+                                overflowed = true;
                                 self.clipped = true;
                                 break;
                             }
@@ -3441,7 +3453,10 @@ impl<'a> Pager<'a> {
         // Large text takes all of its height where there is room for it.
         let whole: f32 = content.iter().map(|(line, _)| line.h).sum();
         let wanted = whole.min(most).max(height);
-        if lowest.is_some_and(|y| y + wanted + 8. > self.bottom) {
+        // Notes that are too much for one page together can each be shown in
+        // full where their lines are placed one by one.
+        let crowded = overflowed && taken.len() > 1;
+        if lowest.is_some_and(|y| crowded || y + wanted + 8. > self.bottom) {
             self.give_back_notes(taken);
             self.clipped = clipped;
             return Ok(false);
@@ -3521,9 +3536,13 @@ impl<'a> Pager<'a> {
     /// Go on in the next column or page.
     fn move_on(&mut self) -> Result<()> {
         self.advance_column()?;
-        if self.column != 0 {
-            return Ok(());
+        if self.column == 0 {
+            self.carried_over()
         }
+        Ok(())
+    }
+    /// The page was started for what did not fit on the one before.
+    fn carried_over(&mut self) {
         self.suppress_before = true;
         if let Some(ps) = self.page_starts.last_mut() {
             ps.suppress_before = true;
@@ -3531,7 +3550,6 @@ impl<'a> Pager<'a> {
                 ps.skip_first_before = true;
             }
         }
-        Ok(())
     }
     /// Continue on a new page when this one holds as many glyphs as a page
     /// may. Line height bounds ordinary text; this bounds marks and other
@@ -3543,13 +3561,7 @@ impl<'a> Pager<'a> {
                 return Err("layout limit");
             }
             self.new_page()?;
-            self.suppress_before = true;
-            if let Some(ps) = self.page_starts.last_mut() {
-                ps.suppress_before = true;
-                if self.in_clean_block_start && self.before_applied {
-                    ps.skip_first_before = true;
-                }
-            }
+            self.carried_over()
         }
         Ok(())
     }
@@ -4682,7 +4694,8 @@ impl<'a> Pager<'a> {
                 let left = row_height.map(|(rh, exact)| ((rh - row_used).max(1.), exact));
                 let fixed = left.filter(|(_, exact)| *exact && first_part);
                 // Whether one line is left at most, what has to fit for the
-                // row to start here, and the height of all of it. `page` is
+                // row to start here, and the height of all of it. That is
+                // infinite for a row that no page holds undivided. `page` is
                 // the height of a full column.
                 let measure = |parts: &[Part<'_>], page: f32| {
                     let single = parts.iter().all(|p| p.left.len() <= 1);
@@ -4703,7 +4716,11 @@ impl<'a> Pager<'a> {
                     } else if let Some((rh, _)) = left.filter(|_| first_part) {
                         need = need.max(rh.min(page))
                     }
-                    if !first_part {
+                    let mut later = parts.iter().flat_map(|p| p.left.iter().skip(1));
+                    if !first_part
+                        || later.any(CellRow::breaks_page)
+                        || glyphs_of(parts, usize::MAX) > PAGE_GLYPHS
+                    {
                         return (single, need, f32::INFINITY);
                     }
                     let entire = parts
@@ -4738,11 +4755,7 @@ impl<'a> Pager<'a> {
                 }) {
                     self.new_page()?
                 }
-                let glyphs = parts
-                    .iter()
-                    .filter_map(|p| p.left.front().map(CellRow::glyphs))
-                    .sum();
-                self.crowded(glyphs)?;
+                self.crowded(glyphs_of(&parts, 1))?;
                 self.clear_exclusions(need)?;
                 self.room(need)?;
                 // The row goes on with the notes of all its cells together,
@@ -4777,10 +4790,20 @@ impl<'a> Pager<'a> {
                             continue;
                         }
                     }
+                    let lines = if keep_whole { usize::MAX } else { 1 };
+                    let glyphs = glyphs_of(&parts, lines);
+                    if keep_whole && self.page_glyphs + glyphs > PAGE_GLYPHS {
+                        self.crowded(glyphs)?;
+                        if self.pages.len() == flowed_page {
+                            // With its headers no page holds all of the row.
+                            (may_keep, keep_whole) = (false, false);
+                            (single, need, _) = measure(&parts, page);
+                        }
+                        continue;
+                    }
                     let mut noted = vec![];
                     for part in &parts {
-                        let count = if keep_whole { part.left.len() } else { 1 };
-                        for row in part.left.iter().take(count) {
+                        for row in part.left.iter().take(lines) {
                             row.collect_lines(part.cell, &mut noted)
                         }
                     }
@@ -4796,6 +4819,12 @@ impl<'a> Pager<'a> {
                         self.move_on()?;
                         continue;
                     }
+                    // Notes of an earlier column take room from this one too.
+                    if !self.pending.is_empty() {
+                        self.new_page()?;
+                        self.carried_over();
+                        continue;
+                    }
                     // Not even an empty column holds the row with all of its
                     // notes. It is divided, and each line keeps its own.
                     (may_keep, keep_whole) = (false, false);
@@ -4804,6 +4833,7 @@ impl<'a> Pager<'a> {
                 for part in &mut parts {
                     part.x += self.left - old_left;
                 }
+                let glyphs = glyphs_of(&parts, if keep_whole { usize::MAX } else { 1 });
                 if first_part {
                     self.in_clean_block_start = false;
                     self.block_floats(cells.iter().flat_map(|c| &c.paragraphs))?;
