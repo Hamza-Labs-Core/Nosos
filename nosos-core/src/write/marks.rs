@@ -423,6 +423,12 @@ impl Marks {
         }
         all
     }
+    /// The comments that get a place in the text, with the answers to them.
+    pub(super) fn written(mut self) -> Vec<Id> {
+        let known = |id: &&Id| self.numbers.contains_key(*id);
+        let own: Vec<Id> = self.anchored.iter().filter(known).cloned().collect();
+        own.iter().flat_map(|id| self.thread(id)).collect()
+    }
     /// Every range that was started has ended.
     pub(super) fn whole(&self) -> bool {
         self.open.is_empty()

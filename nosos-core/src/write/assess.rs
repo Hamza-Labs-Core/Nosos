@@ -3,7 +3,7 @@
 //! the writers ask, so that both give the same reasons.
 use super::{docx_issues, objects, odt, without_pages};
 use crate::rtf::{rtf_losses, RtfLoss};
-use crate::{Document, DocumentFormat};
+use crate::{flat, Document, DocumentFormat};
 
 /// How a file is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,10 +55,11 @@ impl SaveAssessment {
 pub fn assess_save(doc: &Document, format: DocumentFormat) -> SaveAssessment {
     let word = format == DocumentFormat::Word;
     let open = format.is_open_document();
-    let flat = format == DocumentFormat::FlatOpenDocument;
+    let one_file = format == DocumentFormat::FlatOpenDocument;
     // A flat file is always made anew, out of a package that can be patched.
-    let patched = (word && doc.origin.is_some()) || (open && odt::can_patch(doc));
-    let route = if patched && !flat {
+    let package = open.then(|| odt::prepared_patch(doc)).flatten();
+    let patched = (word && doc.origin.is_some()) || package.is_some();
+    let route = if patched && !one_file {
         SaveRoute::Patch
     } else if format == doc.format || (open && doc.format.is_open_document()) {
         SaveRoute::Rebuild
@@ -89,9 +90,15 @@ pub fn assess_save(doc: &Document, format: DocumentFormat) -> SaveAssessment {
     };
     let kept = kept.unwrap_or(0);
     let known = found.iter().any(|(i, _)| *i == SaveIssue::UndrawnObjects);
-    if flat && kept > 0 && !known {
+    if one_file && !known {
         // One XML file has no room for the parts of an object.
-        found.push((SaveIssue::UndrawnObjects, odt::OBJECTS))
+        let fits = match &package {
+            Some((parts, content)) => flat::embeds_cleanly(parts, Some(content)),
+            None => kept == 0,
+        };
+        if !fits {
+            found.push((SaveIssue::UndrawnObjects, odt::OBJECTS))
+        }
     }
     SaveAssessment {
         route,

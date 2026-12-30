@@ -367,47 +367,81 @@ fn reached(masters: Option<Node<'_, '_>>, styles: &[Node<'_, '_>]) -> HashSet<us
     out
 }
 
+/// What the package has for a link, as one file can have it.
+enum Linked<'p> {
+    Data(&'p [u8]),
+    /// The XML of a formula, which stands in the file as it is.
+    Formula(String),
+}
+/// What an element links to in the package. Nothing when it has no link, or
+/// one that leads elsewhere.
+fn linked<'p>(parts: &'p Parts, n: Node<'_, '_>) -> Result<Option<Linked<'p>>> {
+    let link = n.attribute((XLINK, "href")).unwrap_or_default();
+    let target = link.trim_start_matches("./").trim_end_matches('/');
+    let kind = n.tag_name().name();
+    if target.is_empty() || kind == "a" {
+        return Ok(None);
+    }
+    if let Some(data) = parts.get(target) {
+        let known = matches!(
+            kind,
+            "image"
+                | "fill-image"
+                | "background-image"
+                | "list-level-style-image"
+                | "object-ole"
+                | "font-face-uri"
+        );
+        return if known {
+            Ok(Some(Linked::Data(data)))
+        } else {
+            Err("an object cannot be saved into this file yet")
+        };
+    }
+    let Some(data) = parts.get(&format!("{target}/content.xml")) else {
+        return Ok(None);
+    };
+    // Another kind of object than a formula is a document of its own.
+    let tree = package::xml(data).map_err(|_| "an object cannot be saved into this file yet")?;
+    let formula = tree.root_element();
+    if kind != "object" || formula.tag_name().name() != "math" {
+        return Err("an object cannot be saved into this file yet");
+    }
+    Ok(Some(Linked::Formula(
+        tree.input_text()[formula.range()].to_owned(),
+    )))
+}
+/// Whether one file can have all that the parts of a package link to, with
+/// `content` in the place of its text. It asks what [`embed`] does.
+pub(crate) fn embeds_cleanly(parts: &Parts, content: Option<&str>) -> bool {
+    let part = |name: &str| parts.get(name).map(|data| &**data);
+    let text = content.map(str::as_bytes).or_else(|| part("content.xml"));
+    let others = ["styles.xml", "meta.xml", "settings.xml"].map(part);
+    // A part that cannot be read has an error of its own.
+    !text
+        .into_iter()
+        .chain(others.into_iter().flatten())
+        .any(|data| {
+            package::xml(data)
+                .is_ok_and(|tree| tree.descendants().any(|n| linked(parts, n).is_err()))
+        })
+}
+
 /// Put what the elements of a part link to in the package into the part.
 fn embed(parts: &Parts, root: Node<'_, '_>, edits: &mut Vec<Edit>) -> Result<()> {
     let raw = root.document().input_text();
     for n in root.descendants().filter(|n| n.is_element()) {
-        let Some(link) = n.attribute((XLINK, "href")) else {
-            continue;
-        };
-        let target = link.trim_start_matches("./").trim_end_matches('/');
-        let kind = n.tag_name().name();
-        if target.is_empty() || kind == "a" {
-            continue;
-        }
-        let inner = if let Some(data) = parts.get(target) {
-            if !matches!(
-                kind,
-                "image"
-                    | "fill-image"
-                    | "background-image"
-                    | "list-level-style-image"
-                    | "object-ole"
-                    | "font-face-uri"
-            ) {
-                return Err("an object cannot be saved into this file yet");
+        let inner = match linked(parts, n)? {
+            Some(Linked::Data(data)) => {
+                let (prefix, own) = match n.lookup_prefix(OFFICE) {
+                    Some(prefix) => (prefix, String::new()),
+                    None => ("office", declare(&[(Some("office"), OFFICE)])),
+                };
+                let data = STANDARD.encode(data);
+                format!("<{prefix}:binary-data{own}>{data}</{prefix}:binary-data>")
             }
-            let (prefix, own) = match n.lookup_prefix(OFFICE) {
-                Some(prefix) => (prefix, String::new()),
-                None => ("office", declare(&[(Some("office"), OFFICE)])),
-            };
-            let data = STANDARD.encode(data);
-            format!("<{prefix}:binary-data{own}>{data}</{prefix}:binary-data>")
-        } else if let Some(data) = parts.get(&format!("{target}/content.xml")) {
-            // A formula stands in the file as it is. Another kind of object
-            // is a document of its own.
-            let tree = package::xml(data)?;
-            let formula = tree.root_element();
-            if kind != "object" || formula.tag_name().name() != "math" {
-                return Err("an object cannot be saved into this file yet");
-            }
-            tree.input_text()[formula.range()].to_owned()
-        } else {
-            continue;
+            Some(Linked::Formula(xml)) => xml,
+            None => continue,
         };
         unlink(raw, n, edits);
         let (end, closed) = tag_end(raw, n);

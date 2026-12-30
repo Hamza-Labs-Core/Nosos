@@ -32,7 +32,14 @@ pub(super) fn issues(doc: &Document) -> Vec<(SaveIssue, &'static str)> {
             out.push((issue, reason))
         }
     };
-    if marks::check(doc).is_err() || marks::parted(doc).is_err() {
+    let changes = marks::check(doc).is_ok()
+        && marks::parted(doc).is_ok_and(|parted| {
+            let doc = parted.as_ref().unwrap_or(doc);
+            let placed = objects::place(doc);
+            let doc = placed.as_ref().unwrap_or(doc);
+            mark_revisions_fit(doc) && deleted_runs_fit(doc)
+        });
+    if !changes {
         add(SaveIssue::TrackedChanges, no_changes())
     }
     if !marks::notes_fit(doc) {
@@ -75,6 +82,139 @@ fn joins(p: &Paragraph) -> bool {
         && !f.contents
         && !p.runs.iter().any(figures)
         && marks::formatting(&Format::default(), f).is_none()
+}
+
+/// Whether the change of the end of a paragraph can be written, before the
+/// paragraph `next`. `last` is for the last ones of the text or of a cell.
+fn end_fits(p: &Paragraph, next: Option<&Paragraph>, last: bool) -> bool {
+    match (&p.format.mark_revision, next) {
+        (None, _) => true,
+        (Some(info), Some(_)) if matches!(info.kind, Kind::Insertion | Kind::To) => true,
+        // The two are one until the change is rejected.
+        (Some(_), Some(next)) => joins(p) && joins(next),
+        // The last end of the text, or of a cell, cannot go.
+        (Some(_), None) => last,
+    }
+}
+fn ends_fit<'a>(ps: impl IntoIterator<Item = &'a Paragraph>, last: bool) -> bool {
+    let mut ps = ps.into_iter().peekable();
+    while let Some(p) = ps.next() {
+        if !end_fits(p, ps.peek().copied(), last) {
+            return false;
+        }
+    }
+    true
+}
+/// The same for the cells of a table, in the order of `Writer::table`.
+fn cells_fit<'a>(rows: &'a [Vec<Cell>], mut rest: &'a [Paragraph]) -> bool {
+    for c in rows.iter().flatten().filter(|c| !c.continuation) {
+        let mut parts = c.content(c.take_text(&mut rest)).peekable();
+        while let Some((ps, grid)) = parts.next() {
+            let fits = match grid {
+                Some(inner) => cells_fit(inner, ps),
+                None => ends_fit(ps, parts.peek().is_none()),
+            };
+            if !fits {
+                return false;
+            }
+        }
+    }
+    true
+}
+/// Whether every change of the end of a paragraph can be written. The
+/// paragraphs beside each other are those of `Writer::body`.
+fn mark_revisions_fit(doc: &Document) -> bool {
+    let mut start = 0;
+    let ends = doc.sections.iter().map(|(end, _)| *end);
+    for end in ends.chain([doc.blocks.len()]) {
+        // The writer has an error of its own for a section that is not there.
+        let blocks = doc.blocks.get(start..end).unwrap_or_default();
+        let mut done = start;
+        start = end;
+        for chunk in blocks.chunk_by(beside) {
+            done += chunk.len();
+            let fits = match &chunk[0] {
+                Block::Paragraph(_) => ends_fit(texts(chunk), done == doc.blocks.len()),
+                Block::Table(rows) => cells_fit(rows, &[]),
+                Block::Break => true,
+            };
+            if !fits {
+                return false;
+            }
+        }
+    }
+    true
+}
+fn beside(a: &Block, b: &Block) -> bool {
+    matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_)))
+}
+fn texts(blocks: &[Block]) -> impl Iterator<Item = &Paragraph> {
+    blocks.iter().filter_map(|b| match b {
+        Block::Paragraph(p) => Some(&**p),
+        _ => None,
+    })
+}
+/// Whether the list of changes cannot have this run, which has more than words.
+fn unsupported_deleted_run(r: &Run) -> bool {
+    let f = &r.format;
+    r.picture.is_some()
+        || f.note.is_some()
+        || f.comment_reference
+        || f.equation.is_some()
+        || f.reference.is_some()
+        || f.field.is_some()
+        || f.field_code.is_some()
+        || f.ruby.is_some()
+        || f.art.is_some()
+        || objects::object(r).is_some()
+}
+/// Whether the list of changes can have all that is deleted in the text, and in
+/// the notes and comments that are written with it.
+fn deleted_runs_fit(doc: &Document) -> bool {
+    let marks = marks::Marks::of(doc, false);
+    let fits = |r: &Run| {
+        let deleted = matches!(marks::change(&r.format), Some((Change::Deletion, _)));
+        !deleted || marks::passed(&r.format, false) || !unsupported_deleted_run(r)
+    };
+    let mut notes = std::collections::HashSet::new();
+    for p in marks::paragraphs(doc, false) {
+        let mut cited: Option<&Format> = None;
+        for r in &p.runs {
+            // What `Writer::paragraph` passes over before it asks for changes.
+            if marks::passed(&r.format, false)
+                || marks.knows(&r.format)
+                || cited.take().is_some_and(|note| marks.repeats(note, r))
+            {
+                continue;
+            }
+            if !fits(r) {
+                return false;
+            }
+            if let Some(id) = r.format.note.as_deref() {
+                cited = Some(&r.format);
+                notes.insert(id);
+            }
+        }
+    }
+    let aside = doc.footnotes.iter().chain(&doc.endnotes);
+    let cited = |p: &&Paragraph| {
+        let id = p.format.note.as_deref();
+        id.is_some_and(|id| notes.contains(id))
+    };
+    // The mark the reader put before the words of a note is not written.
+    let own = |p: &Paragraph| {
+        usize::from(p.format.numbered_note || (doc.directed_runs && marks.labelled(p)))
+    };
+    let mut aside = aside.filter(cited);
+    if !aside.all(|p| p.runs.iter().skip(own(p)).all(fits)) {
+        return false;
+    }
+    let mut comments = marks.written().into_iter();
+    comments.all(|id| {
+        marks::words(doc, &id)
+            .iter()
+            .all(|p| p.runs.iter().all(fits))
+    })
 }
 
 fn attr(s: &str) -> String {
@@ -628,17 +768,7 @@ impl Writer {
     /// Text that was deleted, for the list of changes.
     fn deleted(&mut self, r: &Run) -> Result<String> {
         let f = &r.format;
-        if r.picture.is_some()
-            || f.note.is_some()
-            || f.comment_reference
-            || f.equation.is_some()
-            || f.reference.is_some()
-            || f.field.is_some()
-            || f.field_code.is_some()
-            || f.ruby.is_some()
-            || f.art.is_some()
-            || objects::object(r).is_some()
-        {
+        if unsupported_deleted_run(r) {
             return no_changes();
         }
         let props = text_properties(f, &mut self.fonts);
@@ -1127,6 +1257,9 @@ impl Writer {
             current = Some(key);
             let next = ps.peek().copied();
             let ends = f.mark_revision.clone().filter(|_| !self.page);
+            if ends.is_some() && !end_fits(p, next, self.last) {
+                return no_changes();
+            }
             let mut following = String::new();
             let mut join = None;
             match (ends, next) {
@@ -1136,15 +1269,7 @@ impl Writer {
                     self.ending = format!(r#"<text:change-start text:change-id="{id}"/>"#);
                     following = format!(r#"<text:change-end text:change-id="{id}"/>"#);
                 }
-                // The two are one until the change is rejected.
-                (Some(info), Some(next)) => {
-                    if !joins(p) || !joins(next) {
-                        return no_changes();
-                    }
-                    join = Some(info);
-                }
-                // The last end of the text, or of a cell, cannot go.
-                (Some(_), None) if !self.last => return no_changes(),
+                (Some(info), Some(_)) => join = Some(info),
                 _ => {}
             }
             let start = out.len();
@@ -1339,20 +1464,11 @@ impl Writer {
                 )
                 .unwrap();
             }
-            for chunk in
-                blocks.chunk_by(|a, b| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))))
-            {
+            for chunk in blocks.chunk_by(beside) {
                 done += chunk.len();
                 self.last = done == doc.blocks.len();
                 match &chunk[0] {
-                    Block::Paragraph(_) => self.paragraphs(
-                        doc,
-                        chunk.iter().filter_map(|b| match b {
-                            Block::Paragraph(p) => Some(&**p),
-                            _ => None,
-                        }),
-                        &mut out,
-                    )?,
+                    Block::Paragraph(_) => self.paragraphs(doc, texts(chunk), &mut out)?,
                     Block::Table(rows) => self.table(doc, rows, &[], &mut out)?,
                     Block::Break => self.paragraph(
                         doc,
@@ -2001,10 +2117,14 @@ struct Prepared {
     /// The text of that file with the changes in it, when they fit there.
     content: Option<String>,
 }
-/// Whether a save changes the text of the file the document came in, and does
-/// not write it anew.
-pub(super) fn can_patch(doc: &Document) -> bool {
-    doc.odt_origin.is_some() && !doc.incomplete() && prepare(doc).is_ok_and(|p| p.content.is_some())
+/// The parts and the text of a save that changes the file the document came in.
+/// Nothing when that file has to be written anew.
+pub(super) fn prepared_patch(doc: &Document) -> Option<(Parts, String)> {
+    if doc.odt_origin.is_none() || doc.incomplete() {
+        return None;
+    }
+    let Prepared { parts, content, .. } = prepare(doc).ok()?;
+    Some((parts, content?))
 }
 fn prepare(doc: &Document) -> Result<Prepared> {
     let mut parts = Parts::new();
@@ -2118,12 +2238,15 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
             }
             declarations.push_str("</text:sequence-decls>");
         }
-        format!(
+        let xml = format!(
             r#"{XML}<office:document-content {NS} xmlns:math="http://www.w3.org/1998/Math/MathML" xmlns:ooow="http://openoffice.org/2004/writer">{}<office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{declarations}{body}</office:text></office:body></office:document-content>"#,
             writer.font_faces(),
             writer.styles,
             list_styles()
-        )
+        );
+        let all = &doc.preserved_objects;
+        objects::prune(all, &writer.objects, &mut parts, &mut writer.pictures, &xml);
+        xml
     };
     let changes = writer.regions.matches("<text:changed-region ").count();
     parts.extend(writer.pictures);
