@@ -2337,3 +2337,122 @@ fn a_change_in_a_tracked_insertion_is_refused() {
     assert_eq!(edit.paragraph_text(0).unwrap(), "AYone");
     assert_eq!(edit.paragraph_text(1).unwrap(), "twoX B");
 }
+
+#[test]
+fn text_that_is_partly_character_data_is_changed_whole() {
+    let italic = RunFormatPatch {
+        italic: Some(true),
+        ..Default::default()
+    };
+    let letter = DocRange::new(DocPos::new(0, 1), DocPos::new(0, 2));
+    // What looks like a tag in it is text.
+    for (inner, end) in [
+        ("A<![CDATA[B]]>C", "C"),
+        ("<![CDATA[A]]>BC", "C"),
+        ("A<![CDATA[B</]]>", "</"),
+        ("A&#66;<![CDATA[</text:p>]]>", "</text:p>"),
+    ] {
+        let text = format!("AB{end}");
+        let source = odt(
+            "",
+            &format!(r#"<text:p><text:span text:style-name="Strong">{inner}</text:span></text:p>"#),
+        );
+        for doc in [parse(&source).unwrap(), alone(&source)] {
+            let fresh = || {
+                let edit = EditSession::from_document(doc.clone());
+                assert_eq!(edit.paragraph_text(0).unwrap(), text);
+                edit
+            };
+            for offset in 0..=text.len() {
+                let mut edit = fresh();
+                type_at(&mut edit, 0, offset, "X");
+                let mut typed = text.clone();
+                typed.insert(offset, 'X');
+                assert_eq!(edit.paragraph_text(0).unwrap(), typed);
+                edit.decide_changes(None, false).unwrap();
+                assert_eq!(edit.paragraph_text(0).unwrap(), text);
+            }
+
+            let mut edit = fresh();
+            edit.delete_range(letter).unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), text);
+            assert_eq!(kinds(&edit), [Kind::Deletion]);
+            for (accept, left) in [(true, format!("A{end}")), (false, text.clone())] {
+                let mut edit = EditSession::from_document(edit.document().clone());
+                edit.decide_changes(None, accept).unwrap();
+                assert_eq!(edit.paragraph_text(0).unwrap(), left);
+            }
+
+            let mut edit = fresh();
+            edit.comment(letter, 0, "add", "note").unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), format!("A[*]B{end}"));
+            assert_eq!(edit.comments().unwrap().len(), 1);
+
+            let mut edit = fresh();
+            edit.apply_run_format(letter, &italic).unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), text);
+            assert_eq!(kinds(&edit), [Kind::Formatting]);
+            let slanted: String = runs(edit.document())
+                .into_iter()
+                .filter(|r| r.format.italic)
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(slanted, "B");
+
+            let mut edit = fresh();
+            edit.split_paragraph(DocPos::new(0, 2)).unwrap();
+            assert_eq!(edit.block_count(), 2);
+            assert_eq!(edit.paragraph_text(0).unwrap(), "AB");
+            assert_eq!(edit.paragraph_text(1).unwrap(), end);
+            assert!(runs(edit.document())
+                .iter()
+                .all(|r| r.format.bold || r.text.is_empty()));
+            edit.decide_changes(None, false).unwrap();
+            assert_eq!(edit.block_count(), 1);
+            assert_eq!(edit.paragraph_text(0).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn a_deletion_in_a_tracked_insertion_is_refused() {
+    let range = |from, to| DocRange::new(DocPos::new(0, from), DocPos::new(0, to));
+    for mut edit in recorded("Hello world") {
+        type_at(&mut edit, 0, 5, "one");
+        assert!(edit.replace_selection(range(3, 7), "X", None).is_err());
+        // Over its start, in it, all of it, over its end and around it.
+        for (from, to) in [(3, 7), (6, 7), (5, 8), (7, 10), (3, 10)] {
+            assert!(edit.delete_range(range(from, to)).is_err());
+        }
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Helloone world");
+        assert_eq!(kinds(&edit), [Kind::Insertion]);
+        // The words beside it are not in it.
+        edit.delete_range(range(8, 10)).unwrap();
+        edit.delete_range(range(3, 5)).unwrap();
+        apart(&edit);
+        edit.decide_changes(None, false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello world");
+        assert!(kinds(&edit).is_empty());
+    }
+}
+
+#[test]
+fn a_deletion_of_a_tracked_break_is_refused() {
+    let end = DocRange::new(DocPos::new(0, 5), DocPos::new(1, 0));
+    for mut edit in recorded("Hello world") {
+        edit.split_paragraph(DocPos::new(0, 5)).unwrap();
+        assert!(edit.delete_range(end).is_err());
+        assert_eq!(edit.block_count(), 2);
+        edit.decide_changes(None, false).unwrap();
+        assert_eq!(edit.block_count(), 1);
+        assert_eq!(edit.paragraph_text(0).unwrap(), "Hello world");
+    }
+    // The end is in an insertion of more paragraphs.
+    let source = odt(
+        &region("i1", "", "insertion", ""),
+        r#"<text:p>Hell<text:change-start text:change-id="i1"/>o</text:p><text:p>two<text:change-end text:change-id="i1"/></text:p>"#,
+    );
+    let mut edit = EditSession::open(&source).unwrap();
+    assert!(edit.delete_range(end).is_err());
+    assert_eq!(edit.block_count(), 2);
+}
