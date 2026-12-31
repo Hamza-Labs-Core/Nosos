@@ -1671,6 +1671,54 @@ fn prompts_that_are_sorted_stay_prompts_until_they_are_answered() {
     }
 }
 
+/// While a file is saved, the marks of its controls have names with numbers
+/// in them. Those of other programs can look like that, and none is left.
+#[test]
+fn elements_named_like_marks_of_a_save_stay_as_they_are() {
+    let bound = bound_to("{ABC}", "/t:form[1]/t:answer[1]");
+    let ext = r#"xmlns:ext="urn:ext""#;
+    for theirs in [
+        format!("<ext:prompt0 {ext}/><ext:bound0 {ext}/>"),
+        format!("<ext:prompt1 {ext}>1</ext:prompt1><ext:bound1 {ext}>1</ext:bound1>"),
+        format!("<ext:prompt0000000 {ext}/><ext:bound000000 {ext}/>"),
+        "<w:prompt0000000/><w:bound000000/>".to_owned(),
+        "<w:prompt0000001/><w:bound000001/><w:prompa0000001/><w:bouna000001/>".to_owned(),
+    ] {
+        for typed in ["Baker", "prompt0000000 bound000000"] {
+            let what = format!("{theirs} {typed}");
+            let mut session = alike(&format!("{theirs}{bound}"), false);
+            let first = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 9));
+            session.replace_selection(first, typed, None).unwrap();
+            let saved = write_docx(session.document()).unwrap();
+            let mut again = EditSession::open(&saved).unwrap();
+            // Another save, in which only the other one is still a prompt.
+            again
+                .insert_text(DocPos::new(2, 0), "x", None, false)
+                .unwrap();
+            for session in [&session, &again] {
+                let now = [(typed.to_owned(), false), ("Your town".to_owned(), true)];
+                assert_eq!(said(session), now, "{what}");
+                let data = UNANSWERED.replace("<answer>", &format!("<answer>{typed}"));
+                assert_eq!(data_of(session), data, "{what}");
+
+                let saved = write_docx(session.document()).unwrap();
+                let main = part(&saved, "word/document.xml");
+                assert_eq!(main.matches(&theirs).count(), 2, "{what}: {main}");
+                assert_eq!(main.matches("<w:dataBinding ").count(), 2, "{what}");
+                for name in names(&saved) {
+                    let rest = part(&saved, &name).replace(&theirs, "");
+                    let tree = roxmltree::Document::parse(&rest).unwrap();
+                    for n in tree.descendants() {
+                        let own = n.tag_name().name();
+                        let digits = own.bytes().rev().take_while(u8::is_ascii_digit);
+                        assert!(digits.count() < 6, "{what}: {own} in {name}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_bound_choice_is_picked_and_not_typed_over() {
     let list = r#"<w:dropDownList><w:listItem w:displayText="held" w:value="H"/><w:listItem w:displayText="No" w:value="N"/></w:dropDownList>"#;

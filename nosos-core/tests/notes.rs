@@ -187,6 +187,87 @@ fn text_typed_over_a_prompt_in_a_note_goes_to_its_data() {
     }
 }
 
+/// What each control of a part says, and whether that is a prompt.
+fn controls_of(edit: &EditSession, path: &str) -> Vec<(String, bool)> {
+    let notes = part(edit, path);
+    let tree = roxmltree::Document::parse(&notes).unwrap();
+    let controls = tree.descendants().filter(|n| n.tag_name().name() == "sdt");
+    controls
+        .map(|control| {
+            let all = control.descendants();
+            let words = all.filter(|n| n.tag_name().name() == "t");
+            let words = words.filter_map(|n| n.text()).collect();
+            let mut all = control.descendants();
+            (words, all.any(|n| n.tag_name().name() == "showingPlcHdr"))
+        })
+        .collect()
+}
+
+#[test]
+fn text_typed_over_a_prompt_after_other_words_of_a_note_goes_into_the_control() {
+    const EMPTY: &str = r#"<form xmlns="urn:test"><answer></answer></form>"#;
+    const OWN: &str = r#"<w:pPr><w:pStyle w:val="NososFootnote"/></w:pPr>"#;
+    for (kind, name, id, body, look) in [
+        ("footnote", "footnotes", "2", rich::FOOTNOTE, ""),
+        ("endnote", "endnotes", "end:2", rich::ENDNOTE, ""),
+        ("footnote", "footnotes", "2", rich::FOOTNOTE, OWN),
+    ] {
+        let tab = if look.is_empty() {
+            ""
+        } else {
+            "<w:r><w:tab/></w:r>"
+        };
+        let words = |text: &str| {
+            format!(
+                r#"<w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
+            )
+        };
+        let (before, prompt, after) = (words("Name: "), words("Your name"), words(" please"));
+        let inner = format!(
+            r#"<w:{kind} w:id="2"><w:p>{look}<w:r><w:{kind}Ref/></w:r>{tab}{before}<w:sdt><w:sdtPr><w:showingPlcHdr/><w:dataBinding w:prefixMappings="xmlns:t='urn:test'" w:xpath="/t:form[1]/t:answer[1]" w:storeItemID="{{ABC}}"/><w:text/></w:sdtPr><w:sdtContent>{prompt}</w:sdtContent></w:sdt>{after}</w:p></w:{kind}>"#
+        );
+        let inner: &'static str = Box::leak(inner.into_boxed_str());
+        let file = with_data(&rich::docx(body, &[(name, name, name, inner)]), EMPTY);
+        let path = format!("word/{name}.xml");
+        let data = |edit: &EditSession| part(edit, "customXml/item1.xml");
+        for (typed, held, is_prompt, answer) in [
+            // Over all of the prompt, over some of it, and all of it gone.
+            ("Name: Sam please", "Sam", false, "Sam"),
+            (
+                "Name: Your friend please",
+                "Your friend",
+                false,
+                "Your friend",
+            ),
+            ("Name:  please", "", false, ""),
+            // Beside it: what it asks stays a prompt.
+            ("Name: Dr Your name please", "Your name", true, ""),
+            ("Who: Your name please", "Your name", true, ""),
+        ] {
+            let what = format!("{kind} {look} {typed}");
+            let mut edit = EditSession::open(&file).unwrap();
+            let old = "Name: Your name please";
+            assert_eq!(edit.note_text(id).unwrap(), old, "{what}");
+            if look.is_empty() {
+                edit.set_note(id, typed).unwrap();
+            } else {
+                edit.footnote(DocPos::new(0, 5), typed, true).unwrap();
+            }
+            for edit in [&edit, &reopened(&edit)] {
+                assert_eq!(edit.note_text(id).unwrap(), typed, "{what}");
+                let now = [(held.to_owned(), is_prompt)];
+                assert_eq!(controls_of(edit, &path), now, "{what}");
+                let stored = EMPTY.replace("<answer>", &format!("<answer>{answer}"));
+                assert_eq!(data(edit), stored, "{what}");
+            }
+            assert!(edit.undo());
+            let then = [("Your name".to_owned(), true)];
+            assert_eq!(controls_of(&edit, &path), then, "{what}");
+            assert_eq!(data(&edit), EMPTY, "{what}");
+        }
+    }
+}
+
 #[test]
 fn what_is_more_than_text_is_not_lost_from_a_note() {
     const INNER: &str = r#"<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> See</w:t></w:r></w:p><w:p><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p><w:p><w:r><w:t>End</w:t></w:r></w:p></w:footnote>"#;
