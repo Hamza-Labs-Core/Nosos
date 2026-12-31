@@ -240,6 +240,12 @@ fn mark_of(edit: &EditSession, id: &str) -> Option<(ParagraphAt, usize)> {
 }
 
 impl EditorController {
+    /// The note whose mark is beside the caret.
+    fn note_here(&self) -> Option<std::sync::Arc<str>> {
+        let pos = self.cursor.range.focus;
+        let note = self.edit.note_at((pos.block, self.cursor.cell), pos.offset);
+        note.map(|(id, _)| id)
+    }
     fn note_choices(&self, ui: &EditorWindow, form: &mut ResearchForm) {
         let pos = self.cursor.range.focus;
         let end = form.note_kind == 1;
@@ -255,7 +261,7 @@ impl EditorController {
             .unwrap_or_default() as i32;
         form.place = i32::from(matches!(opt.position, "sectEnd" | "beneathText"));
         let notes = note_list(&self.edit, end);
-        let active = self.run().ok().and_then(|f| f.note);
+        let active = self.note_here();
         form.choice = notes
             .iter()
             .position(|(id, _)| Some(*id) == active.as_deref())
@@ -288,12 +294,8 @@ impl EditorController {
             };
             match action {
                 "notes" => {
-                    form.note_kind = i32::from(
-                        self.run()
-                            .ok()
-                            .and_then(|f| f.note)
-                            .is_some_and(|id| id.starts_with("end:")),
-                    );
+                    let end = self.note_here().is_some_and(|id| id.starts_with("end:"));
+                    form.note_kind = i32::from(end);
                     self.note_choices(ui, &mut form);
                 }
                 "sources" => {

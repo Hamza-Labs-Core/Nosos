@@ -70,11 +70,18 @@ fn run(text: &str, heading: bool, rtl: bool) -> String {
 fn citation(source: &Source, style: CitationStyle, index: usize) -> String {
     let locale = if source.arabic() { 1025 } else { 1033 };
     let code = format!(r"CITATION {} \l {locale}", source.tag);
-    let mut shown = run(&source.citation(style, index), false, source.arabic());
-    if style.raised() {
-        shown = shown.replacen("<w:rPr>", r#"<w:rPr><w:vertAlign w:val="superscript"/>"#, 1);
+    let shown = run(&source.citation(style, index), false, source.arabic());
+    let field = format!("{}{SEP}{shown}{END}", begin(&code, false));
+    in_style(field, style)
+}
+/// The field of a citation, whose result stands above the line in some styles.
+fn in_style(field: String, style: CitationStyle) -> String {
+    if !style.raised() {
+        return field;
     }
-    format!("{}{SEP}{shown}{END}", begin(&code, false))
+    let result = format!("{SEP}<w:r><w:rPr>");
+    let raised = format!(r#"{result}<w:vertAlign w:val="superscript"/>"#);
+    field.replacen(&result, &raised, 1)
 }
 struct Field<'a> {
     first: Node<'a>,
@@ -556,10 +563,11 @@ impl EditSession {
                     };
                     let number = marks.cited[&tag.to_lowercase()];
                     // Keep Word's switches (locators, prefix, suffix and locale).
-                    let change =
+                    let (range, field) =
                         f.update_citation(&source.citation(style, number), source.arabic())?;
-                    budget = budget.checked_sub(change.1.len()).ok_or("entry limit")?;
-                    pkg.edits.push(change);
+                    let field = in_style(field, style);
+                    budget = budget.checked_sub(field.len()).ok_or("entry limit")?;
+                    pkg.edits.push((range, field));
                     continue;
                 }
                 let Some(existing) = f.listing() else {

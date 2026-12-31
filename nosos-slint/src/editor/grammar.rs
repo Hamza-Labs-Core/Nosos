@@ -723,7 +723,7 @@ pub(super) fn grammar(p: &Paragraph) -> Vec<Fix> {
                         Rule::Waw,
                     );
                 }
-            } else if !(is_shouted(shown) && !is_shouted(said)) {
+            } else if !is_shouted(shown) || is_shouted(said) {
                 // "Their IS team" has a name of capitals.
                 if let Some(to) = verb(&words, i) {
                     fix(word.range.clone(), cased(shown, to), Rule::Agreement);

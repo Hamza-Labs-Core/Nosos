@@ -599,24 +599,32 @@ fn earlier<'t, K: Copy + Eq + Hash, T>(old: &'t HashMap<K, Vec<T>>, new: &[K]) -
     }
     was
 }
+/// What tells one control from another. Not every one has a number: then it is
+/// what it is bound to, its tag and its title.
+fn identity<'a>(control: Node<'a>) -> [&'a str; 4] {
+    let own = |key| setting(control, key).map_or("", contents);
+    let number = number(control);
+    if number.is_empty() {
+        ["", own("dataBinding"), own("tag"), own("alias")]
+    } else {
+        [number, "", "", ""]
+    }
+}
 /// The marks of the controls whose text is another one now.
 fn no_longer_prompts(before: &str, after: &str) -> Result<Edits> {
-    fn numbered<'a>(root: Node<'a>) -> impl Iterator<Item = Node<'a>> {
-        let all = root.descendants().filter(|n| name(*n) == "sdt");
-        all.filter(|n| !number(*n).is_empty())
-    }
     let old = xml(before.as_bytes())?;
     let new = xml(after.as_bytes())?;
-    let mut prompts: HashMap<&str, Vec<Option<String>>> = HashMap::new();
-    for control in numbered(old.root_element()) {
+    let mut prompts: HashMap<[&str; 4], Vec<Option<String>>> = HashMap::new();
+    for control in old.descendants().filter(|n| name(*n) == "sdt") {
         let prompt = prompting(control).then(|| text(control));
-        prompts.entry(number(control)).or_default().push(prompt);
+        prompts.entry(identity(control)).or_default().push(prompt);
     }
-    let controls: Vec<Node<'_>> = numbered(new.root_element()).collect();
-    let numbers: Vec<&str> = controls.iter().map(|n| number(*n)).collect();
+    let controls = new.descendants().filter(|n| name(*n) == "sdt");
+    let controls: Vec<Node<'_>> = controls.collect();
+    let keys: Vec<[&str; 4]> = controls.iter().map(|n| identity(*n)).collect();
     let answered = controls
         .iter()
-        .zip(earlier(&prompts, &numbers))
+        .zip(earlier(&prompts, &keys))
         .filter(|(n, was)| was.iter().any(Option::is_some) && !was.contains(&Some(text(**n))))
         .filter_map(|(n, _)| Some((setting(*n, "showingPlcHdr")?.range(), String::new())))
         .collect();

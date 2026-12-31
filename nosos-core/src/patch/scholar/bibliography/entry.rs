@@ -525,7 +525,7 @@ impl Source {
                 joined(&[start, work], " ")
             }
             S::Mla => {
-                let own_year = !journal && !(part && kind != K::Website);
+                let own_year = !journal && (!part || kind == K::Website);
                 let end = if own_year {
                     self.year.clone()
                 } else {

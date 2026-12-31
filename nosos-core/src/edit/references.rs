@@ -225,6 +225,8 @@ impl EditSession {
         None
     }
 
+    /// Write a footnote, or change the one that is here. Gives the place where
+    /// typing goes on: after the mark of a new one.
     pub fn footnote(&mut self, pos: DocPos, text: &str, edit: bool) -> Result<DocPos> {
         self.ensure_editable()?;
         let lines = notes::typed_lines(text)?;
@@ -281,7 +283,18 @@ impl EditSession {
         }
         self.settle_notes(doc)?;
         tracing::info!(edit, paragraphs = lines.len(), rtl, "wrote a footnote");
-        Ok(pos)
+        if edit {
+            return Ok(pos);
+        }
+        // The number in the mark can have more than one digit.
+        let mut end = 0;
+        let after = paragraph_at(&self.doc, (pos.block, None)).and_then(|p| {
+            p.runs.iter().find_map(|r| {
+                end += r.text.len();
+                (r.format.note.as_ref() == Some(&id)).then_some(end)
+            })
+        });
+        Ok(DocPos::new(pos.block, after.unwrap_or(pos.offset)))
     }
 }
 

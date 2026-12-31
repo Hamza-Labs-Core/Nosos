@@ -719,13 +719,17 @@ impl Pattern {
         let edge = edges(text, self.whole);
         let mut letters: Vec<Letter> = compared
             .char_indices()
-            .map(|(i, is)| Letter {
-                is,
-                raw: text[map[i].0..].chars().next().unwrap_or(is),
-                from: map[i].0,
-                to: map[i].1,
-                opens: edge(map[i].0),
-                closes: edge(map[i].1),
+            .map(|(i, is)| {
+                // Marks that are left out go with the last byte of their letter.
+                let (from, to) = (map[i].0, map[i + is.len_utf8() - 1].1);
+                Letter {
+                    is,
+                    raw: text[from..].chars().next().unwrap_or(is),
+                    from,
+                    to,
+                    opens: edge(from),
+                    closes: edge(to),
+                }
             })
             .collect();
         // One letter that stands for two, as ß does, is found whole.
