@@ -106,7 +106,7 @@ export component Segments inherits Rectangle {
     forward-focus: scope;
     height: 28px; border-radius: 6px; background: Tokens.surface;
     border-width: scope.has-focus ? 2px : 0px; border-color: Tokens.focus;
-    accessible-role: list; accessible-label: root.label;
+    accessible-role: AccessibleRole.list; accessible-label: root.label;
     function pick(at: int) {
         root.chosen = clamp(at, 0, root.names.length - 1);
         root.changed-to(root.chosen);
@@ -182,7 +182,7 @@ export component MiniList inherits Rectangle {
     border-radius: 9px; border-width: scope.has-focus ? 2px : 1px;
     border-color: scope.has-focus ? Tokens.focus : Tokens.border-card;
     background: Tokens.card; clip: true;
-    accessible-role: list; accessible-label: root.label;
+    accessible-role: AccessibleRole.list; accessible-label: root.label;
     accessible-value: root.chosen >= 0 && root.chosen < root.rows.length ? root.rows[root.chosen] : "";
     function pick(at: int) {
         if root.rows.length > 0 {

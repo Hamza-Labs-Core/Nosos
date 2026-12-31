@@ -31,6 +31,7 @@ pub use signs::signs_in;
 pub(crate) mod fields;
 pub use fields::TextPart;
 mod insert_file;
+pub(crate) mod locks;
 mod pages;
 mod paragraphs;
 mod pictures;
@@ -1421,6 +1422,7 @@ impl EditSession {
         if text.is_empty() {
             return self.clamp_pos(pos);
         }
+        self.unlocked(DocRange::collapsed(pos))?;
         if self.doc.track_changes {
             return self.record_text(DocRange::collapsed(pos), text);
         }
@@ -1514,6 +1516,7 @@ impl EditSession {
         if text.len() > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
         }
+        self.unlocked(range)?;
         if self.doc.track_changes {
             return self.record_text(range, text);
         }
@@ -2116,11 +2119,13 @@ impl EditSession {
     }
 
     fn delete_between(&mut self, range: DocRange, keep_drawings: bool) -> Result<DocPos> {
-        if self.doc.track_changes && !range.is_collapsed() {
-            self.ensure_editable()?;
-            return self.record_text(range, "");
-        }
         self.ensure_editable()?;
+        if !range.is_collapsed() {
+            self.unlocked(range)?;
+            if self.doc.track_changes {
+                return self.record_text(range, "");
+            }
+        }
         let (raw_start, raw_end) = range.ordered();
         if raw_start == raw_end {
             return self.clamp_pos(raw_start);
@@ -2338,10 +2343,11 @@ impl EditSession {
 
     /// Split the paragraph at `pos` into two paragraphs (Enter key), returning the start of the new paragraph.
     pub fn split_paragraph(&mut self, pos: DocPos) -> Result<DocPos> {
+        self.ensure_editable()?;
+        self.unlocked(DocRange::collapsed(pos))?;
         if self.doc.track_changes {
             return self.record_break(pos, true);
         }
-        self.ensure_editable()?;
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
@@ -2555,6 +2561,12 @@ impl EditSession {
         self.ensure_editable()?;
         if block == 0 || block >= self.doc.blocks.len() {
             return Err("no previous block to merge with");
+        }
+        if let [Block::Paragraph(prev), Block::Paragraph(cur)] = &self.doc.blocks[block - 1..=block]
+        {
+            if prev.format.control_locked || cur.format.control_locked {
+                return Err(locks::LOCKED);
+            }
         }
         if self.doc.track_changes {
             let at = self
@@ -3000,6 +3012,7 @@ impl EditSession {
         if self.doc.blocks.len().saturating_add(2) > MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
+        self.unlocked_between(after_block + 1)?;
         let old_text_bytes = self.text_bytes;
         let old_word_count = self.word_count;
         let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
@@ -3051,6 +3064,7 @@ impl EditSession {
             return Err("block index out of bounds");
         }
         let idx = after_block + 1;
+        self.unlocked_between(idx)?;
         let before = matches!(self.doc.blocks[after_block], Block::Table(_));
         let after = matches!(self.doc.blocks.get(idx), Some(Block::Table(_)));
         let count = 1 + usize::from(before) + usize::from(after);
@@ -3154,6 +3168,9 @@ impl EditSession {
                         r.format.object != 0 || r.format.change == Some(crate::Change::Deletion)
                     }) {
                         return Err("the cell holds a picture, a note or a comment");
+                    }
+                    if cell.paragraphs.iter().any(locks::is_locked) {
+                        return Err(locks::LOCKED);
                     }
                     cell.paragraphs
                         .iter()
@@ -3973,6 +3990,7 @@ fn unmarked(f: &mut Format, paragraph: &Format) {
 /// something other than typed text goes: a list marker, an object, a deletion.
 fn authored(mut f: Format, paragraph: &Format) -> Format {
     unmarked(&mut f, paragraph);
+    locks::leave(&mut f);
     if !lends_format(&f) {
         let (bold, italic, underline) = (f.bold, f.italic, f.underline);
         let deleted = f.change == Some(crate::Change::Deletion);
@@ -4126,14 +4144,19 @@ fn inherited<const N: usize>(
         around.0.iter().rev().find(|r| !waits(r)),
         around.1.iter().find(|r| !waits(r)),
     ];
-    let mut f = neighbours
+    let near = neighbours
         .into_iter()
         .chain(beyond.into_iter().filter(|_| field))
         .flatten()
         .filter(|r| !waits(r))
         .map(|r| &r.format)
         // The mark of a list has a look of its own.
-        .find(|f| lends_format(f) && !f.generated_marker)
+        .filter(|f| lends_format(f) && !f.generated_marker);
+    // Beside a locked control, typed text goes with what can be edited.
+    let mut f = near
+        .clone()
+        .find(|f| !f.control_locked)
+        .or_else(|| near.clone().next())
         .cloned()
         .unwrap_or_else(|| {
             let mut f = nearest_look(around, paragraph);
@@ -4144,6 +4167,7 @@ fn inherited<const N: usize>(
             }
             f
         });
+    locks::leave(&mut f);
     f.generated_marker = false;
     f.field_code = None;
     f.complex_field = 0;
@@ -4282,6 +4306,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control
+        && a.control_locked == b.control_locked
         && a.simple_field == b.simple_field
         && a.complex_field == b.complex_field
         && a.stands_in == b.stands_in

@@ -29,15 +29,23 @@ fn fields<'a>(root: Node<'a>) -> impl Iterator<Item = Node<'a>> {
         let Some(p) = n.parent_element() else {
             return false;
         };
+        // The lock of a control is one for all that is in it.
+        let locked = || {
+            let mut around = n.ancestors().filter(|a| name(*a) == "sdt");
+            around.any(|a| {
+                let own = find(a, "sdtPr").map_or("", |p| val(p, "lock"));
+                matches!(own, "contentLocked" | "sdtContentLocked")
+            })
+        };
         match name(p) {
             "sdtPr" => {
-                matches!(name(*n), "checkbox" | "dropDownList" | "comboBox" | "date")
-                    && !matches!(val(p, "lock"), "contentLocked" | "sdtContentLocked")
+                matches!(name(*n), "checkbox" | "dropDownList" | "comboBox" | "date") && !locked()
             }
             "ffData" => {
                 legacy(*n)
                     && find(p, "enabled").is_none_or(on)
                     && (name(*n) != "textInput" || val(*n, "type") == "date")
+                    && !locked()
             }
             _ => false,
         }
@@ -408,7 +416,11 @@ pub(super) fn bind(
             continue;
         }
         let item = path.replacen("itemProps", "item", 1);
-        let tree = xml(parts.get(&item).ok_or(BAD)?)?;
+        // Another control may have changed the same data just before.
+        let data = changed.get(&item).cloned();
+        let data = data.or_else(|| parts.get(&item).map(|d| d.to_vec()));
+        let data = data.ok_or(BAD)?;
+        let tree = xml(&data)?;
         let mut node = tree.root();
         for step in attribute(b, "xpath")
             .strip_prefix('/')

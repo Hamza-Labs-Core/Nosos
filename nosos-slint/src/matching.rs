@@ -314,12 +314,14 @@ impl Query {
         found
     }
 
-    /// What takes the place of `found`. Unless the match is exact, small
-    /// letters follow the capitals of what they replace, as in Word.
-    pub fn replacement(&self, found: &str, with: &str) -> String {
+    /// What takes the place of the match that is here in `text`. Unless the
+    /// match is exact, small letters follow the capitals of what they replace,
+    /// as in Word.
+    pub fn replacement(&self, text: &str, range: Range<usize>, with: &str) -> String {
         if let Some(pattern) = &self.pattern {
-            return pattern.replacement(found, with);
+            return pattern.replacement(text, range, with);
         }
+        let found = text.get(range).unwrap_or_default();
         if self.exact || with.chars().any(char::is_uppercase) {
             return with.to_owned();
         }

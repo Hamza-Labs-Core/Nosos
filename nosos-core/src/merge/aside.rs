@@ -292,6 +292,8 @@ pub(super) fn letters(
     };
     // Pages without a header of their own would show that of the letter before.
     let mut blanks = String::new();
+    let told = sections.iter().copied().find(|s| !named(*s).is_empty());
+    let relations = relations_of(told.unwrap_or(opening));
     for (header, kind) in &missing {
         let Some(side) = all.iter().find(|side| side.header == *header) else {
             continue;
@@ -309,8 +311,7 @@ pub(super) fn letters(
         add(side, &part, &id)?;
         let which = if *header { "header" } else { "footer" };
         blanks.push_str(&format!(
-            r#"<w:{which}Reference w:type="{kind}" r:id="{id}" xmlns:r="{R}"/>"#,
-            R = relations_of(opening)
+            r#"<w:{which}Reference w:type="{kind}" r:id="{id}" xmlns:r="{relations}"/>"#
         ));
     }
 
@@ -405,11 +406,18 @@ fn begins_on_a_page(section: Node<'_>, xml: &str, blanks: &str) -> Edits {
     let mut edits = vec![];
     let head = section.range().start;
     let own = &xml[section.range()];
+    if own.ends_with("/>") {
+        // It has nothing in it yet, so it gets an end of its own.
+        let (begin, end) = (patch::start_tag(own), patch::end_tag(own));
+        let all = format!(r#"{begin}{blanks}<w:pgNumType w:start="1"/>{end}"#);
+        return vec![(section.range(), all)];
+    }
+    let last = own.rfind("</").map(|at| head + at);
     let children = || section.children().filter(|n| n.is_element());
     if !blanks.is_empty() {
         // The references come first of all.
-        if let Some(first) = children().next() {
-            let at = first.range().start;
+        let first = children().next().map(|n| n.range().start);
+        if let Some(at) = first.or(last) {
             edits.push((at..at, blanks.to_owned()))
         }
     }
@@ -432,8 +440,8 @@ fn begins_on_a_page(section: Node<'_>, xml: &str, blanks: &str) -> Edits {
         None => {
             let after = |n: &Node<'_>| AFTER_NUMBERS.contains(&n.tag_name().name());
             let at = children().find(after).map(|n| n.range().start);
-            let at = at.or_else(|| own.rfind("</").map(|at| head + at));
-            at.map(|at| (at, r#"<w:pgNumType w:start="1"/>"#.to_owned()))
+            at.or(last)
+                .map(|at| (at, r#"<w:pgNumType w:start="1"/>"#.to_owned()))
         }
     };
     edits.extend(fresh.map(|(at, text)| (at..at, text)));

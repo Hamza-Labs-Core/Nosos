@@ -35,6 +35,23 @@ fn child<'a>(n: Node<'a>, k: &str) -> Option<Node<'a>> {
 fn value<'a>(n: Node<'a>, k: &str) -> &'a str {
     child(n, k).map_or("", |c| attr(c, "val"))
 }
+/// A content control that says that what is in it stays as it is.
+pub(crate) fn keeps_content(n: Node<'_>) -> bool {
+    let lock = || child(n, "sdtPr").map_or("", |pr| value(pr, "lock"));
+    tag(n) == "sdt" && matches!(lock(), "contentLocked" | "sdtContentLocked")
+}
+/// A choice that is bound to data of the file. Word shows that data, so text
+/// typed over the choice would be gone there: it is only picked.
+fn only_picked(n: Node<'_>) -> bool {
+    let has = |pr, key| child(pr, key).is_some();
+    tag(n) == "sdt"
+        && child(n, "sdtPr").is_some_and(|pr| {
+            has(pr, "dataBinding")
+                && ["date", "dropDownList", "checkbox"]
+                    .iter()
+                    .any(|key| has(pr, key))
+        })
+}
 /// A border named by reading direction is stored with the physical name that
 /// a left-to-right table gives it. Mirrored tables swap the pair afterwards.
 fn edge<'a>(borders: Node<'a>, side: &str) -> Option<Node<'a>> {
@@ -2644,6 +2661,7 @@ impl<'a> Reader<'a> {
                                     ))
                             })
                         });
+                    f.control_locked |= keeps_content(n) || only_picked(n);
                     if f.control == 0 {
                         self.control += 1;
                         f.control = self.control;
@@ -3773,6 +3791,7 @@ impl<'a> Reader<'a> {
         }
         f.indent_set = [false; 3];
         f.mark = None;
+        f.control_locked = self.word && n.ancestors().any(|a| keeps_content(a) || only_picked(a));
         let ends = prop
             .and_then(|pr| child(pr, "rPr"))
             .and_then(|r| {

@@ -2,6 +2,7 @@
 //! Reference dialogs never log source text, file names or formulas.
 use super::*;
 use crate::ResearchForm;
+use nosos_core::edit::ParagraphAt;
 use nosos_core::scholar::{
     bibtex, equation_preview, CitationStyle, Listing, NoteOptions, Source, SourceKind,
 };
@@ -224,6 +225,20 @@ pub(super) fn preview(ui: &EditorWindow, add: bool) {
     ui.set_math_preview(image);
 }
 
+/// Where the mark of this note is, in the text or in a table: the paragraph
+/// and the place after the mark.
+fn mark_of(edit: &EditSession, id: &str) -> Option<(ParagraphAt, usize)> {
+    edit.selection_paragraphs().find_map(|(at, p)| {
+        let mut end = 0;
+        let mut runs = p.runs.iter();
+        let found = runs.any(|r| {
+            end += r.text.len();
+            r.format.note.as_deref() == Some(id)
+        });
+        found.then_some((at, end))
+    })
+}
+
 impl EditorController {
     fn note_choices(&self, ui: &EditorWindow, form: &mut ResearchForm) {
         let pos = self.cursor.range.focus;
@@ -333,6 +348,18 @@ impl EditorController {
                 form.title = self.edit.note_text(id).ok_or(BAD)?.into();
                 form.note = id.into();
                 keep = true;
+            }
+            "note-go" => {
+                let notes = note_list(&self.edit, end);
+                let id = notes.get(form.choice as usize).ok_or(BAD)?.0;
+                let ((block, cell), offset) = mark_of(&self.edit, id).ok_or(BAD)?;
+                self.layout.ensure_all(self.edit.document())?;
+                self.caret_at(DocPos::new(block, offset));
+                self.cursor.cell = cell;
+                self.viewed = None;
+                self.edit.break_typing_coalesce();
+                ui.set_dialog("".into());
+                return Ok(());
             }
             "note-save" => self.edit.set_note(&form.note, &form.title)?,
             "note-format" => self.edit.set_note_options(end, options(&form)?)?,

@@ -554,6 +554,9 @@ impl EditSession {
                 if pieces.len() != 1 || new.is_empty() || new.contains(['\n', '\r', '\u{c}']) {
                     return Err("invalid selection");
                 }
+                if super::locks::touches(para, piece.start..piece.end) {
+                    return Err(super::locks::LOCKED);
+                }
                 let mut changed = para.clone();
                 if piece.start == piece.end {
                     insert_into_paragraph(&mut changed, piece.start, new, None);

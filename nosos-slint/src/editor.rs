@@ -435,6 +435,8 @@ struct Found {
     revision: u64,
     query: Query,
     hits: Vec<(Spot, usize)>,
+    /// A text was too long for the pattern, so there may be more.
+    cut: bool,
 }
 
 /// What the editor asks of the desktop around it.
@@ -555,6 +557,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         replace::CUT => (
             "النمط معقد على فقرة طويلة، فلم تُفحص إلى آخرها. بسّط النمط ثم ابحث مرة أخرى.",
             "The pattern is too complex for a long paragraph, which was not searched to its end. Make the pattern simpler and search again.",
+        ),
+        replace::UNFINISHED => (
+            "لم يُستبدل شيء. النمط معقد على فقرة طويلة، فلم تُفحص إلى آخرها. بسّط النمط ثم استبدل مرة أخرى.",
+            "Nothing was replaced. The pattern is too complex for a long paragraph, which was not searched to its end. Make the pattern simpler and replace again.",
         ),
         "invalid page geometry" => (
             "حجم الصفحة أو هوامشها في هذا المستند غير صالح.",
@@ -940,8 +946,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Select text or cells inside one table.",
         ),
         replace::KEPT => (
-            "لا يمكن تعديل هذه النتيجة هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
-            "This match can't be edited here, such as text in a note or a comment, or text deleted in review. To change a header or footer, double-click it, or use Replace all.",
+            "لا يمكن تعديل هذه النتيجة هنا، كنص في حاشية أو تعليق، أو في عنصر تحكم مقفل، أو نص حُذف في المراجعة. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
+            "This match can't be edited here, such as text in a note, a comment or a locked content control, or text deleted in review. To change a header or footer, double-click it, or use Replace all.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -990,6 +996,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "الأنماط المضمّنة في Word لا تُعاد تسميتها ولا تُحذف.",
             "Word's built-in styles can't be renamed or deleted.",
         ),
+        "the list of this style cannot be copied" => (
+            "لهذا النمط قائمة يعرّفها نمط قائمة آخر أو تعدادها صور، فلا يمكن نسخه. لم يتغير شيء في الملفين. انسخ الأنماط الأخرى وحدها.",
+            "This style has a list that a list style defines, or bullets that are pictures, so it can't be copied. Neither file was changed. Copy the other styles by themselves.",
+        ),
         organizer::NOT_A_TEMPLATE => (
             "تعذّرت قراءة الملف. اختر ملف ‎.dotx أو ‎.dotm أو ‎.docx أو ‎.docm.",
             "This file can't be read. Choose a .dotx, .dotm, .docx or .docm file.",
@@ -997,6 +1007,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         organizer::SAME_FILE => (
             "هذا هو المستند المفتوح. اختر ملفًا آخر.",
             "This is the open document. Choose another file.",
+        ),
+        organizer::NOT_OPEN => (
+            "افتح الملف الآخر أولًا، ثم أعد المحاولة.",
+            "Open the other file first, then try again.",
         ),
         organizer::ALL_THERE => (
             "كل الأنماط المخصصة موجودة هناك.",
@@ -2953,10 +2967,10 @@ impl EditorController {
         };
         let found = self.found(&query);
         self.step(ui, &found.hits, back);
-        self.found = Some(found);
-        if query.is_cut() {
+        if found.cut {
             self.hint = Some(replace::CUT)
         }
+        self.found = Some(found);
         Ok(())
     }
 
@@ -2965,12 +2979,15 @@ impl EditorController {
         let revision = self.edit.revision();
         match self.found.take() {
             Some(found) if found.revision == revision && found.query == *query => found,
-            _ => Found {
-                revision,
-                // The query is kept as it was before the search.
-                query: query.clone(),
-                hits: self.search(query),
-            },
+            _ => {
+                let hits = self.search(query);
+                Found {
+                    revision,
+                    query: query.clone(),
+                    hits,
+                    cut: query.is_cut(),
+                }
+            }
         }
     }
 

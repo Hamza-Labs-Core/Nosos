@@ -9,6 +9,8 @@ use std::io::Read;
 pub(super) const NOT_A_TEMPLATE: &str = "choose a Word template or document";
 pub(super) const SAME_FILE: &str = "the organizer needs another file";
 pub(super) const ALL_THERE: &str = "every style is there already";
+/// The path was changed after its file was opened.
+pub(super) const NOT_OPEN: &str = "the other file is not open";
 const BAD: &str = "invalid style settings";
 /// More than a file that can be read has.
 const LARGEST: u64 = 64 * 1024 * 1024;
@@ -53,7 +55,7 @@ fn rows(
     open: bool,
     arabic: bool,
 ) -> ModelRc<SharedString> {
-    let row = |style: &FileStyle| {
+    let row = |style: &FileStyle| -> SharedString {
         if open {
             format!("{} · {}", style.name, compared(style, others, arabic)).into()
         } else {
@@ -76,10 +78,26 @@ fn is_local(path: &str) -> bool {
     slashes.count() < 2 && !path.contains("://")
 }
 
+/// The file that a typed path names.
+fn typed_path(text: &str) -> PathBuf {
+    let path = PathBuf::from(text.trim().trim_matches('"'));
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+impl Shelf {
+    /// Forget the other file, which no path names any more.
+    fn close(&mut self) {
+        self.path = PathBuf::new();
+        self.bytes = None;
+        self.other.clear();
+    }
+}
+
 impl EditorController {
     /// Read the other file.
     fn open_shelf(&mut self, path: &str) -> Result<()> {
-        let path = PathBuf::from(path.trim().trim_matches('"'));
+        self.shelf.close();
+        let path = typed_path(path);
         if !has_extension(&path, &["dotx", "dotm", "docx", "docm"]) {
             return Err(NOT_A_TEMPLATE);
         }
@@ -89,11 +107,13 @@ impl EditorController {
         {
             return Err(SAME_FILE);
         }
-        let path = std::path::absolute(&path).unwrap_or(path);
         let mut bytes = vec![];
         std::fs::File::open(&path)
             .and_then(|file| file.take(LARGEST + 1).read_to_end(&mut bytes))
             .map_err(|_| NOT_A_TEMPLATE)?;
+        if bytes.len() as u64 > LARGEST {
+            return Err(NOT_A_TEMPLATE);
+        }
         self.shelf.other = organizer::file_styles(&bytes).map_err(|_| NOT_A_TEMPLATE)?;
         self.shelf.path = path;
         self.shelf.bytes = Some(bytes);
@@ -258,6 +278,21 @@ impl EditorController {
         }
         let form = ui.get_organizer();
         let other = form.other >= 0;
+        // The lists and the buttons are for the file at the path that is
+        // shown, and nothing is written into another one.
+        let moved = self.shelf.bytes.is_some() && typed_path(&form.path) != self.shelf.path;
+        if moved || matches!(action, "path" | "open") {
+            let name = usize::try_from(form.own)
+                .ok()
+                .and_then(|at| self.shelf.own.get(at))
+                .map_or_else(String::new, |s| s.name.clone());
+            self.shelf.close();
+            self.show_shelf(ui, false, &name);
+        }
+        let needs = matches!(action, "attach" | "copy" | "copy-all");
+        if self.shelf.bytes.is_none() && (needs || other && matches!(action, "rename" | "delete")) {
+            return Err(NOT_OPEN);
+        }
         let at = usize::try_from(form.own.max(form.other)).ok();
         let from = if other {
             &self.shelf.other
@@ -269,7 +304,7 @@ impl EditorController {
         let mut shown = other;
         let arabic = ui.get_ui_rtl();
         let said = match action {
-            "select" => {
+            "select" | "path" => {
                 self.tell_style(ui);
                 return Ok(());
             }

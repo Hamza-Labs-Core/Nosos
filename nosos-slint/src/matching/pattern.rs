@@ -3,7 +3,11 @@
 //! program that reads the text once with all of its choices side by side, so
 //! no pattern can take time that grows faster than the text.
 use super::{is_mark, undivided};
-use std::{cell::Cell, ops::Range};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    sync::Arc,
+};
 
 /// The pattern cannot be read.
 pub(crate) const BAD_PATTERN: &str = "invalid search pattern";
@@ -25,6 +29,7 @@ const SLOTS: usize = 20;
 const UNSET: u32 = u32::MAX;
 
 type Slots = [u32; SLOTS];
+type Letters = Arc<[Letter]>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -79,7 +84,7 @@ enum Step {
 }
 
 /// A pattern that is ready to be searched for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct Pattern {
     program: Vec<Step>,
     exact: bool,
@@ -88,9 +93,23 @@ pub(super) struct Pattern {
     wildcards: bool,
     /// A text was too long for this pattern, and only a part of it was read.
     cut: Cell<bool>,
+    /// The text that was replaced in last, for the next match in it.
+    last: RefCell<Option<(String, Letters)>>,
 }
 
+impl PartialEq for Pattern {
+    /// What was searched before makes no other pattern of it.
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program
+            && self.exact == other.exact
+            && self.divided == other.divided
+            && self.wildcards == other.wildcards
+    }
+}
+impl Eq for Pattern {}
+
 /// A character of the text as it is compared, as it is written, and where.
+#[derive(Debug)]
 struct Letter {
     is: char,
     raw: char,
@@ -530,17 +549,12 @@ struct Search<'a> {
     program: &'a [Step],
     text: &'a [Letter],
     exact: bool,
-    /// The text is only what was found, so nobody knows what is around it.
-    alone: bool,
     left: u64,
     stack: Vec<(usize, Slots)>,
 }
 
 impl Search<'_> {
     fn holds(&self, edge: Edge, at: usize) -> bool {
-        if self.alone && (at == 0 || at == self.text.len()) {
-            return true;
-        }
         let word = |at: Option<usize>| {
             at.and_then(|at| self.text.get(at))
                 .is_some_and(|l| in_word(l.raw))
@@ -584,18 +598,19 @@ impl Search<'_> {
         }
     }
 
-    /// The first match from here on, or one of all the text when it is alone.
+    /// The first match from here on. What is before is still there to see for
+    /// an edge.
     fn next(&mut self, ways: &mut [Ways; 2], from: usize) -> Option<Slots> {
         let mut best = None;
         let [now, then] = ways;
         now.clear();
         for at in from..=self.text.len() {
-            if best.is_none() && (!self.alone || at == from) {
+            if best.is_none() {
                 let mut slots = [UNSET; SLOTS];
                 slots[0] = at as u32;
                 self.reach(now, 0, at, slots);
             }
-            if now.all.is_empty() && (best.is_some() || self.alone) {
+            if now.all.is_empty() && best.is_some() {
                 break;
             }
             if self.left == 0 {
@@ -610,7 +625,6 @@ impl Search<'_> {
                             self.reach(then, step + 1, at + 1, slots)
                         }
                     }
-                    _ if self.alone && at != self.text.len() => {}
                     _ => {
                         slots[1] = at as u32;
                         best = Some(slots);
@@ -660,6 +674,7 @@ impl Pattern {
             divided: typed.contains('\u{ad}'),
             wildcards,
             cut: Cell::new(false),
+            last: RefCell::new(None),
         })
     }
 
@@ -690,13 +705,12 @@ impl Pattern {
             .collect()
     }
 
-    fn search<'a>(&'a self, text: &'a [Letter], alone: bool) -> Search<'a> {
+    fn search<'a>(&'a self, text: &'a [Letter]) -> Search<'a> {
         let work = (text.len() as u64 + 1) * self.program.len() as u64;
         Search {
             program: &self.program,
             text,
             exact: self.exact,
-            alone,
             left: (work * 8 + 10_000).min(MAX_STEPS),
             stack: vec![],
         }
@@ -705,7 +719,7 @@ impl Pattern {
     /// Every match in `text` that has something in it, in order.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
         let letters = self.letters(text);
-        let mut search = self.search(&letters, false);
+        let mut search = self.search(&letters);
         let len = self.program.len();
         let mut ways = [Ways::new(len), Ways::new(len)];
         let mut found = vec![];
@@ -748,16 +762,34 @@ impl Pattern {
         found
     }
 
-    /// What `with` makes of `found`, with the text of its groups.
-    pub fn replacement(&self, found: &str, with: &str) -> String {
+    /// The letters of a text that has more than one match to replace.
+    fn letters_again(&self, text: &str) -> Letters {
+        let mut last = self.last.borrow_mut();
+        if let Some((_, letters)) = last.as_ref().filter(|(own, _)| own == text) {
+            return letters.clone();
+        }
+        let letters: Letters = self.letters(text).into();
+        *last = Some((text.to_owned(), letters.clone()));
+        letters
+    }
+
+    /// What `with` makes of the match that is here in `text`, with the text of
+    /// its groups. The pattern reads the match where it stands: alone, it
+    /// could be found another way, as `foo` of `afoo` is by `^(foo)|(foo)`.
+    pub fn replacement(&self, text: &str, range: Range<usize>, with: &str) -> String {
         if !with.contains(['\\', '^', '$']) {
             return with.to_owned();
         }
-        let letters = self.letters(found);
+        let found = text.get(range.clone()).unwrap_or_default();
+        let letters = self.letters_again(text);
         let len = self.program.len();
         let mut ways = [Ways::new(len), Ways::new(len)];
-        let slots = self.search(&letters, true).next(&mut ways, 0);
-        let slots = slots.unwrap_or([UNSET; SLOTS]);
+        let from = letters.partition_point(|l| l.from < range.start);
+        let slots = self
+            .search(&letters)
+            .next(&mut ways, from)
+            .filter(|slots| slots[0] as usize == from)
+            .unwrap_or([UNSET; SLOTS]);
         let group = |number: usize| {
             let (start, end) = (slots[number * 2] as usize, slots[number * 2 + 1] as usize);
             if number == 0 {
@@ -767,7 +799,7 @@ impl Pattern {
             match (letters.get(start), end.checked_sub(1)) {
                 (Some(first), Some(last)) if start < end => letters
                     .get(last)
-                    .and_then(|last| found.get(first.from..last.to))
+                    .and_then(|last| text.get(first.from..last.to))
                     .unwrap_or_default(),
                 _ => "",
             }

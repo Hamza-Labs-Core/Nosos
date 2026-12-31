@@ -379,8 +379,8 @@ impl EditorController {
         }
         let (done, _) = self.edit.replace_everywhere(
             &found,
-            |doc| replace::matches_in(query, doc),
-            |old| query.replacement(old, with),
+            |doc| Ok(replace::matches_in(query, doc)),
+            |text, range| query.replacement(text, range, with),
         )?;
         if !done.is_empty() {
             self.viewed = None;

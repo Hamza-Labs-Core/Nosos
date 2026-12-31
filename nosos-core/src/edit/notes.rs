@@ -5,6 +5,7 @@
 use super::references::renumber;
 use super::replace::{paragraph_at, ParagraphAt};
 use super::*;
+use std::ops::Range;
 
 /// How a break inside a paragraph is shown among the lines.
 pub(crate) const SOFT: char = '\u{2028}';
@@ -193,6 +194,7 @@ fn look_of(p: &Paragraph, number: usize) -> Format {
     format.revision_info = None;
     format.commented = None;
     format.control = 0;
+    format.control_locked = false;
     format
 }
 /// Another paragraph after one of the note.
@@ -304,6 +306,7 @@ impl EditSession {
         if old == new {
             return Ok(());
         }
+        self.unlocked_note(id)?;
         let result = if self.doc.origin.is_some() && self.doc.odt_origin.is_none() {
             self.patch_note(id, &old, &new)
         } else {
@@ -317,6 +320,16 @@ impl EditSession {
             "changed the paragraphs of a note"
         );
         result
+    }
+
+    /// Refuse to write a note anew that has locked text in it.
+    pub(super) fn unlocked_note(&self, id: &str) -> Result<()> {
+        let all = self.doc.footnotes.iter().chain(&self.doc.endnotes);
+        let mut own = all.filter(|p| p.format.note.as_deref() == Some(id));
+        if own.any(locks::is_locked) {
+            return Err(locks::LOCKED);
+        }
+        Ok(())
     }
 
     fn retype_note(&mut self, id: &str, old: &[String], new: &[String]) -> Result<()> {

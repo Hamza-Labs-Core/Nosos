@@ -146,11 +146,11 @@ Press <kbd>Alt+Q</kbd> and choose **Line numbers and hyphenation**. Move with <k
 The style organizer shows the styles of your document beside those of a Word template or of another Word document. It works with `.dotx`, `.dotm`, `.docx` and `.docm` files.
 
 1. Press <kbd>Alt+Q</kbd> and choose **Style organizer…**.
-2. Choose **Browse…**, or type the path of the file and choose **Open**. The template that the document is attached to opens by itself when it is on this computer.
+2. Choose **Browse…**, or type the path of the file and choose **Open**. The template that the document is attached to opens by itself when it is on this computer. After a change of the path, choose **Open** again.
 3. Choose a style in one of the two lists. The line below says what kind it is and whether the other file has it, with the same look or a different one.
 4. Choose **Copy** to put it in the other file, or **Copy all** for every custom style that is missing there.
 
-- A style brings along the styles that it is based on, goes on to or is linked with, and its numbering.
+- A style brings along the styles that it is based on, goes on to or is linked with, and its numbering. A style whose list comes from a list style, or has pictures for bullets, cannot be copied. Nosos says so and changes neither file.
 - A style of the same name is left alone until you turn on **Replace a style of the same name**.
 - **Rename** and **Delete** work for custom styles, on either side. Text with a deleted style goes back to **Normal**.
 - **Attach as template** notes the file as the template of the document, as Word does. **Detach template** takes the note away. Attaching changes no text and copies no styles.
@@ -573,7 +573,7 @@ In a Word document, put the cursor where the note belongs. Press <kbd>Alt+Q</kbd
 
 Choose the note type. Footnotes can go below the text or at the bottom of the page. Endnotes go at the end of the section or document. Choose digits, Roman numbers, letters, symbols, Arabic digits, Abjad or Hijai letters. Set the first number and choose continuous numbering or restart by section or page.
 
-Enter the note and choose **Insert note**. A note can have several paragraphs. To change one, choose it in the list, then **Edit text** and **Save text**. The rest of its formatting stays. Use **Apply to document** to change existing numbering and placement. To move a note, choose it in the list and use **Convert to endnote** or **Convert to footnote**. **Convert all** moves every note of the chosen type.
+Enter the note and choose **Insert note**. A note can have several paragraphs. To change one, choose it in the list, then **Edit text** and **Save text**. The rest of its formatting stays. Use **Apply to document** to change existing numbering and placement. To move a note, choose it in the list and use **Convert to endnote** or **Convert to footnote**. **Convert all** moves every note of the chosen type. **Go to reference** puts the cursor after the mark of the chosen note in the text.
 
 ## Sources, citations and a bibliography
 
@@ -618,7 +618,7 @@ A content control is a place in a Word document that says what to write in it, s
 
 To fill or change a control, put the caret in it and open the same dialog, or choose it in the list. Change its text or its settings and choose **Apply**. You can also type over the placeholder in the page.
 
-- **The control cannot be deleted** and **The contents cannot be edited** are locks. Take a lock off to change what it protects.
+- **The control cannot be deleted** and **The contents cannot be edited** are locks. Take a lock off to change what it protects. Until then, typing, **Replace all** and the lists and dates inside leave the contents as they are. A lock also covers the controls inside.
 - For a picture, enter the path of an image and choose **Replace picture**.
 - In a repeating section, **Add item** adds an empty item, **Duplicate item** repeats one with its contents, and **Remove item** takes one out.
 - **Remove, keep contents** leaves the text and takes the control away.

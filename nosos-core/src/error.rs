@@ -49,6 +49,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         ErrorKind::Other,
     ),
     ("the content control is locked", ErrorKind::Other),
+    ("the list of this style cannot be copied", ErrorKind::Other),
     ("protected settings require Word", ErrorKind::Unsupported),
     ("invalid document comment", ErrorKind::Other),
     ("invalid reference or equation", ErrorKind::Other),

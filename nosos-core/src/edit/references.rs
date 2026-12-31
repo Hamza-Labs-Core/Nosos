@@ -232,8 +232,11 @@ impl EditSession {
         let rtl = self.direction(pos.block);
         let mut doc = self.doc.clone();
         let id: Arc<str> = if edit {
-            self.footnote_at(pos).ok_or("invalid selection")?.0
+            let id = self.footnote_at(pos).ok_or("invalid selection")?.0;
+            self.unlocked_note(&id)?;
+            id
         } else {
+            self.unlocked(DocRange::collapsed(pos))?;
             let id = doc
                 .footnotes
                 .iter()

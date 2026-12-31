@@ -181,8 +181,12 @@ export component ResearchDialog inherits FocusScope {
                         }
                         Button { text: root.form.note != "" ? (root.ar ? "حفظ النص" : "Save text") : (root.ar ? "إدراج" : "Insert note"); clicked => { root.run(root.form.note != "" ? "note-save" : "note-insert"); } }
                     }
-                    ComboBox { accessible-label: root.ar ? "الحاشية المطلوب تحويلها أو تحريرها" : "Note to convert or edit";
-                        model: root.choices; current-index <=> root.form.choice; enabled: root.choices.length > 0; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ComboBox { accessible-label: root.ar ? "الحاشية المطلوب تحويلها أو تحريرها" : "Note to convert or edit";
+                            model: root.choices; current-index <=> root.form.choice; enabled: root.choices.length > 0; }
+                        Button { enabled: root.choices.length > 0; text: root.ar ? "الانتقال إلى المرجع" : "Go to reference"; clicked => { root.run("note-go"); } }
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         Button { enabled: root.choices.length > 0; text: root.ar ? "تحرير النص" : "Edit text"; clicked => { root.run("note-edit"); } }

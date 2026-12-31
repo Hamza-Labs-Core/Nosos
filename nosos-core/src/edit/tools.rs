@@ -148,6 +148,9 @@ impl EditSession {
             .blocks
             .get(span.clone())
             .ok_or("invalid selection")?;
+        if locks::in_blocks(old) {
+            return Err(locks::LOCKED);
+        }
         if self
             .doc
             .sections

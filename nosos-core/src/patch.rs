@@ -587,7 +587,7 @@ fn on(n: Node<'_>) -> bool {
     !matches!(attribute(n, "val"), "0" | "false" | "off")
 }
 /// The start tag at the beginning of `raw`, as one that has content.
-fn start_tag(raw: &str) -> String {
+pub(crate) fn start_tag(raw: &str) -> String {
     let mut quote = None;
     for (i, b) in raw.bytes().enumerate() {
         match (quote, b) {
@@ -603,7 +603,7 @@ fn start_tag(raw: &str) -> String {
     raw.to_owned()
 }
 /// The end tag that closes the element at the beginning of `raw`.
-fn end_tag(raw: &str) -> String {
+pub(crate) fn end_tag(raw: &str) -> String {
     let name = raw[1..]
         .split(|c: char| c.is_whitespace() || matches!(c, '/' | '>'))
         .next()
@@ -4579,6 +4579,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }
+    scholar::rebound(raw, &main, &parts, &mut changed)?;
     let main = bookmarks::sync(main, Some((&read, &tree)), doc)?;
     changed.insert(path.clone(), main.into_bytes());
     let existing = parts

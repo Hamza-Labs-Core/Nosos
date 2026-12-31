@@ -63,6 +63,7 @@ impl EditSession {
         if self.block_count() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
+        self.unlocked_between(block + usize::from(!above))?;
         let rtl =
             self.section_rtl_at(block) || label.chars().any(|c| matches!(c, '\u{600}'..='\u{6ff}'));
         let mut p = Paragraph::default();

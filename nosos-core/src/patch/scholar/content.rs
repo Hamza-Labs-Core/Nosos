@@ -595,6 +595,62 @@ pub(crate) fn answered(before: &str, after: String) -> Result<String> {
     );
     checked(&after, gone)
 }
+/// The plain text controls that are bound to data of the file. One without a
+/// number is known by what it is bound to.
+fn bound<'a>(root: Node<'a>) -> impl Iterator<Item = (&'a str, Node<'a>, Node<'a>)> {
+    let all = root.descendants().filter(|n| name(*n) == "sdt");
+    all.filter_map(|n| {
+        let binding = setting(n, "dataBinding")?;
+        let typed = kind(n) == ContentKind::Plain || setting(n, "comboBox").is_some();
+        let id = setting(n, "id").map(|id| attribute(id, "val"));
+        let id = id.filter(|id| !id.is_empty());
+        typed.then(|| (id.unwrap_or_else(|| contents(binding)), binding, n))
+    })
+}
+/// Text typed into a control that is bound to data of the file goes there too:
+/// Word shows that data, and not what the control has in it.
+pub(crate) fn rebound(
+    before: &str,
+    after: &str,
+    parts: &Parts,
+    changed: &mut Changes,
+) -> Result<()> {
+    if before == after || !before.contains("dataBinding") {
+        return Ok(());
+    }
+    let old = xml(before.as_bytes())?;
+    let new = xml(after.as_bytes())?;
+    let was: HashMap<&str, String> = bound(old.root_element())
+        .map(|(id, _, control)| (id, text(control)))
+        .collect();
+    let (mut written, mut unknown) = (0, 0);
+    for (id, binding, control) in bound(new.root_element()) {
+        let now = text(control);
+        if prompting(control) || was.get(id).is_none_or(|was| *was == now) {
+            continue;
+        }
+        // A list that takes other text too has a value for each of its own.
+        let items = setting(control, "comboBox").into_iter();
+        let item = items
+            .flat_map(|list| list.children())
+            .find(|item| attribute(*item, "displayText") == now);
+        let value = item
+            .map(|item| attribute(item, "value"))
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&now);
+        // Data that is not in the file cannot say something else than the text.
+        match crate::controls::bind(parts, binding, value, changed) {
+            Ok(()) => written += 1,
+            Err(_) => unknown += 1,
+        }
+    }
+    tracing::debug!(
+        written,
+        unknown,
+        "text of bound controls went to their data"
+    );
+    Ok(())
+}
 /// The items of a section that can get more of them, or fewer.
 fn repeated<'a>(root: Node<'a>, index: usize) -> Result<Vec<Node<'a>>> {
     let control = nth(root, index)?;

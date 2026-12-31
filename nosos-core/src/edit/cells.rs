@@ -249,6 +249,9 @@ impl EditSession {
         // An object is replaced whole. A caret inside one moves past it.
         let start = clear_of_objects(old, start, part.is_empty());
         let end = clear_of_objects(old, end, true).max(start);
+        if locks::touches(old, start..end) {
+            return Err(locks::LOCKED);
+        }
         let (left, rest) = split_runs(old, start, start < end);
         let rest = Paragraph {
             runs: rest,

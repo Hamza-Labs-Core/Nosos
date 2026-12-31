@@ -45,7 +45,7 @@ These are the wildcards of Word:
 
 Regex reads regular expressions: `\d` is a digit, `\w` a letter or digit, `\s` a space, `\b` the edge of a word, `.` any character, `+` once or more, `^` and `$` the start and end of a paragraph. Put a bar between two choices. Digits and letters can be Arabic. Expressions that look around or repeat what a group found are not supported.
 
-A pattern stays inside one paragraph. A very costly pattern stops in a long paragraph, and Nosos tells you so.
+A pattern stays inside one paragraph. A very costly pattern stops in a long paragraph, and Nosos tells you so. **Replace all** then changes nothing, anywhere in the document.
 
 ## Search by formatting
 

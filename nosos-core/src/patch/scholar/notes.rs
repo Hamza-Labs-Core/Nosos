@@ -659,10 +659,18 @@ impl EditSession {
             }
             let key = format!("{from}Reference");
             for n in pkg.root.descendants().filter(|n| name(*n) == key) {
-                if let Some(id) = moved.get(attribute(n, "id")) {
-                    pkg.edits
-                        .push((n.range(), format!(r#"<w:{to}Reference w:id="{id}"/>"#)));
+                let Some(id) = moved.get(attribute(n, "id")) else {
+                    continue;
+                };
+                // What else it says stays, such as that its mark follows as text.
+                let raw = n.document().input_text();
+                let mut own = String::new();
+                for a in n.attributes().filter(|a| a.name() != "id") {
+                    own.push(' ');
+                    own.push_str(&raw[a.range()]);
                 }
+                pkg.edits
+                    .push((n.range(), format!(r#"<w:{to}Reference{own} w:id="{id}"/>"#)));
             }
             if !rels.added.is_empty() {
                 pkg.changed.insert(

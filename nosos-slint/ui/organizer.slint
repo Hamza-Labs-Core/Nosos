@@ -24,7 +24,7 @@ export component OrganizerDialog inherits Rectangle {
     callback run(string);
     callback browse();
     private property <bool> ar: Tokens.rtl;
-    private property <bool> some: root.form.own >= 0 || root.form.other >= 0;
+    private property <bool> some: root.form.own >= 0 || (root.form.open && root.form.other >= 0);
     Panel {
         width: root.width; height: root.height;
         title: root.ar ? "منظّم الأنماط" : "Style organizer";
@@ -41,6 +41,8 @@ export component OrganizerDialog inherits Rectangle {
                 Slim {
                     hint: root.ar ? "مسار قالب أو مستند Word" : "Path to a Word template or document";
                     text <=> root.form.path; accepted => { root.run("open"); }
+                    // The file that was open is not the one of this path.
+                    edited => { if root.form.open { root.run("path"); } }
                 }
                 PushButton { width: 80px; text: root.ar ? "استعراض…" : "Browse…"; clicked => { root.browse(); } }
                 PushButton { width: 60px; text: root.ar ? "فتح" : "Open"; enabled: root.form.path != ""; clicked => { root.run("open"); } }

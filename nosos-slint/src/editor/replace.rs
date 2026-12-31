@@ -15,6 +15,8 @@ pub(super) const REPLACED: &str = "matches were replaced";
 pub(super) const KEPT: &str = "this match cannot be replaced";
 /// A paragraph was too long for the pattern to be searched to its end.
 pub(super) const CUT: &str = "search stopped at its limit";
+/// The same, before all matches were to be replaced. None was.
+pub(super) const UNFINISHED: &str = "search for all matches stopped at its limit";
 
 /// A style that is new to the document cannot come in with a header.
 const NEW_IN_HEADER: &str = "no such style";
@@ -354,8 +356,9 @@ impl EditorController {
         let with = ui.get_replace_text();
         let mut done = vec![];
         self.edit.edit_together(|edit| {
-            done =
-                edit.replace_matches(&[selected], |old| Self::written(&query, &dress, old, &with))?;
+            done = edit.replace_in_text(&[selected], |text, range| {
+                Self::written(&query, &dress, text, range, &with)
+            })?;
             dress.on(edit, &done, false)
         })?;
         if let Some((_, range)) = done.first() {
@@ -365,16 +368,24 @@ impl EditorController {
         Ok(())
     }
 
-    /// The new letters. As in Word, a new look without any keeps the old ones.
-    fn written(query: &Query, dress: &Dress, old: &str, with: &str) -> String {
+    /// The new letters for the match that is here in `text`. As in Word, a new
+    /// look without any keeps the old ones.
+    fn written(
+        query: &Query,
+        dress: &Dress,
+        text: &str,
+        range: Range<usize>,
+        with: &str,
+    ) -> String {
         if with.is_empty() && !dress.is_empty() {
-            old.to_owned()
+            text[range].to_owned()
         } else {
-            query.replacement(old, with)
+            query.replacement(text, range, with)
         }
     }
 
-    /// Replace every match in the document, as one step to undo.
+    /// Replace every match in the document, as one step to undo. When some text
+    /// could not be searched to its end, nothing is replaced.
     pub(super) fn replace_all(&mut self, ui: &EditorWindow) -> Result<()> {
         let started = std::time::Instant::now();
         let Some(query) = self.query(ui, &ui.get_find_text())? else {
@@ -399,8 +410,20 @@ impl EditorController {
             &doc.footer,
         ];
         let aside: usize = aside.map(|part| count(part)).iter().sum();
-        let find = |doc: &Document| matches_in(&query, doc);
-        let new = |old: &str| Self::written(&query, &dress, old, &with);
+        if found.cut || query.is_cut() {
+            return Err(UNFINISHED);
+        }
+        // All headers and footers are searched before the first change.
+        let find = |doc: &Document| {
+            let all = matches_in(&query, doc);
+            if query.is_cut() {
+                Err(UNFINISHED)
+            } else {
+                Ok(all)
+            }
+        };
+        let new =
+            |text: &str, range: Range<usize>| Self::written(&query, &dress, text, range, &with);
         let (done, [headers, changed]) = if dress.is_empty() {
             self.edit.replace_everywhere(&matches, find, new)?
         } else {
@@ -421,13 +444,12 @@ impl EditorController {
             done: done.len() + changed,
             kept: matches.len() - done.len() + headers - changed + aside,
         };
-        self.hint = Some(if query.is_cut() { CUT } else { REPLACED });
+        self.hint = Some(REPLACED);
         tracing::info!(
             done = self.outcome.done,
             kept = self.outcome.kept,
             formatted = !dress.is_empty(),
             conditions = query.conditions(),
-            cut = query.is_cut(),
             ms = started.elapsed().as_millis() as u64,
             "replaced all matches"
         );

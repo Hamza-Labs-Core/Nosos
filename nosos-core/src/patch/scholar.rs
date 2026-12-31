@@ -5,7 +5,7 @@ use super::{
     append, attribute, element_head, end_tag, find, has_signature, name, repack, splice, start_tag,
     unsign, with_prefix, Node, REL_NS, STRICT, TRANSITIONAL, TYPES,
 };
-use crate::edit::{DocPos, EditSession};
+use crate::edit::{locks, DocPos, EditSession};
 use crate::numbering::W_NS;
 use crate::{
     package::{unpack, xml, Parts},
@@ -24,7 +24,7 @@ mod fields;
 pub(crate) mod math;
 mod notes;
 pub use bibliography::{bibtex, CitationStyle, Source, SourceKind};
-pub(crate) use content::answered;
+pub(crate) use content::{answered, rebound};
 pub use content::{ContentControl, ContentKind};
 pub use fields::Listing;
 pub use math::{equation_preview, equation_xml};
@@ -158,6 +158,11 @@ impl Package<'_> {
             .iter()
             .find(|u| u.blocks.contains(&pos.block) && u.paragraph != 0)
             .ok_or(BAD)?;
+        if let Some(Block::Paragraph(p)) = doc.blocks.get(pos.block).filter(|_| !replace_math) {
+            if locks::touches(p, pos.offset..pos.offset) {
+                return Err(locks::LOCKED);
+            }
+        }
         let p = self
             .root
             .descendants()
@@ -197,6 +202,9 @@ impl Package<'_> {
                     && l.format.equation.is_some()
                     && matches!(name(n), "oMath" | "oMathPara")
                 {
+                    if n.ancestors().any(crate::parse::keeps_content) {
+                        return Err(locks::LOCKED);
+                    }
                     self.edits.push((n.range(), fragment));
                     return Ok(());
                 }

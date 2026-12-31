@@ -8,6 +8,9 @@ use crate::edit::EditSession;
 
 const BAD: &str = "invalid style settings";
 const TAKEN: &str = "style name already exists";
+/// A list that another style defines, or one with pictures for bullets. More
+/// than the list would have to come along for it to look the same.
+const LINKED: &str = "the list of this style cannot be copied";
 type Edits = Vec<(Range<usize>, String)>;
 type Changes = BTreeMap<String, Vec<u8>>;
 
@@ -213,20 +216,23 @@ struct Lists {
     known: HashMap<String, Option<String>>,
 }
 impl Lists {
-    /// Take a list over. Nothing for one that a style of its own defines.
+    /// Take a list over. Nothing for one that the other file does not have.
     fn take(
         &mut self,
         id: &str,
         from: Option<Node<'_>>,
         into: Option<Node<'_>>,
         names: &HashMap<String, String>,
-    ) -> Option<String> {
+    ) -> Result<Option<String>> {
         if let Some(known) = self.known.get(id) {
-            return known.clone();
+            return Ok(known.clone());
         }
-        let next = self.taken(id, from?, into, names);
+        let next = match from {
+            Some(from) => self.taken(id, from, into, names)?,
+            None => None,
+        };
         self.known.insert(id.to_owned(), next.clone());
-        next
+        Ok(next)
     }
     fn taken(
         &mut self,
@@ -234,16 +240,25 @@ impl Lists {
         from: Node<'_>,
         into: Option<Node<'_>>,
         names: &HashMap<String, String>,
-    ) -> Option<String> {
+    ) -> Result<Option<String>> {
         let find_in = |tag: &str, key: &str, id: &str| {
             let mut all = from.children().filter(|n| name(*n) == tag);
             all.find(|n| attribute(*n, key) == id)
         };
-        let number = find_in("num", "numId", id)?;
-        let linked = find(number, "abstractNumId")?;
-        let list = find_in("abstractNum", "abstractNumId", attribute(linked, "val"))?;
-        if find(list, "numStyleLink").is_some() || find(list, "styleLink").is_some() {
-            return None;
+        let Some(number) = find_in("num", "numId", id) else {
+            return Ok(None);
+        };
+        let Some(linked) = find(number, "abstractNumId") else {
+            return Ok(None);
+        };
+        let id = attribute(linked, "val");
+        let Some(list) = find_in("abstractNum", "abstractNumId", id) else {
+            return Ok(None);
+        };
+        let beyond =
+            |n: Node<'_>| matches!(name(n), "numStyleLink" | "styleLink" | "lvlPicBulletId");
+        if list.descendants().chain(number.descendants()).any(beyond) {
+            return Err("the list of this style cannot be copied");
         }
         let free = |tag: &str, key: &str| -> u64 {
             let ids = into.into_iter().flat_map(|root| root.children());
@@ -258,9 +273,8 @@ impl Lists {
         let mut edits = vec![];
         for n in list.descendants() {
             match name(n) {
-                // The picture of a bullet is not in this file, and two lists
-                // with the same mark are one to Word.
-                "lvlPicBulletId" | "nsid" => edits.push((n.range(), String::new())),
+                // Two lists with the same mark are one to Word.
+                "nsid" => edits.push((n.range(), String::new())),
                 "pStyle" => match names.get(attribute(n, "val")) {
                     Some(own) => edits.extend(changed_value(n, "val", own)),
                     None => edits.push((n.range(), String::new())),
@@ -269,18 +283,19 @@ impl Lists {
             }
         }
         edits.extend(changed_value(list, "abstractNumId", &abstract_id));
-        let own = whole(list, edits, into)?;
+        let own = whole(list, edits, into).ok_or(LINKED)?;
         let mut edits = vec![];
         edits.extend(changed_value(number, "numId", &number_id));
         edits.extend(changed_value(linked, "val", &abstract_id));
         for n in number.descendants() {
-            if matches!(name(n), "lvlPicBulletId" | "pStyle") {
+            if name(n) == "pStyle" {
                 edits.push((n.range(), String::new()));
             }
         }
-        self.numbers.push_str(&whole(number, edits, into)?);
+        let number = whole(number, edits, into).ok_or(LINKED)?;
+        self.numbers.push_str(&number);
         self.abstracts.push_str(&own);
-        Some(number_id)
+        Ok(Some(number_id))
     }
 }
 fn changed_value(n: Node<'_>, key: &str, text: &str) -> Option<(Range<usize>, String)> {
@@ -331,7 +346,8 @@ fn whole(n: Node<'_>, mut edits: Edits, into: Option<Node<'_>>) -> Option<String
 /// Styles of one file put in another, with those that they are based on, go on
 /// to or are linked with. One of the same name there is replaced when that is
 /// wanted, and otherwise refused; the ones they only need stay as they are
-/// there. Gives the file and how many styles were written.
+/// there. A list that another style defines, or one with pictures for bullets,
+/// is refused. Gives the file and how many styles were written.
 pub fn copy_styles(
     into: &[u8],
     from: &[u8],
@@ -459,7 +475,7 @@ pub fn copy_styles(
             }
             let from = their_lists.as_ref().map(|t| t.root_element());
             let into = own_tree.as_ref().map(|t| t.root_element());
-            match lists.take(id, from, into, &names) {
+            match lists.take(id, from, into, &names)? {
                 Some(id) => own.extend(changed_value(number, "val", &id)),
                 None => own.push((properties.range(), String::new())),
             }
@@ -545,8 +561,16 @@ pub fn rename_style(bytes: &[u8], id: &str, to: &str) -> Result<Vec<u8>> {
         None => {
             let mut safe = String::new();
             escape_xml_attr(to, &mut safe);
-            let at = style.range().start + element_head(slice(style));
-            (at..at, format!(r#"<w:name w:val="{safe}"/>"#))
+            let own = format!(r#"<w:name w:val="{safe}"/>"#);
+            let raw = slice(style);
+            if raw.ends_with("/>") {
+                // It has nothing in it yet, so it gets an end of its own.
+                let all = format!("{}{own}{}", start_tag(raw), end_tag(raw));
+                (style.range(), all)
+            } else {
+                let at = style.range().start + element_head(raw);
+                (at..at, own)
+            }
         }
     };
     let mut changed = Changes::new();

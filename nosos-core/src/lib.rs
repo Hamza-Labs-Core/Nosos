@@ -247,6 +247,9 @@ pub struct Format {
     pub control_lines: bool,
     /// A structured or locked control cannot accept free text in Forms only mode.
     pub control_fixed: bool,
+    /// The control around this, or one around that, says that what is in it
+    /// stays as it is. On a paragraph, all of it is inside that control.
+    pub control_locked: bool,
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,

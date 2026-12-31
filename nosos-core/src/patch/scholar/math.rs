@@ -645,7 +645,7 @@ fn typed(text: &str, aligned: bool) -> String {
                 continue;
             }
             '&' if aligned => {}
-            '{' | '}' | '_' | '^' | '&' | '@' | '/' => out.push('\\'),
+            '{' | '}' | '_' | '^' | '&' | '@' | '/' | '$' => out.push('\\'),
             '(' | ')' if !round => out.push('\\'),
             '[' | ']' if !square => out.push('\\'),
             _ => {}
@@ -685,12 +685,19 @@ fn value(n: Node<'_>, key: &str, default: &str) -> String {
         .find_map(|p| find(p, key))
         .map_or_else(|| default.to_owned(), |p| attribute(p, "val").to_owned())
 }
+/// It is in the name of a function, not in what that name is used on.
+fn in_name(n: Node<'_>) -> bool {
+    n.ancestors()
+        .find(|a| matches!(name(*a), "fName" | "lim" | "sub" | "sup" | "deg"))
+        .is_some_and(|part| name(part) == "fName")
+}
 /// Scripts of this go below and above it.
 fn takes_limits(n: Node<'_>) -> bool {
     match name(n) {
         "groupChr" => matches!(value(n, "chr", "⏟").as_str(), "⏞" | "⏟"),
         "limLow" | "limUpp" => alone(find(n, "e")).is_some_and(takes_limits),
-        "r" => limit(&words(n)),
+        // Only a name takes them: the same letters as plain text do not.
+        "r" => in_name(n) && limit(&words(n)),
         _ => false,
     }
 }
@@ -709,10 +716,7 @@ fn linear_run(n: Node<'_>) -> String {
         .find(|c| name(*c) == "rPr" && c.tag_name().namespace() == n.tag_name().namespace());
     let look = |key| looks.and_then(|p| find(p, key));
     // A name before what it is a function of.
-    let part = n
-        .ancestors()
-        .find(|a| matches!(name(*a), "fName" | "lim" | "sub" | "sup" | "deg"));
-    if part.is_some_and(|p| name(p) == "fName") {
+    if in_name(n) {
         return match text.as_str() {
             t if named(t) => format!("\\{t}"),
             t if function(t) => t.to_owned(),
@@ -729,10 +733,43 @@ fn linear_run(n: Node<'_>) -> String {
         _ => typed(&text, n.ancestors().any(|a| name(a) == "eqArr")),
     }
 }
+/// What a script belongs to. It has braces around it unless a script after it
+/// is read as one of all of it: `{a+b}^2` is not `a+b^2`.
+fn base(n: Node<'_>) -> String {
+    let text = linear(n);
+    let mut parser = Parser {
+        rest: text.trim_end(),
+        rtl: false,
+        nodes: 0,
+    };
+    let whole = match parser.term(0) {
+        Ok(Term::Text(_) | Term::Built(_, false)) => true,
+        Ok(Term::Function(_)) => in_name(n),
+        _ => false,
+    };
+    if whole && parser.rest.is_empty() {
+        text
+    } else {
+        format!("{{{text}}}")
+    }
+}
+/// Parts one after the other. Letters of two parts would be read as one word,
+/// so a space keeps them apart.
+fn joined<'a>(all: impl Iterator<Item = Node<'a>>) -> String {
+    let mut out = String::new();
+    for part in all {
+        let next = linear(part);
+        if out.ends_with(char::is_alphanumeric) && next.starts_with(char::is_alphanumeric) {
+            out.push(' ');
+        }
+        out.push_str(&next);
+    }
+    out
+}
 pub(crate) fn linear(n: Node<'_>) -> String {
     let child = |key| find(n, key).map(linear).unwrap_or_default();
     let prop = |key, default: &str| value(n, key, default);
-    let all = || parts(n).map(linear).collect::<String>();
+    let all = || joined(parts(n));
     match name(n) {
         "r" => linear_run(n),
         "t" => typed(n.text().unwrap_or_default(), false),
@@ -815,7 +852,11 @@ pub(crate) fn linear(n: Node<'_>) -> String {
         "borderBox" => format!("\\boxed{{{}}}", child("e")),
         "sSub" | "sSup" | "sSubSup" | "nary" => {
             let sums = name(n) == "nary";
-            let mut s = if sums { prop("chr", "∫") } else { child("e") };
+            let mut s = if sums {
+                prop("chr", "∫")
+            } else {
+                find(n, "e").map_or_else(|| "{}".into(), base)
+            };
             if sums {
                 let inner = "∫∬∭∮".contains(s.as_str());
                 match (prop("limLoc", "").as_str(), inner) {
@@ -879,7 +920,9 @@ impl EditSession {
         let (omml, _) = build(input, rtl, display)?;
         let parts = omml.matches("<m:e>").count();
         self.research(|pkg| pkg.inline(pos, omml, true))?;
-        tracing::info!(parts, rtl, display, "wrote an equation");
+        // The macro has a function of its own with the name `display`.
+        let apart = display;
+        tracing::info!(parts, rtl, apart, "wrote an equation");
         Ok(())
     }
 }
