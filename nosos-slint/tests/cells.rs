@@ -670,3 +670,50 @@ fn the_arrows_go_up_and_down_a_column() {
         assert_eq!(ui.get_notice(), "");
     }
 }
+
+/// A field with this instruction and the result it had in the file.
+fn field(code: &str, result: &str) -> String {
+    let mark = |kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    format!(
+        r#"<w:p>{}<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>{}<w:r><w:t>{result}</w:t></w:r>{}</w:p>"#,
+        mark("begin"),
+        mark("separate"),
+        mark("end")
+    )
+}
+
+#[test]
+fn fields_in_a_cell_are_shown_and_updated() {
+    let code = r#"IF 1 = 1 "new" "other""#;
+    let (ui, editor) = show(EditSession::open(&one_cell(&field(code, "old"), "auto")).unwrap());
+    send(&ui, "block", "0");
+    ui.invoke_select_offsets(0, 3);
+    send(&ui, "field-code", "");
+    assert_eq!(ui.get_notice(), "");
+    assert_eq!(ui.get_dialog(), "field-code");
+    assert_eq!(ui.get_field_instruction(), code);
+    send(&ui, "field-update", "");
+    assert_eq!(ui.get_notice(), "");
+    assert_eq!(words(&editor), ["new"]);
+    send(&ui, "undo", "");
+    assert_eq!(words(&editor), ["old"]);
+}
+
+/// The whole document is selected, and it begins with a table.
+#[test]
+fn all_fields_are_updated_with_those_in_tables() {
+    let code = r#"IF 1 = 1 "new" "other""#;
+    let table =
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>"#;
+    let body = format!("{table}{0}</w:tc></w:tr></w:tbl>{0}", field(code, "old"));
+    let (ui, editor) = show(EditSession::open(&package(&body)).unwrap());
+    send(&ui, "block", "1");
+    send(&ui, "all", "");
+    send(&ui, "field-update", "");
+    assert_eq!(ui.get_notice(), "");
+    assert_eq!(words(&editor), ["new"]);
+    assert_eq!(editor.borrow().session().paragraph_text(1).unwrap(), "new");
+    send(&ui, "undo", "");
+    assert_eq!(words(&editor), ["old"]);
+    assert_eq!(editor.borrow().session().paragraph_text(1).unwrap(), "old");
+}

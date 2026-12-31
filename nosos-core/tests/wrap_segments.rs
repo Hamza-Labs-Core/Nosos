@@ -64,12 +64,20 @@ fn document(wrap: WrapMode, text: WrapSide, rtl: bool, x: f32, width: f32, side:
     doc
 }
 
+/// The widest picture of the page.
 fn shape(page: &Page) -> Rect {
-    let mut all = page.items.iter().filter_map(|i| match i {
+    let all = page.items.iter().filter_map(|i| match i {
         Item::Image(r, _) => Some(*r),
         _ => None,
     });
-    all.next().expect("the picture")
+    let widest = all.max_by(|a, b| a.w.total_cmp(&b.w));
+    widest.expect("the picture")
+}
+fn first(doc: &mut Document) -> &mut Paragraph {
+    let Some(Block::Paragraph(p)) = doc.blocks.first_mut() else {
+        panic!("a paragraph")
+    };
+    p
 }
 
 /// The lines beside the picture, together where they stand side by side.
@@ -188,5 +196,126 @@ fn a_shape_as_wide_as_the_column_is_filled_too() {
         let doc = document(WrapMode::Tight, WrapSide::Both, rtl, 0., 468., 0.2);
         let pages = layout(&doc).unwrap();
         assert!(beside(&pages[0]).is_empty(), "rtl {rtl}");
+    }
+}
+
+/// A small picture stands in the hollow of a shape that is as wide as the
+/// column. The rest of the hollow has room for text beside it.
+#[test]
+fn text_goes_beside_a_picture_inside_the_hollow() {
+    for height in [5., 40.] {
+        let mut doc = document(WrapMode::Through, WrapSide::Both, false, 0., 468., 0.2);
+        let p = first(&mut doc);
+        let mut small = p.runs[0].clone();
+        small.picture = Some(Picture {
+            anchor: Some([100., 0.]),
+            width: 60.,
+            height,
+            floating: Some(Arc::new(Float {
+                wrap: WrapMode::Square,
+                horizontal: AnchorRef::Paragraph,
+                vertical: AnchorRef::Paragraph,
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+        p.runs.insert(1, small);
+        let pages = layout(&doc).unwrap();
+        let shape = shape(&pages[0]);
+        let rows = beside(&pages[0]);
+        assert!(
+            rows.iter().any(|r| r[0].y < shape.y + height - 0.5),
+            "{height}: {rows:?}"
+        );
+        assert!(rows.len() >= 3, "{height}: {rows:?}");
+        for row in &rows {
+            assert_eq!(row.len(), 1, "{height}: {row:?}");
+            let b = row[0];
+            let from = if b.y < shape.y + height - 0.5 {
+                160.
+            } else {
+                0.2 * 468.
+            };
+            assert!(b.x >= shape.x + from - 0.5, "{height}: {b:?}");
+            assert!(b.x + b.w <= shape.x + 0.8 * 468. + 0.5, "{height}: {b:?}");
+        }
+    }
+}
+
+/// The distance to the text is another one at the left than at the right, and
+/// is kept at each wall.
+#[test]
+fn each_wall_keeps_its_distances() {
+    let mut doc = document(
+        WrapMode::Through,
+        WrapSide::Both,
+        false,
+        100.,
+        280.,
+        1. / 7.,
+    );
+    let picture = first(&mut doc).runs[0].picture.as_mut().unwrap();
+    let float = Arc::make_mut(picture.floating.as_mut().unwrap());
+    float.distance = [0., 5., 0., 20.];
+    let pages = layout(&doc).unwrap();
+    let shape = shape(&pages[0]);
+    let rows = beside(&pages[0]);
+    assert!(
+        rows.iter().filter(|r| r.len() == 3).count() >= 3,
+        "{rows:?}"
+    );
+    let walls = [
+        [shape.x, shape.x + 40.],
+        [shape.x + shape.w - 40., shape.x + shape.w],
+    ];
+    for b in rows.iter().flatten() {
+        for [from, to] in walls {
+            assert!(
+                b.x + b.w <= from - 20. + 0.5 || b.x >= to + 5. - 0.5,
+                "{b:?} is near {from}..{to}"
+            );
+        }
+    }
+}
+
+/// The hollow is wide above and narrow below. A paragraph that starts far in
+/// has no room below, and the next one, which does not, has.
+#[test]
+fn what_one_paragraph_passes_over_is_open_to_the_next() {
+    let mut doc = document(WrapMode::Through, WrapSide::Both, false, 0., 468., 0.2);
+    let height = 200.;
+    let p = first(&mut doc);
+    let mut next = p.clone();
+    next.runs.remove(0);
+    p.runs[1].text = "word".into();
+    p.format.indent[0] = 250.;
+    let picture = p.runs[0].picture.as_mut().unwrap();
+    picture.height = height;
+    let float = Arc::make_mut(picture.floating.as_mut().unwrap());
+    float.polygon = vec![
+        [0., 0.],
+        [0.2, 0.],
+        [0.2, 0.85],
+        [0.64, 0.85],
+        [0.64, 0.4],
+        [0.8, 0.4],
+        [0.8, 0.],
+        [1., 0.],
+        [1., 1.],
+        [0., 1.],
+        [0., 0.],
+    ]
+    .into();
+    doc.blocks.push(Block::Paragraph(Box::new(next)));
+    let pages = layout(&doc).unwrap();
+    let shape = shape(&pages[0]);
+    let lines = pages[0].lines.iter().map(|l| l.bounds);
+    let below: Vec<_> = lines
+        .filter(|b| b.y > shape.y + 0.4 * height && b.y + b.h < shape.y + 0.85 * height)
+        .collect();
+    assert!(below.len() >= 3, "{below:?}");
+    for b in below {
+        assert!(b.x >= shape.x + 0.2 * 468. - 0.5, "{b:?}");
+        assert!(b.x + b.w <= shape.x + 0.64 * 468. + 0.5, "{b:?}");
     }
 }

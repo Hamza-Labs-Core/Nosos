@@ -3,9 +3,10 @@
 //! their columns, and of rows and cells that were added, taken away or merged.
 use nosos_core::{
     edit::EditSession,
+    layout,
     review::{Kind, Review, View},
     write::write_docx,
-    Block,
+    Block, Document,
 };
 use std::io::{Cursor, Read, Write};
 
@@ -90,7 +91,11 @@ fn changed(text: &str, tag: &str, id: usize) -> String {
     )
 }
 fn texts(edit: &EditSession) -> Vec<String> {
-    let table = edit.document().blocks.iter().find_map(|b| match b {
+    lines(edit.document())
+}
+/// The text of each row of the first table.
+fn lines(doc: &Document) -> Vec<String> {
+    let table = doc.blocks.iter().find_map(|b| match b {
         Block::Table(rows) => Some(rows),
         _ => None,
     });
@@ -148,6 +153,11 @@ fn saved(edit: &EditSession, name: &str) -> String {
                     let merge = kids(node(*pr), "vMerge");
                     merge.first().map(|m| node(*m).attribute((W, "val")))
                 });
+                // Whether it is merged may still be open.
+                let props = kids(cell, "tcPr").first().map(|pr| node(*pr));
+                if props.is_some_and(|pr| !kids(pr, "cellMerge").is_empty()) {
+                    merged.push(at)
+                }
                 if let Some(value) = merge {
                     let goes_on = value != Some("restart");
                     assert!(!goes_on || above.contains(&at), "{name}: {xml}");
@@ -495,4 +505,273 @@ fn marks_with_an_end_elsewhere_stay() {
     assert!(xml.contains(r#"w:name="kept""#), "{xml}");
     assert!(!xml.contains(r#"w:name="lost""#), "{xml}");
     assert!(xml.contains(r#"<w:bookmarkEnd w:id="70"/>"#), "{xml}");
+}
+
+/// A cell that was merged with others, or parted from them.
+fn cell_merge(id: usize, now: &str, before: &str) -> String {
+    let way = |name: &str, value: &str| match value {
+        "" => String::new(),
+        _ => format!(r#" w:{name}="{value}""#),
+    };
+    let (now, before) = (way("vMerge", now), way("vMergeOrig", before));
+    format!(r#"<w:cellMerge w:id="{id}" {WHO}{now}{before}/>"#)
+}
+/// How many rows the first cell of the first row covers.
+fn covered(edit: &EditSession) -> usize {
+    let Some(Block::Table(rows)) = edit.document().blocks.first() else {
+        panic!("a table")
+    };
+    assert_eq!(rows[1][0].continuation, rows[0][0].rows == 2);
+    rows[0][0].rows
+}
+
+/// The change may be recorded in the lower cell alone. The one above it is then
+/// where the merged cells begin.
+#[test]
+fn a_lower_cell_that_was_merged_alone_is_merged() {
+    let below = cell("", &cell_merge(1, "cont", ""));
+    let bare = "<w:tc><w:p><w:r><w:t>top</w:t></w:r></w:p></w:tc>".to_owned();
+    let shaded = cell("top", r#"<w:vAlign w:val="center"/>"#);
+    for (name, top) in [("bare", bare), ("shaded", shaded)] {
+        let body = table(
+            grid(2, ""),
+            &[
+                row("", &[top, cell("b1", "")]),
+                row("", &[below.clone(), cell("b2", "")]),
+            ],
+        );
+        let mut edit = open(&body);
+        edit.decide_changes(Some(0), true).unwrap();
+        assert_eq!(covered(&edit), 2, "{name}");
+        let xml = saved(&edit, &format!("merge-alone-{name}"));
+        assert_eq!(xml.matches("<w:vMerge ").count(), 2, "{name}: {xml}");
+        assert!(!tracked(&xml), "{name}: {xml}");
+        let mut edit = open(&body);
+        edit.decide_changes(Some(0), false).unwrap();
+        assert_eq!(covered(&edit), 1, "{name}");
+        let xml = saved(&edit, &format!("merge-alone-{name}-rejected"));
+        assert!(!xml.contains("vMerge"), "{name}: {xml}");
+    }
+    // A cell of another width above it is not one it can go on from.
+    let wide = cell("wide", r#"<w:gridSpan w:val="2"/>"#);
+    let body = table(
+        grid(2, ""),
+        &[row("", &[wide]), row("", &[below, cell("b2", "")])],
+    );
+    let mut edit = open(&body);
+    edit.decide_changes(Some(0), true).unwrap();
+    let xml = saved(&edit, "merge-alone-wide");
+    assert!(!xml.contains("vMerge"), "{xml}");
+}
+
+/// The changes of two merged cells are decided from below.
+#[test]
+fn merged_cells_are_decided_one_by_one_from_below() {
+    let pair = |ways: [[&str; 2]; 2]| {
+        let [top, low] = ways;
+        table(
+            grid(2, ""),
+            &[
+                row(
+                    "",
+                    &[cell("top", &cell_merge(1, top[0], top[1])), cell("b1", "")],
+                ),
+                row(
+                    "",
+                    &[cell("low", &cell_merge(2, low[0], low[1])), cell("b2", "")],
+                ),
+            ],
+        )
+    };
+    for (name, accept, body) in [
+        ("merge", true, pair([["rest", ""], ["cont", ""]])),
+        ("split", false, pair([["", "rest"], ["", "cont"]])),
+        ("part", false, pair([["rest", "rest"], ["rest", "cont"]])),
+    ] {
+        let mut edit = open(&body);
+        assert_eq!(kinds(&edit).len(), 2, "{name}");
+        edit.decide_changes(Some(1), accept).unwrap();
+        let xml = saved(&edit, &format!("{name}-low"));
+        assert_eq!(xml.matches("<w:vMerge ").count(), 1, "{name}: {xml}");
+        assert_eq!(xml.matches("<w:cellMerge ").count(), 1, "{name}: {xml}");
+        edit.decide_changes(Some(0), accept).unwrap();
+        assert_eq!(covered(&edit), 2, "{name}");
+        let xml = saved(&edit, &format!("{name}-both"));
+        assert!(!tracked(&xml), "{name}: {xml}");
+        assert_eq!(xml.matches("restart").count(), 1, "{name}: {xml}");
+        // The other way for the upper one parts them.
+        let mut edit = open(&body);
+        edit.decide_changes(Some(1), accept).unwrap();
+        edit.decide_changes(Some(0), !accept).unwrap();
+        saved(&edit, &format!("{name}-mixed"));
+    }
+}
+
+/// A wide heading and the column that was added under it, one after the other.
+#[test]
+fn a_grid_gets_narrower_whichever_change_goes_first() {
+    let heading = format!(
+        r#"<w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/><w:gridSpan w:val="3"/><w:tcPrChange w:id="1" {WHO}><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr></w:tcPrChange></w:tcPr><w:p><w:r><w:t>heading</w:t></w:r></w:p></w:tc>"#
+    );
+    let body = table(
+        grid(3, ""),
+        &[
+            row("", &[heading]),
+            row(
+                "",
+                &[cell("a", ""), cell("b", &mark("cellIns", 2)), cell("c", "")],
+            ),
+        ],
+    );
+    for order in [[0, 0], [1, 0]] {
+        let mut edit = open(&body);
+        for (step, index) in order.into_iter().enumerate() {
+            edit.decide_changes(Some(index), false).unwrap();
+            let xml = saved(&edit, &format!("heading-{}-{step}", order[0]));
+            let columns = xml.matches("<w:gridCol ").count();
+            assert_eq!(columns, 3 - step, "{order:?} {step}: {xml}");
+        }
+        assert_eq!(texts(&edit), ["heading", "a|c"], "{order:?}");
+        let xml = saved(&edit, "");
+        assert!(!xml.contains("gridAfter"), "{order:?}: {xml}");
+    }
+}
+
+#[test]
+fn a_wider_row_that_goes_takes_its_columns_along() {
+    let short = r#"<w:gridAfter w:val="1"/>"#;
+    let body = table(
+        grid(3, ""),
+        &[
+            row(short, &[cell("a1", ""), cell("b1", "")]),
+            row(
+                &mark("ins", 1),
+                &[cell("a2", ""), cell("b2", ""), cell("c2", "")],
+            ),
+            row(short, &[cell("a3", ""), cell("b3", "")]),
+        ],
+    );
+    let mut edit = open(&body);
+    edit.decide_changes(None, false).unwrap();
+    assert_eq!(texts(&edit), ["a1|b1", "a3|b3"]);
+    let xml = saved(&edit, "wide-row");
+    assert_eq!(xml.matches("<w:gridCol ").count(), 2, "{xml}");
+    assert!(!xml.contains("gridAfter"), "{xml}");
+    let mut edit = open(&body);
+    edit.decide_changes(None, true).unwrap();
+    let xml = saved(&edit, "wide-row-stays");
+    assert_eq!(xml.matches("<w:gridCol ").count(), 3, "{xml}");
+}
+
+/// Rows and cells that were added or deleted without a change of their text,
+/// in each view of the review.
+#[test]
+fn views_show_what_became_of_rows_and_cells() {
+    let rows = table(
+        grid(2, ""),
+        &[
+            row("", &[cell("a1", ""), cell("b1", "")]),
+            row(&mark("ins", 1), &[cell("a2", ""), cell("b2", "")]),
+            row(&mark("del", 2), &[cell("a3", ""), cell("b3", "")]),
+        ],
+    );
+    let cells = table(
+        grid(3, ""),
+        &[row(
+            "",
+            &[
+                cell("a", ""),
+                cell("b", &mark("cellIns", 1)),
+                cell("c", &mark("cellDel", 2)),
+            ],
+        )],
+    );
+    for (body, all, now, before) in [
+        (
+            rows,
+            vec!["a1|b1", "a2|b2", "a3|b3"],
+            vec!["a1|b1", "a2|b2"],
+            vec!["a1|b1", "a3|b3"],
+        ),
+        (cells, vec!["a|b|c"], vec!["a|b|"], vec!["a||c"]),
+    ] {
+        let edit = open(&body);
+        let doc = edit.document();
+        for (view, seen) in [
+            (View::All, &all),
+            (View::Simple, &now),
+            (View::Final, &now),
+            (View::Original, &before),
+        ] {
+            let review = Review::new(doc, view);
+            assert_eq!(lines(&review.document), *seen, "{view:?}");
+            assert_eq!(review.entries.len(), 2, "{view:?}");
+            assert_eq!(review.document.blocks.len(), doc.blocks.len());
+            assert!(layout(&review.document).is_ok(), "{view:?}");
+        }
+        // Text that was added is underlined, and what was deleted is struck.
+        let review = Review::new(doc, View::All);
+        let Some(Block::Table(rows)) = review.document.blocks.first() else {
+            panic!("a table")
+        };
+        for cell in rows.iter().flatten() {
+            let run = &cell.paragraphs[0].runs[0];
+            let look = (run.format.underline, run.format.strike);
+            let wanted = match &*run.text {
+                "a2" | "b2" | "b" => (true, false),
+                "a3" | "b3" | "c" => (false, true),
+                _ => (false, false),
+            };
+            assert_eq!(look, wanted, "{}", run.text);
+        }
+    }
+}
+
+#[test]
+fn views_leave_out_whole_tables_and_rows_inside_a_cell() {
+    let gone = table(grid(1, ""), &[row(&mark("del", 1), &[cell("old", "")])]);
+    let edit = open(&gone);
+    let review = Review::new(edit.document(), View::Final);
+    assert!(lines(&review.document).is_empty());
+    assert_eq!(
+        review.document.blocks.len(),
+        edit.document().blocks.len(),
+        "the places of the blocks stay"
+    );
+    let pages = layout(&review.document).unwrap();
+    assert_eq!(pages[0].text.trim(), "after");
+
+    // The row that goes began a merged cell. The next one stands for itself.
+    let inner = table(
+        grid(1, ""),
+        &[
+            row(
+                &mark("del", 1),
+                &[cell("x", r#"<w:vMerge w:val="restart"/>"#)],
+            ),
+            row("", &[cell("y", "<w:vMerge/>")]),
+        ],
+    );
+    let edit = open(&inner);
+    let review = Review::new(edit.document(), View::Simple);
+    let Some(Block::Table(rows)) = review.document.blocks.first() else {
+        panic!("a table")
+    };
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0][0].continuation && rows[0][0].rows == 1);
+
+    let outer = table(
+        grid(1, ""),
+        &[format!("<w:tr><w:tc><w:tcPr/>{inner}<w:p/></w:tc></w:tr>")],
+    );
+    let edit = open(&outer);
+    let review = Review::new(edit.document(), View::Final);
+    let Some(Block::Table(rows)) = review.document.blocks.first() else {
+        panic!("a table")
+    };
+    assert_eq!(rows[0][0].paragraphs.len(), 2);
+    assert_eq!(rows[0][0].inner_place(0), Some((1, 1)));
+    assert_eq!(lines(&review.document), ["y"]);
+    let before = Review::new(edit.document(), View::Original);
+    assert_eq!(lines(&before.document), ["xy"]);
 }

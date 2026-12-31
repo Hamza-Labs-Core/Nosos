@@ -2,6 +2,7 @@
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession},
     write::write_docx,
+    Block,
 };
 
 #[test]
@@ -209,4 +210,110 @@ fn a_page_reference_is_inserted_with_its_number() {
             .insert_document_field(DocPos::new(0, 0), "PAGEREF nowhere", "", ar)
             .is_err());
     }
+}
+
+fn tabled(cells: &[String]) -> String {
+    let columns = r#"<w:gridCol w:w="2000"/>"#.repeat(cells.len());
+    let cells: String = cells
+        .iter()
+        .map(|c| format!("<w:tc><w:tcPr/>{c}</w:tc>"))
+        .collect();
+    format!("<w:tbl><w:tblPr/><w:tblGrid>{columns}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>")
+}
+fn paragraph(content: String) -> String {
+    format!("<w:p>{content}</w:p>")
+}
+/// The text of the document, with a line for each paragraph.
+fn all_text(edit: &EditSession) -> Vec<String> {
+    let text = |p: &nosos_core::Paragraph| p.runs.iter().map(|r| r.text.as_str()).collect();
+    let mut out: Vec<String> = vec![];
+    for block in &edit.document().blocks {
+        match block {
+            Block::Paragraph(p) => out.push(text(p)),
+            Block::Table(rows) => {
+                out.extend(rows.iter().flatten().flat_map(|c| &c.paragraphs).map(text))
+            }
+            Block::Break => (),
+        }
+    }
+    out
+}
+
+#[test]
+fn a_field_in_a_cell_is_found_and_updated() {
+    let field = |result| paragraph(run("in ") + &stored("FILENAME", result));
+    let bytes = file(&(tabled(&[field("one"), field("two")]) + "<w:p/>"));
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let at = (0, Some((0, 1, 0)));
+    let mut parts = [(at, 4..4)];
+    assert_eq!(edit.field_code_at(&parts).as_deref(), Some("FILENAME"));
+    assert_eq!(edit.field_code_at(&[(at, 0..1)]), None);
+    let mut places = [(at, 6)];
+    edit.update_fields_at(&mut parts, &mut places, "longer.docx", false)
+        .unwrap();
+    // The caret after the field is still after it.
+    assert_eq!(places[0].1, "in longer.docx".len());
+    let whole = ["in one", "in longer.docx", ""];
+    assert_eq!(all_text(&edit), whole);
+    let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+    assert_eq!(all_text(&again), whole);
+    assert_eq!(
+        again.field_code_at(&[(at, 4..4)]).as_deref(),
+        Some("FILENAME")
+    );
+    assert!(edit.undo());
+    assert_eq!(all_text(&edit), ["in one", "in two", ""]);
+}
+
+#[test]
+fn a_range_updates_the_tables_in_it_in_the_order_of_the_text() {
+    let figure = || paragraph(stored("SEQ Figure", "9"));
+    let inside = tabled(&[figure()]) + "<w:p/>";
+    let bytes = file(&[figure(), tabled(&[figure(), inside]), figure()].concat());
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let range = DocRange::new(DocPos::new(0, 0), DocPos::new(2, 1));
+    let old = ["9", "9", "9", "", "9"];
+    assert_eq!(all_text(&edit), old);
+    edit.update_fields(range, "", false).unwrap();
+    assert_eq!(all_text(&edit), ["1", "2", "3", "", "4"]);
+    assert!(edit.undo());
+    assert_eq!(all_text(&edit), old);
+    // The last one alone still counts those in the table.
+    edit.update_fields(DocRange::collapsed(DocPos::new(2, 1)), "", false)
+        .unwrap();
+    assert_eq!(all_text(&edit), ["9", "9", "9", "", "4"]);
+}
+
+/// A new result takes more lines, which moves the place to the next page. The
+/// number is that of the page it is on in the end, and all is one step.
+#[test]
+fn a_page_reference_settles_when_the_update_moves_its_place() {
+    let body = |lines: usize| {
+        let first = stored("FILENAME", "x") + &run(" see ") + &stored(r"PAGEREF There \h", "9");
+        file(&format!(
+            r#"{}{}{PLACE}<w:sectPr><w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="600" w:right="600" w:bottom="600" w:left="600" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>"#,
+            paragraph(first),
+            paragraph(run("line")).repeat(lines)
+        ))
+    };
+    let page = |edit: &EditSession| {
+        let pages = nosos_core::layout(edit.document()).unwrap();
+        pages.iter().position(|p| p.text.contains("place")).unwrap()
+    };
+    // The place is the last line of the first page.
+    let full = (1..60)
+        .map(|lines| EditSession::open(&body(lines)).unwrap())
+        .take_while(|edit| page(edit) == 0)
+        .last();
+    let mut edit = full.expect("a page with room for some lines");
+    let old = edit.paragraph_text(0).unwrap();
+    assert_eq!(old, "x see 9");
+    let name = "long ".repeat(20) + "name";
+    let range = DocRange::new(DocPos::new(0, 0), DocPos::new(0, old.len()));
+    edit.update_fields(range, &name, false).unwrap();
+    assert_eq!(page(&edit), 1);
+    assert_eq!(edit.paragraph_text(0).unwrap(), format!("{name} see 2"));
+    assert!(edit.undo());
+    assert_eq!(edit.paragraph_text(0).unwrap(), old);
+    assert!(!edit.undo());
 }

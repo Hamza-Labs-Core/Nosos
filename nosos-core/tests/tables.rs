@@ -1480,3 +1480,69 @@ fn a_new_cell_takes_a_table_from_the_next_one() {
     assert_eq!(root.inner_place(1), Some((1, 1)));
     assert_eq!(texts(again.document()), texts(edit.document()));
 }
+
+/// Merged cells inside a cell cover a paragraph of the file that is not shown.
+/// The cells after them keep their own text in every format.
+#[test]
+fn merged_cells_of_an_inner_table_do_not_take_the_text_of_others() {
+    use nosos_core::write::write_odt;
+    let small = |text: &str, props: &str| cell(text, props).replace("2000", "700");
+    let start =
+        r#"<w:vMerge w:val="restart"/><w:shd w:val="clear" w:color="auto" w:fill="FFEEAA"/>"#;
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="700"/><w:gridCol w:w="700"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>"#,
+        small("m", start),
+        small("r1", ""),
+        small("", "<w:vMerge/>"),
+        small("low", "")
+    );
+    let body = outer(
+        2,
+        &[[cell("a1", ""), holding(&format!("{table}<w:p/>"))].concat()],
+    );
+    let mut edit = open(&body);
+    edit.merge_cells(0, 0..1, 0..2).unwrap();
+    let check = |doc: &Document, name: &str| {
+        let root = &rows(doc)[0][0];
+        let all = text(root);
+        let words: Vec<_> = all.split('/').filter(|w| !w.is_empty()).collect();
+        assert_eq!(words, ["a1", "m", "r1", "low"], "{name}");
+        for (word, place) in [("m", (1, 1)), ("r1", (1, 2)), ("low", (2, 2))] {
+            let at = all.split('/').position(|w| w == word).unwrap();
+            assert_eq!(root.inner_place(at), Some(place), "{name}: {word}");
+        }
+    };
+    // Without the package it came in, a file is written anew.
+    let alone = |bytes: &[u8]| {
+        let mut doc = nosos_core::parse(bytes).unwrap();
+        (doc.origin, doc.odt_origin) = (None, None);
+        doc
+    };
+    let odt = |doc: &Document, name: &str| {
+        let bytes = write_odt(doc).unwrap();
+        check(&nosos_core::parse(&bytes).unwrap(), name);
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+        let mut xml = String::new();
+        zip.by_name("content.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(r#"number-rows-spanned="2""#), "{name}: {xml}");
+        assert!(xml.to_uppercase().contains("#FFEEAA"), "{name}: {xml}");
+        bytes
+    };
+    check(edit.document(), "merged");
+    let (again, _) = saved(&edit, "merged-inner-rows");
+    check(again.document(), "saved");
+    let opened = odt(edit.document(), "odt");
+    odt(&alone(&opened), "odt anew");
+
+    let fresh = alone(&write_docx(edit.document()).unwrap());
+    odt(&fresh, "odt from a new docx");
+    let bytes = write_docx(&fresh).unwrap();
+    check(&nosos_core::parse(&bytes).unwrap(), "docx anew");
+    let xml = main_xml(&bytes);
+    assert_eq!(xml.matches("<w:vMerge").count(), 2, "{xml}");
+    assert_eq!(xml.matches("restart").count(), 1, "{xml}");
+    assert!(xml.to_uppercase().contains("FFEEAA"), "{xml}");
+}
