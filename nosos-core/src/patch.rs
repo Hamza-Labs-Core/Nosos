@@ -1507,7 +1507,7 @@ impl<'a> Saver<'a> {
                 _ => None,
             })
             .collect::<Result<_>>()?;
-        let (mut contents, mut rest) = self.place(&items, &old, &wrappers, &fresh, &ids)?;
+        let (mut contents, mut rest) = self.place(&mut items, &old, &wrappers, &fresh, &ids)?;
         if !rest.is_empty() {
             // What was not deleted goes with the last paragraph that is left.
             match contents.last_mut() {
@@ -1731,7 +1731,7 @@ impl<'a> Saver<'a> {
             picture: None,
         });
         self.goals = vec![self.goal(0, Some(&p.format))?];
-        let (contents, _) = self.place(&[], &[], &[], &tokens, &[0])?;
+        let (contents, _) = self.place(&mut [], &[], &[], &tokens, &[0])?;
         let content = contents.into_iter().next().unwrap_or_default();
         self.paragraph(0, Some(&p.format), content, None, &[], &[], out)
     }
@@ -1845,10 +1845,12 @@ impl<'a> Saver<'a> {
                 items.push(item);
                 continue;
             }
-            // A simple field without a result is a place for one.
-            let empty = self.trace.empty_fields.contains_key(&range.start);
+            // A simple field without a result is a place for one, also where
+            // no run is in it or in what is around it.
+            let place = |d: &Node<'_>| self.trace.empty_fields.contains_key(&d.range().start);
+            let empty = place(&n);
             let run_in = |d: &Node<'_>| name(*d) == "r" && self.is_main(*d);
-            if from < to || empty || n.descendants().any(|d| run_in(&d)) {
+            if from < to || n.descendants().any(|d| run_in(&d) || place(&d)) {
                 let raw = self.slice(n);
                 let content = if tag == "sdt" {
                     find(n, "sdtContent")
@@ -2026,18 +2028,8 @@ impl<'a> Saver<'a> {
                     out[i] = !self.live_graphics.contains(&id);
                 }
                 Kind::Holder if item.len > 0 => {
-                    // The place of a result goes with it, and all the simple
-                    // field with that.
-                    if removed[item.at] && !refilled(&items[i..=i]) {
-                        out[i] = true;
-                        let within = |j: &usize| {
-                            let field = item.path.last();
-                            field.is_some_and(|w| items[*j].path.contains(w))
-                        };
-                        for j in (0..i).rev().take_while(within) {
-                            out[j] |= matches!(items[j].kind, Kind::Mark(Mark::Hint))
-                        }
-                    }
+                    // The place of a result goes with it.
+                    out[i] = removed[item.at] && !refilled(&items[i..=i])
                 }
                 Kind::Holder => {
                     // It goes only with its paragraph.
@@ -2143,10 +2135,11 @@ impl<'a> Saver<'a> {
     }
 
     /// Lay the edited text over the source's content. Gives the content of
-    /// each paragraph, and what was left over after the last one.
+    /// each paragraph, and what was left over after the last one. The items
+    /// are no longer inside the simple fields that go.
     fn place(
         &mut self,
-        items: &[Item<'a>],
+        items: &mut [Item<'a>],
         old: &[Token],
         wrappers: &[Wrapper<'a>],
         new: &[NewToken<'a>],
@@ -2202,6 +2195,32 @@ impl<'a> Saver<'a> {
             .map(|t| run_of(&t.token))
             .collect();
         let dropped = self.dropped(items, old, &removed, &replaced);
+        // A simple field goes with all of its result. What else is in it, such
+        // as a bookmark, stays without it.
+        let mut stays: HashMap<usize, bool> = HashMap::new();
+        for item in items.iter().filter(|i| i.len > 0) {
+            let here = removed[item.at..item.at + item.len]
+                .iter()
+                .any(|gone| !gone)
+                || self.run_at(item).is_some_and(|run| replaced.contains(&run));
+            for w in item
+                .path
+                .iter()
+                .filter(|w| wrappers[**w].tag == "fldSimple")
+            {
+                *stays.entry(*w).or_default() |= here
+            }
+        }
+        if stays.values().any(|here| !here) {
+            for item in items.iter_mut() {
+                let gone = |w: &usize| stays.get(w) == Some(&false);
+                if item.path.iter().any(gone) {
+                    let path = item.path.iter().copied().filter(|w| !gone(w));
+                    item.path = Rc::new(path.collect())
+                }
+            }
+        }
+        let items: &[Item<'a>] = items;
         // The item of each source token, and the runs by number.
         let mut item_of = vec![usize::MAX; old.len()];
         let mut runs: HashMap<u32, usize> = HashMap::new();
@@ -2323,7 +2342,7 @@ impl<'a> Saver<'a> {
             };
             // Marks inside a control or a simple field stay with its text, on
             // the side of new text or a new paragraph that the text is on:
-            // it cannot be opened twice.
+            // it cannot be opened twice. One that both sides are in stays open.
             let open: Vec<usize> = state.line.last().map_or(vec![], |o| {
                 o.around
                     .iter()
@@ -2337,14 +2356,18 @@ impl<'a> Saver<'a> {
                 .get(to)
                 .filter(|i| k < new.len() && **i != usize::MAX)
                 .map_or(&[], |i| &items[*i].path);
-            let bound = |i: usize, side: &[usize]| {
+            let bound = |i: usize, side: &[usize], other: &[usize]| {
                 items[i]
                     .path
                     .iter()
-                    .any(|w| !reopens(wrappers[*w].tag) && side.contains(w))
+                    .any(|w| !reopens(wrappers[*w].tag) && side.contains(w) && !other.contains(w))
             };
-            let lead = gap.iter().take_while(|i| bound(**i, &open)).count();
-            let trail = gap.iter().rev().take_while(|i| bound(**i, next)).count();
+            let lead = gap.iter().take_while(|i| bound(**i, &open, next)).count();
+            let trail = gap
+                .iter()
+                .rev()
+                .take_while(|i| bound(**i, next, &open))
+                .count();
             let mut spot = spot.min(gap.len() - trail).max(lead);
             // Text that replaced other text goes between the marks that text
             // was between. What is typed beside the result of a field only
