@@ -1062,3 +1062,41 @@ fn decorated_arabic_uses_the_same_paths_on_paper() {
         .iter()
         .any(|p| p[2] > 140 && p[0] < 100));
 }
+
+/// A line of a table of contents has the page its heading is printed on, in a
+/// paragraph and in a table.
+#[test]
+fn a_page_reference_is_printed_with_the_real_page() {
+    let text = |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+    let next = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let body = |number: &dyn Fn(&str, &str, &str) -> String| {
+        let place = |id: usize, name: &str| {
+            format!(
+                r#"<w:p><w:bookmarkStart w:id="{id}" w:name="{name}"/>{}<w:bookmarkEnd w:id="{id}"/></w:p>"#,
+                text(name)
+            )
+        };
+        file(&format!(
+            "<w:p>{}{}</w:p><w:tbl><w:tr><w:tc><w:p>{}{}</w:p></w:tc></w:tr></w:tbl>{next}{}{next}{}",
+            text("One "),
+            number("_Toc1", "7", "2"),
+            text("Two "),
+            number("_Toc2", "٧", "٣"),
+            place(1, "_Toc1"),
+            place(2, "_Toc2")
+        ))
+    };
+    let stored = body(&|name, stored, _| {
+        let run = text(stored);
+        format!(r#"<w:fldSimple w:instr=" PAGEREF {name} \h ">{run}</w:fldSimple>"#)
+    });
+    let typed = body(&|_, _, real| text(real));
+    let print = |doc: &Document| {
+        let job = to_pdf(doc.clone(), "Contents").unwrap();
+        assert_eq!(job.sheets.len(), 3);
+        preview(&job)
+    };
+    let (printed, expected) = (print(&stored), print(&typed));
+    let look = |job: &Preview| job.page(0, 2., &Cancel::default()).unwrap().rgba;
+    assert!(look(&printed) == look(&expected));
+}
