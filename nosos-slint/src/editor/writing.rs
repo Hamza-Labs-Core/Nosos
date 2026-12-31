@@ -583,6 +583,72 @@ mod tests {
         assert_eq!(synonyms("سَرِيع", Language::Arabic)[0], "عاجل");
         assert!(synonyms("quick", Language::Arabic).is_empty());
     }
+    fn plain(text: &str) -> Paragraph {
+        Paragraph {
+            runs: vec![Run {
+                text: text.into(),
+                format: Format::default(),
+                picture: None,
+            }],
+            ..Default::default()
+        }
+    }
+    /// The text with every suggestion taken.
+    fn corrected(text: &str) -> String {
+        let mut fixes = grammar(&plain(text));
+        fixes.sort_by_key(|f| f.range.start);
+        let mut out = text.to_owned();
+        for fix in fixes.iter().rev() {
+            out.replace_range(fix.range.clone(), &fix.replacement);
+        }
+        out
+    }
+    #[test]
+    fn mistakes_of_both_languages_are_corrected() {
+        for (wrong, right) in [
+            ("She have a apple.", "She has an apple."),
+            ("We waited a hour.", "We waited an hour."),
+            ("He bought an car.", "He bought a car."),
+            ("You could of called.", "You could have called."),
+            ("It is more then 5 days.", "It is more than 5 days."),
+            ("Its been a long day.", "It's been a long day."),
+            ("Their is a problem.", "There is a problem."),
+            ("The dog lost it's own ball.", "The dog lost its own ball."),
+            ("We saw the the end.", "We saw the end."),
+            ("Wait , please", "Wait, please"),
+            ("One,two", "One, two"),
+            ("ذهبت الى المدرسه.", "ذهبت إلى المدرسة."),
+            ("قرأت و كتبت الدرس.", "قرأت وكتبت الدرس."),
+            ("هل وصلت?", "هل وصلت؟"),
+            ("أحب القهوة ,والشاي", "أحب القهوة، والشاي"),
+            ("هذا المدرسة جديدة.", "هذه المدرسة جديدة."),
+        ] {
+            assert_eq!(corrected(wrong), right);
+            assert_eq!(corrected(right), right);
+        }
+    }
+    #[test]
+    fn text_that_is_right_has_no_suggestions() {
+        for text in [
+            "He said that that was fine, and she had had enough.",
+            "Vitamin A is in an orange; an hour is enough.",
+            "It is a one-time fee for a European user.",
+            "Would he have come if they were here?",
+            "The file is called notes.docx (version 2.0).",
+            "Its own colour changed, of course.",
+            "See you at 10:30, e.g. in the lobby.",
+            "If you are ready, say so: we wait.",
+            "ذهبنا إلى المدرسة، ثم عدنا إلى البيت.",
+            "اشترى محمد كتابًا كتابًا حتى امتلأ الرف.",
+            "قال: «هل وصلت الرسالة؟» فأجبته: نعم.",
+            "كتابه الجديد في مكتبه.",
+            "استخدام الحاسوب، واجتماع الفريق، وهذا الكتاب جديد.",
+            "يبدأ الدرس الساعة 10:30 صباحًا.",
+        ] {
+            assert_eq!(corrected(text), text);
+            assert!(grammar(&plain(text)).is_empty(), "{text}");
+        }
+    }
     #[test]
     fn escaped_property_values_and_invalid_fields() {
         let p = Properties {

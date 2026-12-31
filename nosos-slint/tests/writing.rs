@@ -107,3 +107,49 @@ fn review_by_keyboard_in_both_directions() {
         ui.hide().unwrap();
     }
 }
+
+#[test]
+fn a_suggestion_or_its_rule_can_be_ignored() {
+    i_slint_backend_testing::init_no_event_loop();
+    for (ar, text, rule, all) in [
+        (
+            false,
+            "He have it. She have it. We saw the the end.",
+            "Subject and verb agreement",
+            ["have", "have", " the"],
+        ),
+        (
+            true,
+            "ذهب الى البيت. رجع الى البيت. رأى الباب الباب.",
+            "كتابة الهمزة",
+            ["الى", "الى", " الباب"],
+        ),
+    ] {
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(ar);
+        let edit = EditorController::new(EditSession::new_blank(ar), None)
+            .unwrap()
+            .with_spelling(false)
+            .attach(&ui);
+        ui.show().unwrap();
+        ui.set_ui_rtl(ar);
+        ui.invoke_focus_editor();
+        let send = |cmd: &str| ui.invoke_dispatch(cmd.into(), "".into());
+        ui.invoke_dispatch("text".into(), text.into());
+        send("grammar");
+        assert_eq!(ui.get_dialog(), "grammar");
+        assert_eq!(ui.get_review_word(), all[0]);
+        assert_eq!(ui.get_review_rule(), rule);
+        // The same words under the same rule are not shown again.
+        send("suggestion-ignore");
+        assert_eq!(ui.get_review_word(), all[2]);
+        send("suggestion-ignore-rule");
+        assert_eq!(ui.get_dialog(), "");
+        assert!(!ui.get_notice().is_empty());
+        // Nothing was changed.
+        assert_eq!(edit.borrow().session().full_text(), text);
+        send("grammar");
+        assert_eq!(ui.get_dialog(), "");
+        ui.hide().unwrap();
+    }
+}

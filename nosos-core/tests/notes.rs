@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Footnotes and endnotes of several paragraphs: read, changed in the files
+//! that others wrote, written here, saved in both formats and laid out.
+#[path = "support/rich.rs"]
+mod rich;
+use nosos_core::{
+    edit::{DocPos, EditSession},
+    layout, parse,
+    write::{write_docx, write_odt},
+};
+use std::io::{Cursor, Read};
+
+const NOTE: &str = r#"<w:KIND w:id="2"><w:p><w:pPr><w:spacing w:after="40"/></w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:KINDRef/></w:r><w:r><w:t xml:space="preserve"> First </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>Second</w:t></w:r></w:p></w:KIND><w:KIND w:id="3"><w:p><w:r><w:t>another</w:t></w:r></w:p></w:KIND>"#;
+
+fn part(edit: &EditSession, name: &str) -> String {
+    let bytes = write_docx(edit.document()).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut text = String::new();
+    zip.by_name(name)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    roxmltree::Document::parse(&text).unwrap();
+    text
+}
+fn reopened(edit: &EditSession) -> EditSession {
+    EditSession::open(&write_docx(edit.document()).unwrap()).unwrap()
+}
+// The CI Open XML SDK validator reads these.
+fn validate(edit: &EditSession, name: &str) {
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = std::path::Path::new(&folder).join(format!("notes-{name}.docx"));
+        std::fs::write(path, write_docx(edit.document()).unwrap()).unwrap();
+    }
+}
+/// The text of the note whose mark is the first thing after four letters.
+fn noted(edit: &EditSession) -> String {
+    edit.note_at((0, None), 4).unwrap().1
+}
+
+#[test]
+fn a_note_of_another_program_is_changed_where_it_differs() {
+    for (kind, id, body) in [
+        ("footnote", "2", rich::FOOTNOTE),
+        ("endnote", "end:2", rich::ENDNOTE),
+    ] {
+        let inner: &'static str = Box::leak(NOTE.replace("KIND", kind).into_boxed_str());
+        let name: &'static str = if kind == "footnote" {
+            "footnotes"
+        } else {
+            "endnotes"
+        };
+        let file = rich::docx(body, &[(name, name, name, inner)]);
+        let mut edit = EditSession::open(&file).unwrap();
+        let path = format!("word/{name}.xml");
+        let before = part(&edit, &path);
+        assert_eq!(edit.note_text(id).unwrap(), "First bold\nSecond");
+        // The mark is after the five letters of the text.
+        let (found, text) = edit.note_at((0, None), 5).unwrap();
+        assert_eq!((&*found, &*text), (id, "First bold\nSecond"));
+        assert!(edit.note_at((0, None), 1).is_none());
+
+        edit.set_note(id, "First new bold\nSecond\nThird").unwrap();
+        let after = part(&edit, &path);
+        for kept in [
+            r#"<w:spacing w:after="40"/>"#,
+            "<w:rPr><w:b/></w:rPr><w:t>bold</w:t>",
+            "<w:rPr><w:i/></w:rPr><w:t>Second</w:t>",
+            "<w:t>another</w:t>",
+        ] {
+            assert!(after.contains(kept), "{kept} is not in {after}");
+        }
+        // The new paragraph goes on in the look of the one before.
+        assert_eq!(after.matches(r#"<w:jc w:val="center"/>"#).count(), 2);
+        assert_eq!(after.matches("<w:i/>").count(), 2);
+        assert_eq!(after.matches(&format!("<w:{kind}Ref/>")).count(), 1);
+        let saved = reopened(&edit);
+        assert_eq!(
+            saved.note_text(id).unwrap(),
+            "First new bold\nSecond\nThird"
+        );
+        validate(&edit, kind);
+
+        // Two paragraphs that become one, as Backspace does it.
+        edit.set_note(id, "First new boldSecond").unwrap();
+        assert_eq!(
+            reopened(&edit).note_text(id).unwrap(),
+            "First new boldSecond"
+        );
+        assert!(edit.undo() && edit.undo());
+        assert_eq!(part(&edit, &path), before);
+        assert!(!edit.undo());
+        assert!(edit.redo());
+        assert_eq!(edit.note_text(id).unwrap(), "First new bold\nSecond\nThird");
+        // The same text is no change, and no text is no note.
+        edit.set_note(id, "First new bold\nSecond\nThird").unwrap();
+        assert!(edit.redo());
+        assert!(edit.set_note(id, " \n ").is_err());
+        assert!(edit.set_note("99", "text").is_err());
+    }
+}
+
+#[test]
+fn what_is_more_than_text_is_not_lost_from_a_note() {
+    const INNER: &str = r#"<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> See</w:t></w:r></w:p><w:p><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p><w:p><w:r><w:t>End</w:t></w:r></w:p></w:footnote>"#;
+    let file = rich::docx(
+        rich::FOOTNOTE,
+        &[("footnotes", "footnotes", "footnotes", INNER)],
+    );
+    let mut edit = EditSession::open(&file).unwrap();
+    let before = part(&edit, "word/footnotes.xml");
+    assert!(edit.set_note("2", "See").is_err());
+    assert_eq!(part(&edit, "word/footnotes.xml"), before);
+    assert!(!edit.can_undo());
+}
+
+#[test]
+fn a_note_written_here_has_its_paragraphs_in_both_formats() {
+    for (rtl, first, next) in [
+        (false, "one\ntwo & <2>", "one\nmiddle\ntwo & <2>"),
+        (true, "أول\nثان", "أول\nوسط\nثان"),
+    ] {
+        let mut edit = EditSession::new_blank(rtl);
+        edit.insert_text(DocPos::default(), "Text", None, false)
+            .unwrap();
+        // What is pasted may have the line ends of any system.
+        let pasted = first.replace('\n', "\r\n");
+        edit.footnote(DocPos::new(0, 4), &pasted, false).unwrap();
+        assert_eq!(noted(&edit), first);
+        assert_eq!(edit.document().footnotes.len(), 2);
+        // Only the first paragraph has the number.
+        let label = |i: usize| edit.document().footnotes[i].runs[0].text.trim().to_owned();
+        assert!(!label(0).is_empty() && label(1).is_empty());
+
+        let mut word = reopened(&edit);
+        assert_eq!(noted(&word), first);
+        validate(&word, if rtl { "arabic" } else { "english" });
+        let id = word.note_at((0, None), 4).unwrap().0;
+        word.set_note(&id, next).unwrap();
+        assert_eq!(noted(&reopened(&word)), next);
+        assert!(word.undo());
+        assert_eq!(noted(&word), first);
+
+        let odt = write_odt(edit.document()).unwrap();
+        let mut open = EditSession::from_document(parse(&odt).unwrap());
+        assert_eq!(noted(&open), first);
+        let id = open.note_at((0, None), 4).unwrap().0;
+        open.set_note(&id, next).unwrap();
+        assert_eq!(noted(&open), next);
+        let odt = write_odt(open.document()).unwrap();
+        assert_eq!(
+            noted(&EditSession::from_document(parse(&odt).unwrap())),
+            next
+        );
+        assert!(open.undo());
+        assert_eq!(noted(&open), first);
+        assert!(open.redo());
+        assert_eq!(noted(&open), next);
+
+        assert!(edit.undo());
+        assert_eq!(edit.full_text(), "Text");
+        assert!(edit.document().footnotes.is_empty());
+    }
+}
+
+#[test]
+fn an_endnote_written_here_has_its_paragraphs() {
+    let mut edit = EditSession::new_blank(true);
+    edit.insert_text(DocPos::default(), "Text", None, false)
+        .unwrap();
+    edit.insert_note(DocPos::new(0, 4), true, "أول\nثان")
+        .unwrap();
+    assert_eq!(noted(&edit), "أول\nثان");
+    let notes = part(&edit, "word/endnotes.xml");
+    assert_eq!(notes.matches("<w:endnoteRef/>").count(), 1);
+    assert_eq!(notes.matches("<w:p><w:pPr><w:bidi/></w:pPr>").count(), 2);
+    let id = edit.note_at((0, None), 4).unwrap().0;
+    assert!(id.starts_with("end:"));
+    edit.set_note(&id, "أول\nثان\nثالث").unwrap();
+    validate(&edit, "arabic-endnote");
+    assert_eq!(noted(&reopened(&edit)), "أول\nثان\nثالث");
+    assert!(edit.undo() && edit.undo());
+    assert_eq!(edit.full_text(), "Text");
+}
+
+#[test]
+fn a_page_shows_every_paragraph_of_its_notes() {
+    let lines: Vec<String> = (1..=12).map(|i| format!("line{i}end")).collect();
+    let text = lines.join("\n");
+    for end in [false, true] {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::default(), "Text", None, false)
+            .unwrap();
+        edit.insert_note(DocPos::new(0, 4), end, &text).unwrap();
+        for doc in [edit.document(), reopened(&edit).document()] {
+            let pages = layout(doc).unwrap();
+            let all: String = pages.iter().map(|p| p.text.as_str()).collect();
+            for line in &lines {
+                assert_eq!(all.matches(line.as_str()).count(), 1, "{line} in {all}");
+            }
+        }
+    }
+    // The same for one that is not saved yet.
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::default(), "Text", None, false)
+        .unwrap();
+    edit.footnote(DocPos::new(0, 4), &text, false).unwrap();
+    let pages = layout(edit.document()).unwrap();
+    assert!(lines.iter().all(|line| pages[0].text.contains(line)));
+}

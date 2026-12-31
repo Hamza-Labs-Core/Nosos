@@ -45,7 +45,7 @@ fn command_ids_index_their_actions_in_both_languages() {
     for arabic in [false, true] {
         ui.set_ui_rtl(arabic);
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 272);
+        assert!(commands.row_count() >= 281);
         for (index, command) in commands.iter().enumerate() {
             assert!(!command.ar.is_empty() && !command.en.is_empty());
             assert_eq!(command.id, index as i32, "{}", command.en);
@@ -106,6 +106,8 @@ fn command_ids_index_their_actions_in_both_languages() {
             (235, "Document properties…", "خصائص المستند…"),
             (236, "Remove personal details", "إزالة البيانات الشخصية"),
             (278, "Format of new documents…", "صيغة المستندات الجديدة…"),
+            (279, "Content controls…", "عناصر تحكم المحتوى…"),
+            (280, "Style organizer…", "منظّم الأنماط…"),
         ] {
             let item = commands.row_data(index).unwrap();
             assert_eq!(item.en, en);
