@@ -54,6 +54,7 @@ impl EditSession {
                 f.inner = 0;
                 f.control = 0;
                 f.complex_field = 0;
+                f.simple_field = 0;
                 f.anchors = None;
                 f.commented = None;
             }

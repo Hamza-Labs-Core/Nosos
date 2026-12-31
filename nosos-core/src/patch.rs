@@ -8,7 +8,7 @@
 //! bookmarks, fields and objects, keeps its place. Everything else in the
 //! package is copied as it was, byte for byte.
 use crate::{
-    edit::{coalesce_runs, formats_match},
+    edit::{coalesce_runs, formats_match, links, waits},
     package::{unpack, xml, Parts},
     parse::{directory, link_target, main_part, parse_traced, part_rels, styles::Open, Trace},
     write::{
@@ -389,6 +389,8 @@ enum Token {
     Sign(u32, u32),
     PageBreak,
     Object(u32),
+    /// A field without a result, by the number of the run it is to have.
+    EmptyField(u32),
     /// The end of a paragraph, by its number.
     End(u32),
 }
@@ -414,7 +416,8 @@ enum Kind {
     Object,
     /// Not text: kept where it is.
     Mark(Mark),
-    /// Keeps a content control in place once its text is gone.
+    /// Keeps a content control in place once its text is gone, or a simple
+    /// field that has none.
     Holder,
 }
 struct Item<'a> {
@@ -517,6 +520,9 @@ struct Saver<'a> {
     links: Vec<(String, String)>,
     /// The pictures as they were read, by the number of their object.
     pictures: HashMap<u32, &'a Picture>,
+    /// The fields without a result as they were read, by the number of their
+    /// run. One that is not among them was never shown, so it is not deleted.
+    waiting: HashSet<u32>,
     /// New images: the relationship, the part and what is in it.
     media: Vec<(String, String, Arc<[u8]>)>,
     art: Vec<crate::artwork::Part>,
@@ -815,6 +821,18 @@ fn by_sign<'s>(
     }
 }
 
+/// Text of the result of a field, told apart from text typed beside it: that
+/// has the number of the same run, but it is not what the file has there.
+fn by_field(token: Token, format: &Format) -> Token {
+    const RESULT: u32 = 1 << 31;
+    let result = format.complex_field != 0 || format.simple_field != 0;
+    match token {
+        Token::Char(c, run) if result && run != 0 => Token::Char(c, run | RESULT),
+        Token::Sign(sign, run) if result && run != 0 => Token::Sign(sign, run | RESULT),
+        _ => token,
+    }
+}
+
 /// The longest run of equal tokens, as the source token of each new one.
 /// Shared ends are matched first. The rest is compared in full when it is not
 /// too different, and piece by piece when it is: between the objects and the
@@ -824,7 +842,7 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
     if align_closely(old, new, 0, 0, &mut out) {
         return out;
     }
-    let fixed = |t: &Token| matches!(t, Token::Object(_) | Token::End(_));
+    let fixed = |t: &Token| matches!(t, Token::Object(_) | Token::EmptyField(_) | Token::End(_));
     let (mut at, mut from) = (0, 0);
     loop {
         // The next object or paragraph end that both have.
@@ -843,10 +861,16 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
         (at, from) = (i + 1, j + 1)
     }
 }
+/// Whether a token is of the new result of a field.
+fn is_result(t: &NewToken<'_>) -> bool {
+    t.format.stands_in
+        && (t.format.complex_field != 0 || t.format.simple_field != 0)
+        && matches!(t.token, Token::Char(..) | Token::Sign(..))
+}
 /// The run a token is text of; zero for a page break or typed text.
 fn run_of(token: &Token) -> u32 {
     match token {
-        Token::Char(_, run) | Token::Sign(_, run) => *run,
+        Token::Char(_, run) | Token::Sign(_, run) | Token::EmptyField(run) => *run,
         _ => 0,
     }
 }
@@ -910,7 +934,11 @@ fn align_closely(
     new_at: usize,
     all: &mut [Option<usize>],
 ) -> bool {
-    align_by(old, new, old_at, new_at, all, |a, b| *a == b.token)
+    // The new result of a field is written in one piece, even where it has a
+    // letter of the old one. A field that is an object stays that object.
+    align_by(old, new, old_at, new_at, all, |a, b| {
+        *a == b.token && !is_result(b)
+    })
 }
 
 /// Bounded Myers alignment shared by package patches and document review.
@@ -1007,7 +1035,8 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
     let runs: Vec<_> = p
         .runs
         .iter()
-        .filter(|r| !r.format.generated_marker && !(r.text.is_empty() && r.picture.is_none()))
+        .filter(|r| !r.format.generated_marker)
+        .filter(|r| !r.text.is_empty() || r.picture.is_some() || waits(r))
         .collect();
     for group in runs.chunk_by(|a, b| a.format.object != 0 && a.format.object == b.format.object) {
         let first = group[0];
@@ -1020,6 +1049,14 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
                 picture: group.iter().find_map(|r| r.picture.as_ref()),
             });
             continue;
+        }
+        if waits(first) {
+            out.push(NewToken {
+                token: Token::EmptyField(first.format.run),
+                format: &first.format,
+                field: None,
+                picture: None,
+            })
         }
         for c in first.text.chars() {
             out.push(NewToken {
@@ -1470,7 +1507,7 @@ impl<'a> Saver<'a> {
                 _ => None,
             })
             .collect::<Result<_>>()?;
-        let (mut contents, mut rest) = self.place(&items, &old, &wrappers, &fresh, &ids)?;
+        let (mut contents, mut rest) = self.place(&mut items, &old, &wrappers, &fresh, &ids)?;
         if !rest.is_empty() {
             // What was not deleted goes with the last paragraph that is left.
             match contents.last_mut() {
@@ -1616,24 +1653,23 @@ impl<'a> Saver<'a> {
             }
         }
         for (old, new) in read.iter().flatten().zip(new.iter().flatten()) {
-            self.cell_text(table, old, new)?
+            self.cell_text(table, &old.paragraphs, &new.paragraphs)?
         }
         Ok(())
     }
 
-    /// The paragraphs of a cell of the source.
-    fn cell_text(&mut self, table: Node<'a>, old: &'a Cell, new: &'a Cell) -> Result<()> {
-        let same = old.paragraphs.len() == new.paragraphs.len()
-            && old
-                .paragraphs
-                .iter()
-                .zip(&new.paragraphs)
-                .all(|(a, b)| same_paragraph(a, b));
+    /// The paragraphs of a cell of the source, or of a table inside one.
+    fn cell_text(
+        &mut self,
+        table: Node<'a>,
+        old: &'a [Paragraph],
+        new: &'a [Paragraph],
+    ) -> Result<()> {
+        let same = old.len() == new.len() && old.iter().zip(new).all(|(a, b)| same_paragraph(a, b));
         if same {
             return Ok(());
         }
         let units: Vec<Unit<'a>> = old
-            .paragraphs
             .iter()
             .filter_map(|p| {
                 let (range, _) = self.trace.paragraphs.get(p.format.source as usize - 1)?;
@@ -1658,10 +1694,7 @@ impl<'a> Saver<'a> {
                 let Some(cell) = around.find(|a| name(*a) == "tc").filter(|_| !own) else {
                     continue;
                 };
-                let kept = new
-                    .paragraphs
-                    .iter()
-                    .any(|p| p.format.source == u.paragraph);
+                let kept = new.iter().any(|p| p.format.source == u.paragraph);
                 match inner.iter_mut().find(|(c, _)| *c == cell) {
                     Some((_, any)) => *any |= kept,
                     None => inner.push((cell, kept)),
@@ -1671,7 +1704,7 @@ impl<'a> Saver<'a> {
                 return Err("this edit would break a table inside a table cell");
             }
         }
-        let pieces: Vec<_> = new.paragraphs.iter().map(Piece::Paragraph).collect();
+        let pieces: Vec<_> = new.iter().map(Piece::Paragraph).collect();
         self.blocks(&units, &pieces, &[])
     }
 
@@ -1698,7 +1731,7 @@ impl<'a> Saver<'a> {
             picture: None,
         });
         self.goals = vec![self.goal(0, Some(&p.format))?];
-        let (contents, _) = self.place(&[], &[], &[], &tokens, &[0])?;
+        let (contents, _) = self.place(&mut [], &[], &[], &tokens, &[0])?;
         let content = contents.into_iter().next().unwrap_or_default();
         self.paragraph(0, Some(&p.format), content, None, &[], &[], out)
     }
@@ -1764,14 +1797,26 @@ impl<'a> Saver<'a> {
             };
             // A page number is an object of its own, whatever is around it: a
             // simple field, a content control, a tracked change.
-            let holds_field = run.is_none()
-                && leaves[from..to.max(from)]
-                    .iter()
-                    .any(|l| l.format.field.is_some() || l.format.reference.is_some());
-            if from < to && leaves[from].format.object != 0 && !holds_field {
+            // So is one of several things in a link or the like: each of them is
+            // looked at, and a field without a result has no text to be seen by.
+            let held = &leaves[from..to.max(from)];
+            let object = held.first().map_or(0, |l| l.format.object);
+            // A simple field without a result is a place for one, also where
+            // no run is in it or in what is around it.
+            let place = |d: &Node<'_>| self.trace.empty_fields.contains_key(&d.range().start);
+            let run_in = |d: &Node<'_>| name(*d) == "r" && self.is_main(*d);
+            let holds_more = || {
+                held.iter()
+                    .any(|l| l.format.field.is_some() || l.format.reference.is_some())
+                    || n.descendants().any(|d| place(&d))
+                    // An equation has no runs of text to look at.
+                    || held.iter().any(|l| l.format.object != object)
+                        && n.descendants().any(|d| run_in(&d))
+            };
+            if object != 0 && !(run.is_none() && holds_more()) {
                 item.kind = Kind::Object;
                 item.len = 1;
-                tokens.push(Token::Object(leaves[from].format.object));
+                tokens.push(Token::Object(object));
                 items.push(item);
                 continue;
             }
@@ -1806,12 +1851,14 @@ impl<'a> Saver<'a> {
                         "lastRenderedPageBreak" => Mark::Hint,
                         "t" | "delText" if n.text().unwrap_or_default().is_empty() => Mark::Hint,
                         _ => Mark::Other,
-                    })
+                    });
+                    self.hold_place(&mut item, tokens)
                 }
                 items.push(item);
                 continue;
             }
-            if from < to || n.descendants().any(|d| name(d) == "r" && self.is_main(d)) {
+            let empty = place(&n);
+            if from < to || n.descendants().any(|d| run_in(&d) || place(&d)) {
                 let raw = self.slice(n);
                 let content = if tag == "sdt" {
                     find(n, "sdtContent")
@@ -1822,13 +1869,19 @@ impl<'a> Saver<'a> {
                 // The content starts after the start tag of its own element.
                 let inner = content.range();
                 let body = inner.start + element_head(&self.raw[inner.clone()]);
-                let end = self.raw[..inner.end]
-                    .rfind("</")
-                    .filter(|e| *e >= body)
-                    .ok_or("the document uses markup that cannot be edited safely")?;
+                let close = if empty && body == inner.end {
+                    // It has no end tag of its own.
+                    end_tag(raw)
+                } else {
+                    let end = self.raw[..inner.end]
+                        .rfind("</")
+                        .filter(|e| *e >= body)
+                        .ok_or("the document uses markup that cannot be edited safely")?;
+                    self.raw[end..range.end].to_owned()
+                };
                 wrappers.push(Wrapper {
                     open: &self.raw[range.start..body],
-                    close: self.raw[end..range.end].to_owned(),
+                    close,
                     tag,
                     link: (tag == "hyperlink")
                         .then(|| {
@@ -1853,10 +1906,16 @@ impl<'a> Saver<'a> {
                     tokens,
                     wrappers,
                 )?;
-                if tag == "sdt" {
+                if tag == "sdt" || empty {
+                    if empty {
+                        // The result is to look like the last run in it.
+                        let runs = n.descendants().filter(run_in);
+                        item.run = runs.max_by_key(|r| r.range().start)
+                    }
                     item.path = inner_path;
                     item.kind = Kind::Holder;
                     item.at = tokens.len();
+                    self.hold_place(&mut item, tokens);
                     items.push(item)
                 }
                 continue;
@@ -1882,6 +1941,28 @@ impl<'a> Saver<'a> {
         Ok(())
     }
 
+    /// The end of a field without a result, or the holder of a simple one, is
+    /// the token of that field.
+    fn hold_place(&self, item: &mut Item<'_>, tokens: &mut Vec<Token>) {
+        if let Some(run) = self.run_at(item).filter(|run| self.waiting.contains(run)) {
+            item.len = 1;
+            tokens.push(Token::EmptyField(run))
+        }
+    }
+
+    /// The number of the run that the text of an item is of, or is to be of
+    /// where a field without a result gets one.
+    fn run_at(&self, item: &Item<'_>) -> Option<u32> {
+        match item.kind {
+            Kind::Text => Some(self.trace.leaves[item.leaf].format.run),
+            Kind::Mark(Mark::End) | Kind::Holder => {
+                let fields = &self.trace.empty_fields;
+                fields.get(&item.node.range().start).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// Which marks go with the text that was removed: a field whose whole
     /// result is gone, the range of a comment whose
     /// mark was deleted. Marks with a partner elsewhere always stay.
@@ -1895,10 +1976,9 @@ impl<'a> Saver<'a> {
         let mut out = vec![false; items.len()];
         let refilled = |between: &[Item<'_>]| {
             !replaced.is_empty()
-                && between.iter().any(|i| {
-                    matches!(i.kind, Kind::Text)
-                        && replaced.contains(&self.trace.leaves[i.leaf].format.run)
-                })
+                && between
+                    .iter()
+                    .any(|i| self.run_at(i).is_some_and(|run| replaced.contains(&run)))
         };
         let all_gone =
             |from: usize, to: usize| from < to && removed[from..to].iter().all(|gone| *gone);
@@ -1916,7 +1996,8 @@ impl<'a> Saver<'a> {
                 Kind::Mark(Mark::Begin) => fields.push(i),
                 Kind::Mark(Mark::End) => {
                     if let Some(begin) = fields.pop() {
-                        if all_gone(items[begin].at, item.at) && !refilled(&items[begin..i]) {
+                        let to = item.at + item.len;
+                        if all_gone(items[begin].at, to) && !refilled(&items[begin..=i]) {
                             for (j, inner) in items.iter().enumerate().take(i + 1).skip(begin) {
                                 out[j] |= matches!(
                                     inner.kind,
@@ -1953,6 +2034,10 @@ impl<'a> Saver<'a> {
                 }
                 Kind::Mark(Mark::Graphic(id)) => {
                     out[i] = !self.live_graphics.contains(&id);
+                }
+                Kind::Holder if item.len > 0 => {
+                    // The place of a result goes with it.
+                    out[i] = removed[item.at] && !refilled(&items[i..=i])
                 }
                 Kind::Holder => {
                     // It goes only with its paragraph.
@@ -2030,7 +2115,7 @@ impl<'a> Saver<'a> {
             };
             if let Some((start, what)) = around {
                 found.push((what, false));
-                for inner in &mut within[start..i] {
+                for inner in &mut within[start..=i] {
                     inner.push(found.len() - 1)
                 }
             }
@@ -2058,34 +2143,41 @@ impl<'a> Saver<'a> {
     }
 
     /// Lay the edited text over the source's content. Gives the content of
-    /// each paragraph, and what was left over after the last one.
+    /// each paragraph, and what was left over after the last one. The items
+    /// are no longer inside the simple fields that go.
     fn place(
         &mut self,
-        items: &[Item<'a>],
+        items: &mut [Item<'a>],
         old: &[Token],
         wrappers: &[Wrapper<'a>],
         new: &[NewToken<'a>],
         ids: &[u32],
     ) -> Result<(Vec<Vec<Out>>, Vec<Out>)> {
         let matched = {
-            // The sign each token stands for, if it is one.
-            let mut signs = vec![None; old.len()];
+            // The format of each token of text: it says what sign the token
+            // stands for, if any, and whether it is of a result.
+            let mut formats: Vec<Option<&Format>> = vec![None; old.len()];
             for item in items.iter().filter(|i| matches!(i.kind, Kind::Text)) {
-                if let Some(sign) = &self.trace.leaves[item.leaf].format.symbol {
-                    signs[item.at..item.at + item.len].fill(Some(&**sign))
-                }
+                let format = &self.trace.leaves[item.leaf].format;
+                formats[item.at..item.at + item.len].fill(Some(format))
             }
             let mut numbers = HashMap::new();
             let old: Vec<_> = old
                 .iter()
-                .zip(signs)
-                .map(|(t, sign)| by_sign(*t, sign, &mut numbers))
+                .zip(formats)
+                .map(|(t, format)| match format {
+                    Some(f) => by_field(by_sign(*t, f.symbol.as_deref(), &mut numbers), f),
+                    None => *t,
+                })
                 .collect();
             let new: Vec<_> = new
                 .iter()
-                .map(|t| NewToken {
-                    token: by_sign(t.token, t.format.symbol.as_deref(), &mut numbers),
-                    ..*t
+                .map(|t| {
+                    let token = by_sign(t.token, t.format.symbol.as_deref(), &mut numbers);
+                    NewToken {
+                        token: by_field(token, t.format),
+                        ..*t
+                    }
                 })
                 .collect();
             align(&old, &new)
@@ -2104,15 +2196,61 @@ impl<'a> Saver<'a> {
                 _ => None,
             })
             .collect();
+        // Those of them that are the result of a field.
+        let results: HashSet<u32> = new
+            .iter()
+            .filter(|t| is_result(t))
+            .map(|t| run_of(&t.token))
+            .collect();
         let dropped = self.dropped(items, old, &removed, &replaced);
+        // A simple field goes with all of its result. What else is in it, such
+        // as a bookmark, stays without it.
+        let mut stays: HashMap<usize, bool> = HashMap::new();
+        for item in items.iter().filter(|i| i.len > 0) {
+            let here = removed[item.at..item.at + item.len]
+                .iter()
+                .any(|gone| !gone)
+                || self.run_at(item).is_some_and(|run| replaced.contains(&run));
+            for w in item
+                .path
+                .iter()
+                .filter(|w| wrappers[**w].tag == "fldSimple")
+            {
+                *stays.entry(*w).or_default() |= here
+            }
+        }
+        if stays.values().any(|here| !here) {
+            for item in items.iter_mut() {
+                let gone = |w: &usize| stays.get(w) == Some(&false);
+                if item.path.iter().any(gone) {
+                    let path = item.path.iter().copied().filter(|w| !gone(w));
+                    item.path = Rc::new(path.collect())
+                }
+            }
+        }
+        let items: &[Item<'a>] = items;
         // The item of each source token, and the runs by number.
         let mut item_of = vec![usize::MAX; old.len()];
         let mut runs: HashMap<u32, usize> = HashMap::new();
+        // The ends of fields without a mark that a result begins.
+        let mut bare: HashSet<usize> = HashSet::new();
+        let mut open: Vec<bool> = vec![];
         for (i, item) in items.iter().enumerate() {
             item_of[item.at..item.at + item.len].fill(i);
-            if matches!(item.kind, Kind::Text) {
-                runs.entry(self.trace.leaves[item.leaf].format.run)
-                    .or_insert(i);
+            if let Some(run) = self.run_at(item) {
+                runs.entry(run).or_insert(i);
+            }
+            match item.kind {
+                Kind::Mark(Mark::Begin) => open.push(false),
+                Kind::Mark(Mark::Separate) => {
+                    if let Some(begun) = open.last_mut() {
+                        *begun = true
+                    }
+                }
+                Kind::Mark(Mark::End) if open.pop() == Some(false) => {
+                    bare.insert(i);
+                }
+                _ => (),
             }
         }
         let marks: Vec<usize> = (0..items.len())
@@ -2147,6 +2285,27 @@ impl<'a> Saver<'a> {
                 None => inside[j + 1],
             }
         }
+        // How many fields are open before each of these marks and after them.
+        let depths = |marks: &[usize]| {
+            let mut depth = 0;
+            let mut out = vec![0];
+            for i in marks {
+                match items[*i].kind {
+                    Kind::Mark(Mark::Begin) => depth += 1,
+                    Kind::Mark(Mark::End) => depth -= 1,
+                    _ => (),
+                }
+                out.push(depth)
+            }
+            let low = out.iter().min().copied().unwrap_or(0);
+            (out, low)
+        };
+        // Whether both are in one simple field, other than these.
+        let simple = |a: usize, b: usize, but: &[usize]| {
+            items[a].path.iter().any(|w| {
+                wrappers[*w].tag == "fldSimple" && items[b].path.contains(w) && !but.contains(w)
+            })
+        };
         let mut next_mark = 0;
         let mut at = 0;
         let mut j = 0;
@@ -2171,17 +2330,7 @@ impl<'a> Saver<'a> {
             } else {
                 // Typed text goes outside a field it stands beside, so that
                 // updating the field does not take the text away.
-                let mut depth = 0;
-                let mut depths = vec![0];
-                for i in &gap {
-                    match items[*i].kind {
-                        Kind::Mark(Mark::Begin) => depth += 1,
-                        Kind::Mark(Mark::End) => depth -= 1,
-                        _ => (),
-                    }
-                    depths.push(depth)
-                }
-                let low = depths.iter().min().copied().unwrap_or(0);
+                let (depths, low) = depths(&gap);
                 let run = |t: Option<&Token>| match t {
                     Some(Token::Char(_, run)) => *run,
                     _ => 0,
@@ -2189,7 +2338,10 @@ impl<'a> Saver<'a> {
                 let typed = run(Some(&new[j].token));
                 let follows = typed != 0 && typed == run(at.checked_sub(1).map(|i| &old[i]));
                 let precedes = typed != 0 && typed == run(old.get(at));
-                if precedes && !follows {
+                // A field without a result comes after text typed at it.
+                let fields = &self.trace.empty_fields;
+                let empty = |i: &usize| fields.contains_key(&items[*i].node.range().start);
+                if precedes && !follows && !gap.iter().any(empty) {
                     depths.iter().rposition(|d| *d == low)
                 } else {
                     depths.iter().position(|d| *d == low)
@@ -2198,7 +2350,7 @@ impl<'a> Saver<'a> {
             };
             // Marks inside a control or a simple field stay with its text, on
             // the side of new text or a new paragraph that the text is on:
-            // it cannot be opened twice.
+            // it cannot be opened twice. One that both sides are in stays open.
             let open: Vec<usize> = state.line.last().map_or(vec![], |o| {
                 o.around
                     .iter()
@@ -2212,26 +2364,47 @@ impl<'a> Saver<'a> {
                 .get(to)
                 .filter(|i| k < new.len() && **i != usize::MAX)
                 .map_or(&[], |i| &items[*i].path);
-            let bound = |i: usize, side: &[usize]| {
+            let bound = |i: usize, side: &[usize], other: &[usize]| {
                 items[i]
                     .path
                     .iter()
-                    .any(|w| !reopens(wrappers[*w].tag) && side.contains(w))
+                    .any(|w| !reopens(wrappers[*w].tag) && side.contains(w) && !other.contains(w))
             };
-            let lead = gap.iter().take_while(|i| bound(**i, &open)).count();
-            let trail = gap.iter().rev().take_while(|i| bound(**i, next)).count();
+            let lead = gap.iter().take_while(|i| bound(**i, &open, next)).count();
+            let trail = gap
+                .iter()
+                .rev()
+                .take_while(|i| bound(**i, next, &open))
+                .count();
             let mut spot = spot.min(gap.len() - trail).max(lead);
             // Text that replaced other text goes between the marks that text
-            // was between.
+            // was between. What is typed beside the result of a field only
+            // looks like that result.
             let home = |state: &Placing<'_, 'a>, t: &NewToken<'_>| match t.token {
-                Token::Char(_, run) if replaced.contains(&run) => state.runs.get(&run).copied(),
+                Token::Char(_, run)
+                    if replaced.contains(&run)
+                        && (t.format.stands_in || !results.contains(&run)) =>
+                {
+                    state.runs.get(&run).copied()
+                }
                 _ => None,
             };
-            let first = new[j..k].iter().find_map(|t| home(&state, t));
-            if let Some(first) = first {
+            let first = new[j..k]
+                .iter()
+                .find_map(|t| home(&state, t).map(|i| (is_result(t), i)));
+            if let Some((result, first)) = first {
                 let before = gap.iter().take_while(|i| **i < first).count();
                 spot = match home(&state, &new[j]) {
                     Some(_) => before,
+                    // Text typed in front of a result goes before its field.
+                    None if result => {
+                        let front = &gap[..before];
+                        let (depths, low) = depths(front);
+                        let begins = depths.iter().rposition(|d| *d == low);
+                        let enters = front.iter().position(|i| simple(first, *i, &open));
+                        spot.min(begins.unwrap_or(before))
+                            .min(enters.unwrap_or(before))
+                    }
                     None => spot.min(before),
                 };
             }
@@ -2239,21 +2412,51 @@ impl<'a> Saver<'a> {
                 state.keep(self, *i)
             }
             if j < k {
-                let after = gap
-                    .get(spot)
-                    .copied()
-                    .or_else(|| item_of.get(to).copied().filter(|i| *i != usize::MAX));
+                let item_at = |spot: usize| {
+                    let next = || item_of.get(to).copied().filter(|i| *i != usize::MAX);
+                    gap.get(spot).copied().or_else(next)
+                };
+                let mut after = item_at(spot);
+                // Where the result just written had its place.
+                let mut filled: Option<usize> = None;
                 // Looked for once: a long text has too many letters to look from each.
                 let last = (j..k).rev().find(|n| home(&state, &new[*n]).is_some());
                 for (n, token) in (j..).zip(&new[j..k]) {
+                    let own = home(&state, token);
+                    if let Some(field) = filled.take().filter(|_| own.is_none()) {
+                        // The field ends before what comes after its result,
+                        // or the next update would take that away.
+                        let later = new[n + 1..k].iter().find_map(|t| home(&state, t));
+                        let until = later.map_or(gap.len(), |later| {
+                            gap.iter().take_while(|i| **i < later).count()
+                        });
+                        let rest = &gap[spot..until.max(spot)];
+                        let (depths, low) = depths(rest);
+                        let mut ends = depths.iter().position(|d| *d == low).unwrap_or(0);
+                        while rest.get(ends).is_some_and(|i| simple(field, *i, &[])) {
+                            ends += 1
+                        }
+                        for i in &rest[..ends] {
+                            state.keep(self, *i)
+                        }
+                        spot += ends;
+                        after = item_at(spot)
+                    }
+                    if is_result(token) {
+                        filled = own
+                    }
                     if first.is_some() {
-                        while let (Some(i), Some(own)) = (gap.get(spot), home(&state, token)) {
-                            if *i > own {
+                        while let (Some(i), Some(own)) = (gap.get(spot), own) {
+                            // A field without a result gets it before its end.
+                            if *i >= own {
                                 break;
                             }
                             state.keep(self, *i);
                             spot += 1;
                         }
+                    }
+                    if let Some(end) = own.filter(|i| bare.remove(i)) {
+                        state.begin_result(self, end)
                     }
                     // A mark that comes next is in what it is in; text further
                     // on that took the place of other text, in what that was.
@@ -2274,6 +2477,8 @@ impl<'a> Saver<'a> {
             }
             match new[k].token {
                 Token::End(_) => state.end(),
+                // Its marks were kept with those before this place.
+                Token::EmptyField(_) => (),
                 _ => state.matched(self, &new[k], item_of[to], to - items[item_of[to]].at)?,
             }
             at = to + 1;
@@ -2528,7 +2733,13 @@ impl<'a> Saver<'a> {
                         let wrapper = &wrappers[*i];
                         let key = wrapper.open.as_ptr() as usize;
                         if self.reopened.insert(key) {
-                            out.push_str(wrapper.open)
+                            match wrapper.open.strip_suffix("/>") {
+                                Some(open) => {
+                                    out.push_str(open);
+                                    out.push('>')
+                                }
+                                None => out.push_str(wrapper.open),
+                            }
                         } else {
                             match wrapper.tag {
                                 // Each part of a tracked change is a change
@@ -2995,7 +3206,8 @@ fn element_head(raw: &str) -> usize {
 struct Placing<'p, 'a> {
     items: &'p [Item<'a>],
     wrappers: &'p [Wrapper<'a>],
-    /// An item of each run, by the run's number.
+    /// An item of each run, by the run's number: its first text, or the end of
+    /// a field that had no result.
     runs: HashMap<u32, usize>,
     /// The paragraphs being written.
     ids: &'p [u32],
@@ -3029,7 +3241,7 @@ impl<'a> Placing<'_, 'a> {
                 )
             }),
             item: Some(i),
-            count: 0,
+            count: item.len,
             text: false,
             xml: if holder {
                 String::new()
@@ -3037,6 +3249,15 @@ impl<'a> Placing<'_, 'a> {
                 saver.slice(item.node).to_owned()
             },
         })
+    }
+    /// The mark that a result begins, for a field that ends at item `i` and
+    /// had none.
+    fn begin_result(&mut self, saver: &Saver<'a>, i: usize) {
+        self.keep(saver, i);
+        if let Some(mark) = self.line.last_mut() {
+            mark.item = None;
+            mark.xml = r#"<w:fldChar w:fldCharType="separate"/>"#.into()
+        }
     }
     /// The wrappers for text that has this link, starting from a path.
     fn around(
@@ -3188,6 +3409,8 @@ impl<'a> Placing<'_, 'a> {
                 '\u{fffc}'
             }
             Token::Object(_) => return Err("this edit would damage an object in the text"),
+            // It came from elsewhere, so it is written anew below.
+            Token::EmptyField(_) => '\u{fffc}',
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
             // Written below by its font and code.
@@ -3309,6 +3532,9 @@ impl<'a> Placing<'_, 'a> {
                 (false, format!(r#"<w:footnoteReference w:id="{id}"/>"#))
             }
             _ if new.field.is_some() => (false, cached_field(new.format, new.field)),
+            _ if matches!(new.token, Token::EmptyField(_)) => {
+                (false, cached_field(new.format, Some("")))
+            }
             _ if matches!(new.token, Token::Object(_)) => {
                 let picture = new.picture.ok_or("invalid selection")?;
                 (false, saver.new_drawing(picture)?)
@@ -4205,6 +4431,11 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             })
             .flat_map(|p| &p.runs)
             .filter_map(|r| Some((r.format.object, r.picture.as_ref()?)))
+            .collect(),
+        waiting: links::paragraphs(&read)
+            .flat_map(|(_, p)| &p.runs)
+            .filter(|r| waits(r))
+            .map(|r| r.format.run)
             .collect(),
         media: vec![],
         drawing: 0,

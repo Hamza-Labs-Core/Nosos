@@ -1355,3 +1355,194 @@ fn cell_and_paragraph_conditions_are_scoped() {
     assert!(row[2].paragraphs[0].runs[0].format.bold);
     assert_eq!(write_docx(edit.document()).unwrap(), file(&body));
 }
+
+/// A table for inside a cell, with one row.
+fn inner(words: &[&str]) -> String {
+    let cells: String = words
+        .iter()
+        .map(|w| cell(w, "").replace("2000", "700"))
+        .collect();
+    let columns = "<w:gridCol w:w=\"700\"/>".repeat(words.len());
+    format!("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>{columns}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>")
+}
+/// A cell with this content.
+fn holding(content: &str) -> String {
+    format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>{content}</w:tc>")
+}
+fn outer(columns: usize, rows: &[String]) -> String {
+    let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
+    format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"{}\" w:type=\"dxa\"/></w:tblPr>{}{rows}</w:tbl>",
+        columns * 2000,
+        grid(columns)
+    )
+}
+
+#[test]
+fn cells_with_tables_inside_are_merged_in_order() {
+    use nosos_core::write::write_odt;
+    let (first, second) = (inner(&["x", "y"]), inner(&["z"]));
+    let words = |t: &str| format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>");
+    let body = outer(
+        3,
+        &[
+            [
+                cell("a1", ""),
+                holding(&format!("{}{first}<w:p/>", words("b1"))),
+                cell("c1", ""),
+            ]
+            .concat(),
+            [
+                holding(&format!("{second}{}", words("end"))),
+                cell("b2", ""),
+                cell("c2", ""),
+            ]
+            .concat(),
+        ],
+    );
+    let mut edit = open(&body);
+    let before = texts(edit.document());
+    edit.merge_cells(0, 0..2, 0..2).unwrap();
+    let whole = "a1/b1/x/y//z/end/b2";
+    let check = |doc: &Document, whole: &str| {
+        let root = &rows(doc)[0][0];
+        assert_eq!(text(root), whole);
+        assert_eq!((root.rows, root.span), (2, 2));
+        let places: Vec<_> = (0..8).map(|i| root.inner_place(i)).collect();
+        let (one, two) = (Some((1, 1)), Some((1, 2)));
+        assert_eq!(places, [None, None, one, two, None, one, None, None]);
+        assert_eq!(text(&rows(doc)[0][1]), "c1");
+        assert_eq!(text(&rows(doc)[1][1]), "c2");
+    };
+    check(edit.document(), whole);
+    assert!(edit.undo());
+    assert_eq!(texts(edit.document()), before);
+    assert!(edit.redo());
+    check(edit.document(), whole);
+
+    let (again, xml) = saved(&edit, "merged-inner");
+    check(again.document(), whole);
+    // The tables moved with all of their markup, and the text after them.
+    assert!(xml.contains(&first) && xml.contains(&second), "{xml}");
+    assert_eq!(xml.matches("<w:tbl>").count(), 3, "{xml}");
+    assert!(!xml.contains("</w:tbl></w:tc>"), "{xml}");
+    assert!(xml.find(&first) < xml.find(&second), "{xml}");
+
+    // They are still tables that are edited, before a save and after it.
+    for mut edit in [edit, again] {
+        edit.replace_cell_text((0, Some((0, 0, 3))), 0..1, "why", None)
+            .unwrap();
+        let whole = "a1/b1/x/why//z/end/b2";
+        check(edit.document(), whole);
+        let (again, xml) = saved(&edit, "");
+        check(again.document(), whole);
+        assert!(
+            xml.contains(&second)
+                && xml.contains("<w:gridCol w:w=\"700\"/><w:gridCol w:w=\"700\"/>"),
+            "{xml}"
+        );
+        let odt = EditSession::open(&write_odt(edit.document()).unwrap()).unwrap();
+        check(odt.document(), whole);
+    }
+}
+
+#[test]
+fn a_table_inside_the_first_cell_stays_where_it_is() {
+    let table = inner(&["x"]);
+    let body = outer(
+        2,
+        &[[holding(&format!("{table}<w:p/>")), cell("b1", "")].concat()],
+    );
+    let mut edit = open(&body);
+    edit.merge_cells(0, 0..1, 0..2).unwrap();
+    assert_eq!(texts(edit.document()), ["x//b1+"]);
+    let (again, xml) = saved(&edit, "merged-first-inner");
+    assert_eq!(texts(again.document()), ["x//b1+"]);
+    assert_eq!(xml.matches(&table).count(), 1, "{xml}");
+}
+
+#[test]
+fn a_new_cell_takes_a_table_from_the_next_one() {
+    let table = inner(&["x"]);
+    let body = outer(
+        2,
+        &[[holding(&format!("{table}<w:p/>")), cell("b1", "")].concat()],
+    );
+    let mut edit = open(&body);
+    edit.insert_columns(0, 0, 1, false).unwrap();
+    edit.merge_cells(0, 0..1, 0..2).unwrap();
+    let bytes = write_docx(edit.document()).unwrap();
+    let xml = main_xml(&bytes);
+    assert_eq!(xml.matches(&table).count(), 1, "{xml}");
+    let again = EditSession::open(&bytes).unwrap();
+    let root = &rows(again.document())[0][0];
+    assert_eq!(text(root), "/x/");
+    assert_eq!(root.inner_place(1), Some((1, 1)));
+    assert_eq!(texts(again.document()), texts(edit.document()));
+}
+
+/// Merged cells inside a cell cover a paragraph of the file that is not shown.
+/// The cells after them keep their own text in every format.
+#[test]
+fn merged_cells_of_an_inner_table_do_not_take_the_text_of_others() {
+    use nosos_core::write::write_odt;
+    let small = |text: &str, props: &str| cell(text, props).replace("2000", "700");
+    let start =
+        r#"<w:vMerge w:val="restart"/><w:shd w:val="clear" w:color="auto" w:fill="FFEEAA"/>"#;
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="700"/><w:gridCol w:w="700"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>"#,
+        small("m", start),
+        small("r1", ""),
+        small("", "<w:vMerge/>"),
+        small("low", "")
+    );
+    let body = outer(
+        2,
+        &[[cell("a1", ""), holding(&format!("{table}<w:p/>"))].concat()],
+    );
+    let mut edit = open(&body);
+    edit.merge_cells(0, 0..1, 0..2).unwrap();
+    let check = |doc: &Document, name: &str| {
+        let root = &rows(doc)[0][0];
+        let all = text(root);
+        let words: Vec<_> = all.split('/').filter(|w| !w.is_empty()).collect();
+        assert_eq!(words, ["a1", "m", "r1", "low"], "{name}");
+        for (word, place) in [("m", (1, 1)), ("r1", (1, 2)), ("low", (2, 2))] {
+            let at = all.split('/').position(|w| w == word).unwrap();
+            assert_eq!(root.inner_place(at), Some(place), "{name}: {word}");
+        }
+    };
+    // Without the package it came in, a file is written anew.
+    let alone = |bytes: &[u8]| {
+        let mut doc = nosos_core::parse(bytes).unwrap();
+        (doc.origin, doc.odt_origin) = (None, None);
+        doc
+    };
+    let odt = |doc: &Document, name: &str| {
+        let bytes = write_odt(doc).unwrap();
+        check(&nosos_core::parse(&bytes).unwrap(), name);
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+        let mut xml = String::new();
+        zip.by_name("content.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(r#"number-rows-spanned="2""#), "{name}: {xml}");
+        assert!(xml.to_uppercase().contains("#FFEEAA"), "{name}: {xml}");
+        bytes
+    };
+    check(edit.document(), "merged");
+    let (again, _) = saved(&edit, "merged-inner-rows");
+    check(again.document(), "saved");
+    let opened = odt(edit.document(), "odt");
+    odt(&alone(&opened), "odt anew");
+
+    let fresh = alone(&write_docx(edit.document()).unwrap());
+    odt(&fresh, "odt from a new docx");
+    let bytes = write_docx(&fresh).unwrap();
+    check(&nosos_core::parse(&bytes).unwrap(), "docx anew");
+    let xml = main_xml(&bytes);
+    assert_eq!(xml.matches("<w:vMerge").count(), 2, "{xml}");
+    assert_eq!(xml.matches("restart").count(), 1, "{xml}");
+    assert!(xml.to_uppercase().contains("FFEEAA"), "{xml}");
+}

@@ -512,7 +512,8 @@ impl EditSession {
         ))
     }
 
-    /// Fold complete cells into the leading cell, keeping paragraph order.
+    /// Fold complete cells into the leading cell, keeping the order of their
+    /// paragraphs and of the tables inside them.
     pub fn merge_cells(
         &mut self,
         block: usize,
@@ -531,18 +532,29 @@ impl EditSession {
             let end = table::cell_at(row, wide.end - 1).ok_or(UNEVEN)? + 1;
             if row[start].column != wide.start
                 || row[end - 1].column + row[end - 1].span.max(1) != wide.end
-                || row[start..end].iter().any(|c| {
-                    (i == down.start && c.continuation)
-                        || i + c.rows.max(1) > down.end
-                        || !c.origin.nested.is_empty()
-                })
+                || row[start..end]
+                    .iter()
+                    .any(|c| (i == down.start && c.continuation) || i + c.rows.max(1) > down.end)
             {
                 return Err(UNEVEN);
             }
             ranges.push(start..end);
         }
+        let inner: usize = down
+            .clone()
+            .zip(&ranges)
+            .flat_map(|(i, range)| &rows[i][range.clone()])
+            .map(|c| c.origin.nested.len())
+            .sum();
+        tracing::debug!(
+            rows = down.len(),
+            columns = wide.len(),
+            inner,
+            "merging table cells"
+        );
         self.change_table(block, |rows| {
-            let mut text = vec![];
+            let mut text: Vec<Paragraph> = vec![];
+            let mut nested = vec![];
             let first = ranges[0].start;
             for (i, range) in down.clone().zip(ranges) {
                 let row = &mut rows[i];
@@ -550,19 +562,28 @@ impl EditSession {
                 let mut cells = row.drain(range).collect::<Vec<_>>();
                 let mut root = cells.remove(0);
                 let empty = (i != down.start).then(|| table::like(&root, false));
+                let end = table::like(&root, false).paragraphs;
                 for (j, cell) in std::iter::once(&mut root)
                     .chain(cells.iter_mut())
                     .enumerate()
                 {
-                    let covered = cell.continuation;
+                    // An empty paragraph keeps two inner tables apart.
+                    let covered = cell.continuation && cell.origin.nested.is_empty();
+                    nested.append(&mut cell.origin.nested);
                     for mut p in cell.paragraphs.drain(..) {
                         if covered && !says(&p) {
                             continue;
                         }
-                        if i != down.start || j != 0 {
+                        // The text of an inner table moves with its table, so
+                        // it is still that of the file.
+                        if p.format.inner == 0 && (i != down.start || j != 0) {
                             p.format.source = 0;
                         }
                         text.push(p);
+                    }
+                    // A cell ends with a paragraph of its own.
+                    if text.last().is_some_and(|p| p.format.inner != 0) {
+                        text.extend(end.iter().cloned());
                     }
                 }
                 if let Some(blank) = empty {
@@ -573,6 +594,7 @@ impl EditSession {
                 row.insert(at, root);
             }
             rows[down.start][first].paragraphs = text;
+            rows[down.start][first].origin.nested = nested;
             table::relink(rows);
             table::apply_grid(rows, &grid);
             table::resolve(rows);

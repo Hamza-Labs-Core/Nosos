@@ -107,8 +107,14 @@ fn ends_fit<'a>(ps: impl IntoIterator<Item = &'a Paragraph>, last: bool) -> bool
 }
 /// The same for the cells of a table, in the order of `Writer::table`.
 fn cells_fit<'a>(rows: &'a [Vec<Cell>], mut rest: &'a [Paragraph]) -> bool {
-    for c in rows.iter().flatten().filter(|c| !c.continuation) {
-        let mut parts = c.content(c.take_text(&mut rest)).peekable();
+    for c in rows.iter().flatten() {
+        // What a covered cell holds is passed over, so that the cells after
+        // it find their own text.
+        let text = c.take_text(&mut rest);
+        if c.continuation {
+            continue;
+        }
+        let mut parts = c.content(text).peekable();
         while let Some((ps, grid)) = parts.next() {
             let fits = match grid {
                 Some(inner) => cells_fit(inner, ps),
@@ -1371,6 +1377,7 @@ impl Writer {
             }
             for c in row {
                 let span = c.span.clamp(1, 64);
+                let text = c.take_text(&mut rest);
                 if !c.continuation {
                     let mut props = String::from("<style:table-cell-properties");
                     if let Some(m) = c.cell_margins {
@@ -1418,7 +1425,7 @@ impl Writer {
                     props.push_str("/>");
                     let style = self.style("table-cell", props);
                     write!(out,r#"<table:table-cell table:style-name="{style}" table:number-columns-spanned="{span}" table:number-rows-spanned="{}">"#,c.rows.max(1)).unwrap();
-                    let mut parts = c.content(c.take_text(&mut rest)).peekable();
+                    let mut parts = c.content(text).peekable();
                     while let Some((ps, grid)) = parts.next() {
                         self.last = parts.peek().is_none();
                         if let Some(inner) = grid {

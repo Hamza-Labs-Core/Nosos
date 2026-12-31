@@ -7,6 +7,8 @@ use crate::{drawing::GAP, Side};
 const NARROWEST: f32 = 72.;
 /// Line heights rarely change with the breaks, so this settles in two.
 const ROUNDS: usize = 4;
+/// How finely the hollows of an outline are looked for: about half a line.
+const STRIP: f32 = 7.;
 
 /// The part of the page a picture at a side takes from the text.
 #[derive(Clone, Debug)]
@@ -108,6 +110,77 @@ impl Band {
         };
         Some((lo, hi, side))
     }
+
+    /// Whether text goes into the hollows of the outline, as into a "U". Tight
+    /// text only follows its left and right sides.
+    fn hollow(&self) -> bool {
+        self.contour.as_ref().is_some_and(|(_, fl, _)| {
+            fl.wrap == WrapMode::Through && fl.text == WrapSide::Both && fl.polygon.len() >= 3
+        })
+    }
+
+    /// The parts of a line that the outline takes, from left to right. Those
+    /// that a hollow is between are apart.
+    fn intervals(&self, left: f32, width: f32, y: f32, h: f32) -> Vec<[f32; 2]> {
+        let Some((rect, fl, _)) = self.contour.as_ref().filter(|_| self.hollow()) else {
+            return vec![];
+        };
+        if y >= self.bottom - 0.01 || y + h <= self.top + 0.01 {
+            return vec![];
+        }
+        let [t, r, b, l] = fl.distance;
+        // What only touches the line takes nothing of it.
+        let (from, to) = (y - b + 0.01, y + h + t - 0.01);
+        let place = |[x, y]: [f32; 2]| [rect.x + x * rect.w, rect.y + y * rect.h];
+        let Some(mut prev) = fl.polygon.last().map(|p| place(*p)) else {
+            return vec![];
+        };
+        let mut parts = vec![];
+        // Where the outline crosses the top and the bottom of the line. With
+        // the sides between them, that is all of the edge of what is taken.
+        let mut cuts = [vec![], vec![]];
+        for point in fl.polygon.iter() {
+            let a = prev;
+            let d = place(*point);
+            prev = d;
+            let x = |v: f32| a[0] + (d[0] - a[0]) * ((v - a[1]) / (d[1] - a[1])).clamp(0., 1.);
+            for (v, cut) in [from, to].into_iter().zip(&mut cuts) {
+                if (a[1] <= v) != (d[1] <= v) {
+                    cut.push(x(v))
+                }
+            }
+            let (top, bottom) = (a[1].min(d[1]), a[1].max(d[1]));
+            if bottom <= from || top >= to {
+                continue;
+            }
+            let ends = if bottom - top < 0.001 {
+                [a[0], d[0]]
+            } else {
+                [x(from.max(top)), x(to.min(bottom))]
+            };
+            parts.push([ends[0].min(ends[1]), ends[0].max(ends[1])])
+        }
+        for cut in &mut cuts {
+            cut.sort_by(f32::total_cmp);
+            parts.extend_from_slice(cut.as_chunks::<2>().0)
+        }
+        let parts = parts.into_iter().map(|[a, d]| [a - left - l, d - left + r]);
+        united(parts.collect(), width)
+    }
+}
+
+/// Parts of a line in order, with those that meet made one.
+fn united(mut parts: Vec<[f32; 2]>, width: f32) -> Vec<[f32; 2]> {
+    parts.retain(|[a, b]| *a < width && *b > 0.);
+    parts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f32; 2]> = vec![];
+    for [a, b] in parts {
+        match out.last_mut() {
+            Some(last) if a <= last[1] => last[1] = last[1].max(b),
+            _ => out.push([a, b]),
+        }
+    }
+    out
 }
 
 /// Whether a picture at a side belongs to this paragraph.
@@ -279,6 +352,86 @@ impl Pager<'_> {
         room
     }
 
+    /// How wide the text of a paragraph is where this is taken from the left
+    /// and the right of a line.
+    fn usable(&self, p: &Paragraph, [left, right]: [f32; 2]) -> f32 {
+        let f = &p.format;
+        let lead = f.indent[0].max(0.) + f.indent[2].max(0.);
+        let end = f.indent[1].max(0.);
+        let ltr = self.width - left.max(lead) - right.max(end);
+        let rtl = self.width - left.max(end) - right.max(lead);
+        match f.bidi {
+            Some(true) => rtl,
+            Some(false) => ltr,
+            None => ltr.min(rtl),
+        }
+    }
+
+    /// The parts of a line that have room for text, from left to right: what
+    /// is taken from its left and its right for each.
+    fn segments(&self, p: &Paragraph, y: f32, h: f32) -> Vec<[f32; 2]> {
+        let mut taken = vec![];
+        for band in &self.bands {
+            if band.hollow() {
+                taken.extend(band.intervals(self.left, self.width, y, h));
+                continue;
+            }
+            if let Some((l, r, side)) = band.edges(self.left, self.width, y, h) {
+                taken.push(match side {
+                    WrapSide::Both => [l, r],
+                    WrapSide::Left => [l, self.width],
+                    WrapSide::Right => [0., r],
+                    WrapSide::Largest if l < self.width - r => [0., r],
+                    WrapSide::Largest => [l, self.width],
+                })
+            }
+            if band.contour.is_none() && y < band.bottom - 0.01 && y + h > band.top + 0.01 {
+                taken.push(match band.side {
+                    Side::Left => [0., band.width],
+                    Side::Right => [self.width - band.width, self.width],
+                })
+            }
+        }
+        let mut out = vec![];
+        let mut from = 0f32;
+        for [a, b] in united(taken, self.width) {
+            out.push([from, self.width - a]);
+            from = b
+        }
+        out.push([from, 0.]);
+        out.retain(|part| self.usable(p, *part) >= NARROWEST);
+        out
+    }
+
+    /// Whether a line here has a hollow of an outline in it.
+    fn hollowed(&self, y: f32, h: f32) -> bool {
+        self.bands
+            .iter()
+            .any(|b| b.intervals(self.left, self.width, y, h).len() > 1)
+    }
+
+    /// Whether an outline divides a line here, or what is at its sides leaves
+    /// no room while there is some in a hollow further up or down.
+    fn divided(&self, p: &Paragraph, y: f32, h: f32) -> bool {
+        let taken = self.taken(y, h);
+        self.hollowed(y, h) || taken != [0.; 2] && self.usable(p, taken) < NARROWEST
+    }
+
+    /// Whether some line of text between these heights has room in or beside a
+    /// hollow outline, with all else that stands there.
+    fn channel(&self, p: &Paragraph, top: f32, bottom: f32) -> bool {
+        let first = top.max(self.y);
+        if bottom <= first || !self.bands.iter().any(Band::hollow) {
+            return false;
+        }
+        // One strip at least, for what is lower than a line.
+        let count = ((bottom - first) / STRIP).clamp(1., 512.) as usize;
+        (0..count).any(|i| {
+            let y = first + i as f32 * STRIP;
+            !self.segments(p, y, 2. * STRIP).is_empty()
+        })
+    }
+
     /// Go below the pictures at the sides: a table does not stand beside one.
     pub(super) fn below_bands(&mut self) {
         let y = self.y;
@@ -418,16 +571,16 @@ impl Pager<'_> {
             let rect = Rect { x, y: top, w, h };
             self.behind.push(i.item(rect));
             let others: f32 = self.taken(top, h).iter().sum();
-            if self.width - others - w - GAP < NARROWEST {
+            self.bands.push(Band {
+                side,
+                contour: None,
+                width: w + GAP,
+                top,
+                bottom: top + h,
+            });
+            if self.width - others - w - GAP < NARROWEST && !self.channel(p, top, top + h) {
+                self.bands.pop();
                 self.exclusions.push((top, top + h));
-            } else {
-                self.bands.push(Band {
-                    side,
-                    contour: None,
-                    width: w + GAP,
-                    top,
-                    bottom: top + h,
-                });
             }
         }
         Ok(())
@@ -436,22 +589,13 @@ impl Pager<'_> {
     /// A paragraph with deep indents may have too little room beside a picture
     /// that others stand beside. Its text goes under that picture.
     fn clear_narrow(&mut self, p: &Paragraph) {
-        let f = &p.format;
-        let lead = f.indent[0].max(0.) + f.indent[2].max(0.);
-        let end = f.indent[1].max(0.);
-        let room = |[left, right]: [f32; 2]| {
-            let ltr = self.width - left.max(lead) - right.max(end);
-            let rtl = self.width - left.max(end) - right.max(lead);
-            match f.bidi {
-                Some(true) => rtl,
-                Some(false) => ltr,
-                None => ltr.min(rtl),
-            }
-        };
         let narrow: Vec<bool> = self
             .bands
             .iter()
-            .map(|b| room(self.taken(b.top, b.bottom - b.top)) < NARROWEST)
+            .map(|b| {
+                self.usable(p, self.taken(b.top, b.bottom - b.top)) < NARROWEST
+                    && !self.channel(p, b.top, b.bottom)
+            })
             .collect();
         let mut narrow = narrow.into_iter();
         let mut under = vec![];
@@ -465,15 +609,25 @@ impl Pager<'_> {
         self.exclusions.extend(under)
     }
 
+    /// Leave out a strip of the page from `y` on that has no room for the text
+    /// of a paragraph. The strips of a paragraph begin at `base`.
+    fn pass_over(&mut self, y: f32, base: usize) {
+        match self.exclusions[base..].last_mut() {
+            Some((top, bottom)) if *top <= y && (*bottom - y).abs() < 0.01 => *bottom = y + STRIP,
+            _ => self.exclusions.push((y, y + STRIP)),
+        }
+    }
+
     /// Place a paragraph's pictures at the sides, and break its lines again
     /// where one stands beside them. `rows` are its lines in the full column,
-    /// and the lines given back, if any, take their place.
+    /// and the lines given back, if any, take their place. The exclusions from
+    /// the number given back on are strips that only this paragraph passes over.
     pub(super) fn wrapped(
         &mut self,
         p: &Paragraph,
         rows: &[OwnedRow],
         paired: &mut Vec<bool>,
-    ) -> Result<Option<Vec<OwnedRow>>> {
+    ) -> Result<(Option<Vec<OwnedRow>>, usize)> {
         if sided(p) {
             self.side_pictures(p)?;
         }
@@ -485,13 +639,19 @@ impl Pager<'_> {
             .filter_map(|b| b.contour.as_ref())
             .map(|(_, fl, _)| fl.polygon.len())
             .sum();
-        self.budget += edges.saturating_mul(self.bands.len());
+        let looks = if self.bands.iter().any(Band::hollow) {
+            9
+        } else {
+            1
+        };
+        self.budget += edges.saturating_mul(self.bands.len() * looks);
         if self.over_budget() {
             return Err("layout limit");
         }
         self.clear_narrow(p);
+        let base = self.exclusions.len();
         if self.bands.is_empty() {
-            return Ok(None);
+            return Ok((None, base));
         }
         let end = self
             .bands
@@ -499,10 +659,13 @@ impl Pager<'_> {
             .map(|b| b.bottom)
             .fold(0., f32::max)
             .min(self.bottom);
+        let hollow = self.bands.iter().any(Band::hollow);
         let mut heights: Vec<f32> = rows.iter().map(|r| r.h).collect();
         let mut fresh = None;
         let mut now: Vec<[f32; 2]> = vec![];
         for _ in 0..ROUNDS {
+            // Lines of another height pass over other strips.
+            self.exclusions.truncate(base);
             let mut next = vec![];
             paired.clear();
             let mut y = self.y;
@@ -523,6 +686,28 @@ impl Pager<'_> {
                     .find(|(a, b)| y < *b - 0.01 && y + h > *a + 0.01)
                 {
                     y = *bottom;
+                    continue;
+                }
+                if hollow && self.divided(p, y, h) {
+                    self.budget += edges.saturating_mul(3);
+                    let mut parts = self.segments(p, y, h);
+                    // They stand side by side, so the tallest one counts.
+                    let tall = heights.iter().skip(next.len()).take(parts.len());
+                    let tall = tall.copied().fold(h, f32::max);
+                    if tall > h {
+                        parts = self.segments(p, y, tall)
+                    }
+                    if parts.is_empty() {
+                        self.pass_over(y, base);
+                        continue;
+                    }
+                    if p.format.bidi.or(self.section.rtl) == Some(true) {
+                        parts.reverse()
+                    }
+                    tracing::trace!(parts = parts.len(), "text on more sides of an outline");
+                    paired.extend((1..=parts.len()).map(|i| i < parts.len()));
+                    next.extend(parts);
+                    y += tall;
                     continue;
                 }
                 if let [band] = self.bands.as_slice() {
@@ -559,7 +744,7 @@ impl Pager<'_> {
             fresh = Some(flowed);
             now = next;
         }
-        Ok(fresh)
+        Ok((fresh, base))
     }
 }
 

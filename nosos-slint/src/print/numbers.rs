@@ -41,7 +41,8 @@ pub(super) fn numbered(doc: &Document, layout: &DocumentLayout) -> Option<Docume
             Block::Break => {}
         }
     }
-    out
+    // What refers to a page moves with the page it is about.
+    nosos_core::page_references(doc, layout, out)
 }
 
 fn renumbered(

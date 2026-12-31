@@ -2,7 +2,7 @@
 //! Selection endpoints use logical UTF-8 positions. Only rectangular selection
 //! needs visual order, and it uses the same shaped caret pairs as navigation.
 use super::*;
-use nosos_core::edit::{Formatting, ParagraphAt};
+use nosos_core::edit::{Formatting, ParagraphAt, TextPart};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Piece {
@@ -92,6 +92,54 @@ impl EditorController {
                 Some(Piece { at, bytes: lo..hi })
             })
             .collect()
+    }
+
+    /// Where fields are looked for: what is selected, in the text and in
+    /// cells, or else the caret.
+    pub(super) fn field_parts(&self) -> Vec<TextPart> {
+        if let Some((block, cells)) = self.chosen_cells() {
+            let rows = self.edit.table(block);
+            let inside = |(r, c): (usize, usize)| {
+                let cell = rows.and_then(|rows| rows.get(r)?.get(c));
+                let paragraphs = cell.map_or(&[][..], |cell| &cell.paragraphs[..]);
+                let paragraphs = paragraphs.iter().enumerate();
+                paragraphs.map(move |(i, p)| ((block, Some((r, c, i))), 0..len(p)))
+            };
+            return cells.into_iter().flat_map(inside).collect();
+        }
+        let pieces = self.pieces();
+        if pieces.is_empty() {
+            let caret = self.cursor.range.focus;
+            let at = (caret.block, self.cursor.cell);
+            return vec![(at, caret.offset..caret.offset)];
+        }
+        let parts = pieces.iter().map(|p| (p.at, p.bytes.clone()));
+        parts.collect()
+    }
+
+    /// Update the fields there. The selection stays on the same text.
+    pub(super) fn update_fields(&mut self, file: &str, ar: bool) -> Result<()> {
+        let mut parts = self.field_parts();
+        if self.edit.field_code_at(&parts).is_none() {
+            return Err("no document field");
+        }
+        let range = self.cursor.range;
+        let mut ends = [
+            (
+                (range.anchor.block, self.cursor.start_cell()),
+                range.anchor.offset,
+            ),
+            ((range.focus.block, self.cursor.cell), range.focus.offset),
+        ];
+        self.edit
+            .update_fields_at(&mut parts, &mut ends, file, ar)?;
+        self.cursor.range.anchor.offset = ends[0].1;
+        self.cursor.range.focus.offset = ends[1].1;
+        if self.cursor.multi {
+            let parts = parts.into_iter();
+            self.pieces = normalize(parts.map(|(at, bytes)| Piece { at, bytes }).collect());
+        }
+        Ok(())
     }
 
     pub(super) fn selected_paragraph(&self, at: ParagraphAt) -> Result<&Paragraph> {

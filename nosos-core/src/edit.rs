@@ -27,7 +27,8 @@ mod paste;
 pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
-mod fields;
+pub(crate) mod fields;
+pub use fields::TextPart;
 mod insert_file;
 mod pages;
 mod paragraphs;
@@ -1626,7 +1627,7 @@ impl EditSession {
                 let Block::Paragraph(ref para) = self.doc.blocks[start.block] else {
                     return Err("position is not inside a paragraph");
                 };
-                let (left, mid_right) = split_runs_at(para, start.offset);
+                let (left, mid_right) = split_runs(para, start.offset, has_removal);
                 (para.format.clone(), left, mid_right)
             };
             let (right, tail_graphics) = {
@@ -1758,14 +1759,14 @@ impl EditSession {
             // Split both boundary paragraphs against their original grapheme boundaries
             // before constructing the replacement paragraphs so cross-paragraph and
             // multiline edits never temporarily merge regional indicators or combining marks.
-            let (mut head_fmt, first_runs, mid_right) = {
+            let (mut head_fmt, mut first_runs, mid_right) = {
                 let Block::Paragraph(ref para) = self.doc.blocks[start.block] else {
                     return Err("position is not inside a paragraph");
                 };
-                let (left, mid_right) = split_runs_at(para, start.offset);
+                let (left, mid_right) = split_runs(para, start.offset, has_removal);
                 (para.format.clone(), left, mid_right)
             };
-            let (tail_runs, tail_graphics) = {
+            let (mut tail_runs, tail_graphics) = {
                 let Block::Paragraph(ref para) = self.doc.blocks[end.block] else {
                     return Err("end position is not inside a paragraph");
                 };
@@ -1775,19 +1776,21 @@ impl EditSession {
                 )
             };
 
+            // A field without a result is no text that goes to the last line.
+            let at_end = tail_runs.iter().all(waits);
+            if at_end && !has_removal && first.is_empty() {
+                first_runs.append(&mut tail_runs)
+            }
             let mut next_para_fmt = head_fmt.clone();
             next_para_fmt.page_break = false;
             next_para_fmt.graphics = None;
-            let styled = tail_runs
-                .is_empty()
-                .then(|| self.start_style(&next_para_fmt))
-                .flatten();
+            let styled = at_end.then(|| self.start_style(&next_para_fmt)).flatten();
             let is_styled = styled.is_some();
             let mut styled_mark = None;
             if let Some((styled, mark)) = styled {
                 next_para_fmt = styled;
                 styled_mark = mark
-            } else if tail_runs.is_empty() && next_para_fmt.heading > 0 && !next_para_fmt.restyled {
+            } else if at_end && next_para_fmt.heading > 0 && !next_para_fmt.restyled {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
                 next_para_fmt.keep = false;
@@ -1848,7 +1851,7 @@ impl EditSession {
             head_fmt.graphics = (!head_graphics.is_empty()).then(|| Arc::from(head_graphics));
             // Text left of the last paragraph stays in a paragraph of its own
             // kind: an item stays an item, and plain text stays plain.
-            let own_tail = start.block != end.block && !tail_runs.is_empty();
+            let own_tail = start.block != end.block && !at_end;
             let mut end_para_fmt = match &self.doc.blocks[end.block] {
                 Block::Paragraph(para) if own_tail => para.format.clone(),
                 _ => next_para_fmt.clone(),
@@ -2255,7 +2258,7 @@ impl EditSession {
             }
             p_start.format.graphics =
                 (!merged_graphics.is_empty()).then(|| Arc::from(merged_graphics));
-            let (mut left, _) = split_runs_at(p_start, start.offset);
+            let (mut left, _) = split_runs(p_start, start.offset, true);
             left.extend(deletions);
             left.extend(tail_runs);
             p_start.runs = coalesce_runs(left);
@@ -2364,7 +2367,7 @@ impl EditSession {
             Block::Paragraph(p) => {
                 let marker = marker_len(p);
                 let rest = split_runs_at(p, clamped.offset.max(marker)).1;
-                rest.is_empty().then(|| p.format.clone())
+                rest.iter().all(waits).then(|| p.format.clone())
             }
             _ => None,
         };
@@ -2377,7 +2380,11 @@ impl EditSession {
             // The marker is not text: a split inside it splits after it.
             let marker = marker_len(para);
             clamped.offset = clamped.offset.max(marker);
-            let (left, right) = split_runs_at(para, clamped.offset);
+            let (mut left, mut right) = split_runs_at(para, clamped.offset);
+            // A field without a result at the end stays in its paragraph.
+            if right.iter().all(waits) {
+                left.append(&mut right)
+            }
             let at_end = right.is_empty();
             para.runs = coalesce_runs(left);
             let mut next_fmt = para.format.clone();
@@ -2385,7 +2392,10 @@ impl EditSession {
                 && clamped.offset == 3
                 && marker == 0
                 && para.runs.iter().all(|r| {
-                    r.picture.is_none() && r.format.equation.is_none() && r.format.link.is_none()
+                    r.picture.is_none()
+                        && r.format.equation.is_none()
+                        && r.format.link.is_none()
+                        && !waits(r)
                 })
             {
                 let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
@@ -3178,7 +3188,7 @@ impl EditSession {
             Vec::new()
         } else if let Some(para) = cell.paragraphs.first().filter(|p| {
             cell.paragraphs.len() == 1
-                && !p.runs.is_empty()
+                && p.runs.iter().any(|r| !r.text.is_empty() || waits(r))
                 && p.runs
                     .iter()
                     .all(|r| !r.format.generated_marker && r.picture.is_none())
@@ -3199,7 +3209,7 @@ impl EditSession {
                 .sum();
             let end = old.len() - suffix;
             let inserted = &text[prefix..text.len() - (old.len() - end)];
-            let (mut left, mid_right) = split_runs_at(para, prefix);
+            let (mut left, mid_right) = split_runs(para, prefix, prefix != end);
             let (_, right) = split_runs_at(para, end);
             if !inserted.is_empty() {
                 let mut run_fmt = inherited(
@@ -3324,7 +3334,8 @@ impl EditSession {
             } else {
                 usize::MAX
             };
-            let (_, rest) = split_runs_at(para, from);
+            let goes = block == start.block && start != end;
+            let (_, rest) = split_runs(para, from, goes);
             let rest = Paragraph {
                 runs: rest,
                 ..Paragraph::default()
@@ -3771,7 +3782,8 @@ fn rebase_sections_remove(sections: &mut Vec<(usize, Section)>, remove_start: us
 /// Text typed strictly between two runs of the same field has a source
 /// for the package patcher even after every original character is deleted.
 fn inside_result(mut f: Format, left: &[Run], right: &[Run]) -> Format {
-    if let (Some(a), Some(b)) = (left.last(), right.first()) {
+    let before = left.iter().rev().find(|r| !waits(r));
+    if let (Some(a), Some(b)) = (before, right.iter().find(|r| !waits(r))) {
         let (a, b) = (&a.format, &b.format);
         if a.complex_field != 0 && a.complex_field == b.complex_field {
             f.complex_field = a.complex_field;
@@ -3848,7 +3860,12 @@ fn rebase_anchors(
 
 /// Take the drawings of a part of the text away with it, and move those after
 /// it. `kept` bytes of the part stay. With `all` every drawing stays.
-fn cut_graphics(para: &mut Paragraph, part: std::ops::Range<usize>, kept: usize, all: bool) {
+pub(crate) fn cut_graphics(
+    para: &mut Paragraph,
+    part: std::ops::Range<usize>,
+    kept: usize,
+    all: bool,
+) {
     if let Some(marks) = para.format.anchors.as_mut() {
         for m in Arc::make_mut(marks) {
             if m.offset > part.start {
@@ -4081,7 +4098,7 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
 /// the look of its style.
 pub fn next_paragraph_format(para: &Paragraph, offset: usize) -> Option<Format> {
     let (left, right) = split_runs_at(para, offset);
-    if para.format.heading > 0 || !right.is_empty() {
+    if para.format.heading > 0 || !right.iter().all(waits) {
         return None;
     }
     let look = nearest_look((&left, &[]), &para.format);
@@ -4096,15 +4113,23 @@ pub fn typed_format(para: &Paragraph, offset: usize) -> Format {
 }
 
 /// The format typed text takes from its neighbours, the first that lends one,
-/// or else from the nearest text of the paragraph.
+/// or else from the nearest text of the paragraph. A field without a result
+/// has no look to lend: what is beyond it counts.
 fn inherited<const N: usize>(
     neighbours: [Option<&Run>; N],
     around: (&[Run], &[Run]),
     paragraph: &Format,
 ) -> Format {
+    let field = neighbours.iter().flatten().any(|r| waits(r));
+    let beyond = [
+        around.0.iter().rev().find(|r| !waits(r)),
+        around.1.iter().find(|r| !waits(r)),
+    ];
     let mut f = neighbours
         .into_iter()
+        .chain(beyond.into_iter().filter(|_| field))
         .flatten()
+        .filter(|r| !waits(r))
         .map(|r| &r.format)
         // The mark of a list has a look of its own.
         .find(|f| lends_format(f) && !f.generated_marker)
@@ -4144,21 +4169,39 @@ fn control_across(left: &[Run], right: &[Run]) -> Option<bool> {
 }
 
 fn delete_in_paragraph(para: &mut Paragraph, start: usize, end: usize, kept: Vec<Run>) {
-    let (mut left, _) = split_runs_at(para, start);
+    let (mut left, _) = split_runs(para, start, start < end);
     let (_, right) = split_runs_at(para, end);
     left.extend(kept);
     left.extend(right);
     para.runs = coalesce_runs(left);
 }
 
+/// Whether this run is a field of the file that has no result yet. It has no
+/// text, but it is there to be updated.
+pub(crate) fn waits(run: &Run) -> bool {
+    run.text.is_empty()
+        && run.picture.is_none()
+        && run.format.field_code.is_some()
+        && !run.format.stands_in
+}
+
+/// The runs on each side of a caret. A field without a result there comes
+/// after it, so that text typed in front of the field stays in front.
 fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
+    split_runs(para, offset, false)
+}
+
+/// [`split_runs_at`], or with `goes` for the start of text that is to go: a
+/// field without a result there comes before that text, and stays.
+fn split_runs(para: &Paragraph, offset: usize, goes: bool) -> (Vec<Run>, Vec<Run>) {
     let mut left = Vec::new();
     let mut right = Vec::new();
     let mut cursor = 0usize;
     for run in &para.runs {
         let len = run.text.len();
         let end = cursor + len;
-        if end <= offset {
+        let after = !right.is_empty() || end == offset && !goes && waits(run);
+        if end <= offset && !after {
             left.push(run.clone());
         } else if cursor >= offset {
             right.push(run.clone());
@@ -4254,10 +4297,12 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
     for run in runs {
-        // An empty one can be all that is left of a deleted paragraph.
+        // An empty one can be all that is left of a deleted paragraph, or a
+        // field of the file that has no result yet.
         let joins = |c: &crate::review::Commented| c.joined.is_some();
         if run.text.is_empty()
             && run.picture.is_none()
+            && !waits(&run)
             && !run.format.commented.as_deref().is_some_and(joins)
         {
             continue;

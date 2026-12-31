@@ -5207,13 +5207,14 @@ impl EditorController {
                 ui.set_dialog("field".into());
             }
             "field-code" | "field-update" | "field-insert" => {
-                if self.cursor.cell.is_some() {
+                // A new field goes into the text only.
+                if cmd == "field-insert" && self.cursor.cell.is_some() {
                     return Err("no document field");
                 }
                 if cmd == "field-code" {
                     let code = self
                         .edit
-                        .field_code(self.cursor.range)
+                        .field_code_at(&self.field_parts())
                         .ok_or("no document field")?;
                     ui.set_field_instruction(code.into());
                     ui.set_dialog("field-code".into());
@@ -5238,10 +5239,7 @@ impl EditorController {
                             )?;
                             e.cursor = Cursor::at(pos);
                         } else {
-                            if e.edit.field_code(e.cursor.range).is_none() {
-                                return Err("no document field");
-                            }
-                            e.cursor.range = e.edit.update_fields(e.cursor.range, &file, ar)?;
+                            e.update_fields(&file, ar)?;
                         }
                         Ok(())
                     });

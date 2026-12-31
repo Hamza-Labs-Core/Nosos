@@ -7,7 +7,7 @@ use crate::table::{columns, widths};
 
 const UNSAFE: &str = "the document uses markup that cannot be edited safely";
 /// The properties of a cell, in the order of the schema.
-const CELL_ORDER: [&str; 18] = [
+pub(super) const CELL_ORDER: [&str; 18] = [
     "cnfStyle",
     "tcW",
     "gridSpan",
@@ -51,6 +51,13 @@ struct Placed<'a> {
     new: &'a Cell,
 }
 
+/// Whether a table inside a cell was in another one in the file.
+fn comes(cell: &Placed<'_>, inner: &Rows) -> bool {
+    let first = inner.iter().flatten().next();
+    let at = first.map_or(0, |c| c.origin.inner.start as usize);
+    !cell.own || !cell.node.range().contains(&at)
+}
+
 /// Which of these numbers can stay where they are when the others move: the
 /// longest part of them that is in order.
 fn in_order(all: &[usize]) -> Vec<bool> {
@@ -77,7 +84,7 @@ fn in_order(all: &[usize]) -> Vec<bool> {
 }
 
 /// The elements `tag` that belong to `n` itself, not to a table inside it.
-fn own_parts<'a>(n: Node<'a>, tag: &'static str) -> impl Iterator<Item = Node<'a>> {
+pub(super) fn own_parts<'a>(n: Node<'a>, tag: &'static str) -> impl Iterator<Item = Node<'a>> {
     let outer = if tag == "tr" { "tbl" } else { "tr" };
     let inside = move |x: &Node<'a>| {
         let mut around = x.ancestors().skip(1).take_while(|a| *a != n);
@@ -88,7 +95,12 @@ fn own_parts<'a>(n: Node<'a>, tag: &'static str) -> impl Iterator<Item = Node<'a
 
 /// The largest element around `n`, inside `within`, with no other parts like
 /// it but those in `with`.
-fn around<'a>(n: Node<'a>, within: Node<'a>, tag: &'static str, with: &HashSet<usize>) -> Node<'a> {
+pub(super) fn around<'a>(
+    n: Node<'a>,
+    within: Node<'a>,
+    tag: &'static str,
+    with: &HashSet<usize>,
+) -> Node<'a> {
     let start = n.range().start;
     let fits = |a: &Node<'a>| {
         own_parts(*a, tag).all(|x| x.range().start == start || with.contains(&x.range().start))
@@ -99,7 +111,7 @@ fn around<'a>(n: Node<'a>, within: Node<'a>, tag: &'static str, with: &HashSet<u
 
 /// What a mark is one end of, such as a bookmark or the range of a comment, and
 /// whether it is the start.
-fn mark<'a>(n: Node<'a>) -> Option<((&'a str, &'a str), bool)> {
+pub(super) fn mark<'a>(n: Node<'a>) -> Option<((&'a str, &'a str), bool)> {
     let tag = name(n);
     let (kind, starts) = match tag.strip_suffix("Start") {
         Some(kind) => (kind, true),
@@ -110,7 +122,7 @@ fn mark<'a>(n: Node<'a>) -> Option<((&'a str, &'a str), bool)> {
 }
 
 /// Where the marks begin of which both ends are among these.
-fn pairs(marks: &[Node<'_>]) -> HashSet<usize> {
+pub(super) fn pairs(marks: &[Node<'_>]) -> HashSet<usize> {
     let mut ends: HashMap<_, [Option<usize>; 2]> = HashMap::new();
     for n in marks {
         if let Some((key, starts)) = mark(*n) {
@@ -122,7 +134,7 @@ fn pairs(marks: &[Node<'_>]) -> HashSet<usize> {
 }
 
 /// Whether the parts of fields in these cells, in this order, do not fit.
-fn fields_split<'a>(cells: impl Iterator<Item = Node<'a>>) -> bool {
+pub(super) fn fields_split<'a>(cells: impl Iterator<Item = Node<'a>>) -> bool {
     let mut depth = 0i32;
     for n in cells.flat_map(|c| c.descendants()) {
         if name(n) == "fldChar" {
@@ -280,6 +292,14 @@ impl<'a> Saver<'a> {
             return Err("this edit would split a field, such as a table of contents");
         }
         self.placed.extend(&used);
+        for cell in rows.iter().flat_map(|r| &r.2) {
+            for (_, inner) in cell.new.content(&cell.new.paragraphs) {
+                if let Some(inner) = inner.filter(|inner| comes(cell, inner)) {
+                    let node = self.inner_table(inner)?;
+                    self.placed.insert(node.range().start);
+                }
+            }
+        }
         self.marks_go(read)?;
         self.table_head(table, read, new);
         for cell in rows.iter().flat_map(|r| &r.2).filter(|c| c.own) {
@@ -294,7 +314,22 @@ impl<'a> Saver<'a> {
                 };
                 self.edits.push((at, text))
             }
-            self.cell_text(table, cell.old, cell.new)?
+            // What came with a table of another cell goes after the rest.
+            let mut own = 0;
+            for (ps, inner) in cell.new.content(&cell.new.paragraphs) {
+                if inner.is_some_and(|inner| comes(cell, inner)) {
+                    break;
+                }
+                own += ps.len()
+            }
+            self.cell_text(table, &cell.old.paragraphs, &cell.new.paragraphs[..own])?;
+            if own < cell.new.paragraphs.len() {
+                let mut text = String::new();
+                self.merged_text(table, cell.new, own, &mut text)?;
+                let end = self.slice(cell.node).rfind("</").ok_or(UNSAFE)?;
+                let at = cell.node.range().start + end;
+                self.edits.push((at..at, text))
+            }
         }
         // Content controls that lost their text go before their cells move.
         let inside = |r: &Range<usize>| unit.range.start < r.start && r.end < unit.range.end;
@@ -597,12 +632,10 @@ impl<'a> Saver<'a> {
         }
         let mut text = String::from("<w:tc>");
         text += &self.cell_properties(cell).unwrap_or_default();
+        let table = cell.node.ancestors().skip(1);
+        let table = table.filter(|a| name(*a) == "tbl").last().ok_or(UNSAFE)?;
         self.in_cell = true;
-        let result = cell
-            .new
-            .paragraphs
-            .iter()
-            .try_for_each(|p| self.new_paragraph(p, &mut text));
+        let result = self.merged_text(table, cell.new, 0, &mut text);
         self.in_cell = false;
         result?;
         if cell.new.paragraphs.is_empty() {
@@ -610,6 +643,86 @@ impl<'a> Saver<'a> {
         }
         text += "</w:tc>";
         Ok(text)
+    }
+
+    /// The text of a cell from the paragraph `from` on, where it was not in the
+    /// file. The tables in it are of other cells: their markup moves here, with
+    /// the edits in it.
+    fn merged_text(
+        &mut self,
+        table: Node<'a>,
+        cell: &'a Cell,
+        from: usize,
+        out: &mut String,
+    ) -> Result<()> {
+        let mut at = 0;
+        let (mut moved, mut ends) = (0usize, true);
+        for (ps, inner) in cell.content(&cell.paragraphs) {
+            let here = at;
+            at += ps.len();
+            if here < from {
+                continue;
+            }
+            ends = inner.is_none();
+            let Some(inner) = inner else {
+                if ps.iter().any(|p| p.format.inner != 0) {
+                    return Err(UNSAFE);
+                }
+                for p in ps {
+                    self.new_paragraph(p, out)?
+                }
+                continue;
+            };
+            let range = self.inner_table(inner)?.range();
+            let old = self.read_inside(&range).ok_or(UNSAFE)?;
+            self.cell_text(table, old, ps)?;
+            *out += &self.taken(range);
+            moved += 1
+        }
+        if !ends {
+            *out += "<w:p/>"
+        }
+        tracing::debug!(moved, "inner tables moved into a merged cell");
+        Ok(())
+    }
+
+    /// The markup of a table inside a cell, with the content controls around
+    /// it alone.
+    fn inner_table(&self, rows: &Rows) -> Result<Node<'a>> {
+        let first = rows.iter().flatten().next().ok_or(UNSAFE)?;
+        let cell = self.elements.get(&(first.origin.inner.start as usize));
+        let mut around = cell.ok_or(UNSAFE)?.ancestors().skip(1);
+        let table = around.find(|a| name(*a) == "tbl").ok_or(UNSAFE)?;
+        let range = table.range();
+        let alone = |a: &Node<'a>| {
+            let mut text = a.descendants().filter(|n| name(*n) == "p");
+            text.all(|p| range.contains(&p.range().start))
+        };
+        let controls = around
+            .take_while(|a| name(*a) != "tc")
+            .take_while(alone)
+            .filter(|a| matches!(name(*a), "sdt" | "customXml"));
+        Ok(controls.last().unwrap_or(table))
+    }
+
+    /// The paragraphs that were read from a part of a cell.
+    fn read_inside(&self, range: &Range<usize>) -> Option<&'a [Paragraph]> {
+        let read = self.read;
+        let inside = |p: &Paragraph| {
+            let at = (p.format.source as usize).wrapping_sub(1);
+            let found = self.trace.paragraphs.get(at);
+            found.is_some_and(|(r, _)| range.contains(&r.start))
+        };
+        let tables = read.blocks.iter().filter_map(|b| match b {
+            Block::Table(rows) => Some(rows),
+            _ => None,
+        });
+        tables.flatten().flatten().find_map(|cell| {
+            let from = cell.paragraphs.iter().position(inside)?;
+            let after = &cell.paragraphs[from..];
+            let count = after.iter().take_while(|p| inside(p)).count();
+            Some(&after[..count])
+        })
     }
 
     /// The properties to write for a cell. None when the file has them so.

@@ -69,6 +69,7 @@ impl EditSession {
                         r.format.generated_marker
                             || r.format.control != 0
                             || r.format.complex_field != 0
+                            || r.format.simple_field != 0
                             || r.format.object != 0
                     })
                 {
