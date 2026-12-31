@@ -835,3 +835,150 @@ fn text_typed_after_a_field_stays_in_its_control() {
         assert!(typed.format.field_code.is_none());
     }
 }
+
+/// This content in a content control.
+fn controlled(content: &str) -> String {
+    format!("<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>")
+}
+/// A simple field with this content.
+fn simple_field(code: &str, content: &str) -> String {
+    let code = code.replace('"', "&quot;");
+    format!(r#"<w:fldSimple w:instr="{code}">{content}</w:fldSimple>"#)
+}
+
+/// Text typed beside a field stays there and out of the field, also where one
+/// content control is around all of it.
+#[test]
+fn text_typed_beside_a_field_in_one_control_keeps_its_place() {
+    let (two, three) = (r#"IF 1 = 1 "2" "x""#, r#"IF 1 = 1 "3" "x""#);
+    // Each field with its next result, and whether it shows one now.
+    let mut fields: Vec<(String, &str, bool)> = vec![
+        (stored(three, "3"), "3", true),
+        (simple_field(three, &run("3")), "3", true),
+        (stored(two, "3"), "2", true),
+        (simple_field(two, &run("3")), "2", true),
+    ];
+    fields.extend(without_result(two).into_iter().map(|f| (f, "2", false)));
+    for (field, result, shows) in fields {
+        for update_first in [true, false] {
+            for typed in ["c", "3"] {
+                for after in [false, true] {
+                    if after && !shows && !update_first {
+                        // There is no place after it yet.
+                        continue;
+                    }
+                    let body = paragraph(controlled(&(run("a") + &field + &run("b"))));
+                    let mut edit = EditSession::open(&file(&body)).unwrap();
+                    if update_first {
+                        edit.update_fields(part(0, 2), "", false).unwrap();
+                    }
+                    let at = 1 + usize::from(after);
+                    edit.insert_text(DocPos::new(0, at), typed, None, false)
+                        .unwrap();
+                    let line = match after {
+                        true => format!("a{result}{typed}b"),
+                        false => format!("a{typed}{result}b"),
+                    };
+                    let name = format!("{field} updated first: {update_first}");
+                    let xml = main_part(&edit);
+                    assert_eq!(xml.matches("<w:sdt>").count(), 1, "{name}: {xml}");
+                    updated_both_ways(edit, &[&line], &[result], &name);
+                }
+            }
+        }
+    }
+}
+
+/// A field without a run, in something else without one, is written once.
+#[test]
+fn a_field_without_a_run_in_a_control_is_not_doubled() {
+    let field = r#"<w:fldSimple w:instr="FILENAME"/>"#;
+    let tag = format!(r#"<w:smartTag w:element="t">{field}</w:smartTag>"#);
+    for (around, name) in [(controlled(field), "<w:sdt>"), (tag, "<w:smartTag ")] {
+        let body = paragraph(run("a") + &around + &run("b"));
+        let once = |edit: &EditSession, step: &str| {
+            let xml = main_part(edit);
+            assert_eq!(xml.matches("FILENAME").count(), 1, "{step}: {xml}");
+            assert_eq!(xml.matches(name).count(), 1, "{step}: {xml}");
+        };
+        let mut edit = EditSession::open(&file(&body)).unwrap();
+        edit.insert_text(DocPos::new(0, 2), "c", None, false)
+            .unwrap();
+        once(&edit, "edited");
+        let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+        for mut edit in [edit, again] {
+            assert_eq!(edit.paragraph_text(0).unwrap(), "abc");
+            edit.update_fields(part(0, 3), "x", false).unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), "axbc");
+            once(&edit, "updated");
+            let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+            assert_eq!(again.paragraph_text(0).unwrap(), "axbc");
+        }
+    }
+}
+
+/// A bookmark in a simple field stays when the result is deleted, and the
+/// field does not stay around it.
+#[test]
+fn a_bookmark_stays_without_the_deleted_field_around_it() {
+    let code = r#"IF 1 = 1 "2" "x""#;
+    for result in ["", "3"] {
+        for control in [false, true] {
+            let marks = format!(
+                r#"<w:bookmarkStart w:id="1" w:name="B"/>{}<w:bookmarkEnd w:id="1"/>"#,
+                text_run(result)
+            );
+            let mut field = simple_field(code, &marks);
+            if control {
+                field = controlled(&field)
+            }
+            let body = paragraph(run("a") + &field + &run("b"));
+            let mut edit = EditSession::open(&file(&body)).unwrap();
+            let end = edit.paragraph_text(0).unwrap().len();
+            edit.update_fields(part(0, end), "", false).unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), "a2b");
+            let xml = main_part(&edit);
+            assert_eq!(xml.matches("<w:fldSimple").count(), 1, "{xml}");
+            edit.delete_range(part(1, 2)).unwrap();
+            let xml = main_part(&edit);
+            assert!(!xml.contains("fldSimple"), "{xml}");
+            assert_eq!(xml.matches(r#"w:name="B""#).count(), 1, "{xml}");
+            assert_eq!(xml.matches("<w:bookmarkEnd").count(), 1, "{xml}");
+            let controls = usize::from(control);
+            assert_eq!(xml.matches("<w:sdt>").count(), controls, "{xml}");
+            updated_both_ways(edit, &["ab"], &[], &field);
+        }
+    }
+}
+
+/// A copy of a field without a result is a field of its own in the file.
+#[test]
+fn a_copy_of_a_field_without_a_result_is_saved() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        let body = paragraph(run("a") + &empty + &run("b")) + &paragraph(run("c"));
+        let mut edit = EditSession::open(&file(&body)).unwrap();
+        // The same run twice.
+        let mut doc = edit.document().clone();
+        let Block::Paragraph(p) = &mut doc.blocks[0] else {
+            panic!("a paragraph")
+        };
+        let field = p.runs.iter().find(|r| r.text.is_empty()).unwrap().clone();
+        p.runs.push(field);
+        let twice = EditSession::open(&write_docx(&doc).unwrap()).unwrap();
+        updated_both_ways(twice, &["a2b2", "c"], &["2", "2"], &empty);
+        // Pasted, as text that is not of this file any more.
+        let mut blocks = vec![edit.document().blocks[0].clone()];
+        let Block::Paragraph(p) = &mut blocks[0] else {
+            panic!("a paragraph")
+        };
+        for r in &mut p.runs {
+            r.format.run = 0;
+            r.format.control = 0;
+            r.format.simple_field = 0;
+            r.format.complex_field = 0;
+        }
+        let end = DocRange::collapsed(DocPos::new(1, 1));
+        edit.paste_blocks(end, blocks).unwrap();
+        updated_both_ways(edit, &["a2b", "ca2b"], &["2", "2"], &empty);
+    }
+}
