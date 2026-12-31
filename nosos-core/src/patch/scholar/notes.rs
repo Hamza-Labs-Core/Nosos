@@ -441,12 +441,30 @@ fn last_look(p: Node<'_>) -> String {
 fn props<'a>(n: Node<'a>) -> Option<Node<'a>> {
     find(n.parent_element()?, "rPr")
 }
-/// A control that only says what to write there: its place in the file, and
-/// that of its words in the text of the paragraph.
-type Prompt = [Range<usize>; 2];
-/// Those of a paragraph with these texts, the outer ones first. While a note
-/// is changed, the mark of a prompt has a number in its name: see [`Said`].
-fn prompts_of(p: Node<'_>, all: &[(Node<'_>, String)], places: &[Range<usize>]) -> Vec<Prompt> {
+/// A content control in a paragraph.
+struct Control {
+    /// Its place in the file, and that of its words in the paragraph.
+    file: Range<usize>,
+    text: Range<usize>,
+    /// It only says what to write there.
+    asks: bool,
+    /// Another one is right before it, and right after it.
+    follows: bool,
+    leads: bool,
+}
+impl Control {
+    /// Whether text that is put here is beside the control and not in it: at
+    /// the edge of a prompt, or between this control and another one. At any
+    /// other edge it goes on with what the control says.
+    fn stays(&self, at: usize) -> bool {
+        let (begins, ends) = (self.text.start == at, self.text.end == at);
+        begins && (self.asks || self.follows) || ends && (self.asks || self.leads)
+    }
+}
+/// The controls of a paragraph with these texts, the outer ones first. While a
+/// note is changed, the mark of a prompt has a number in its name: see
+/// [`Said`].
+fn controls_of(p: Node<'_>, all: &[(Node<'_>, String)], places: &[Range<usize>]) -> Vec<Control> {
     let is_mark = |own: &str| {
         let own = own.as_bytes();
         own.len() == 13 && own.starts_with(b"promp") && own[6..].iter().all(u8::is_ascii_digit)
@@ -458,20 +476,52 @@ fn prompts_of(p: Node<'_>, all: &[(Node<'_>, String)], places: &[Range<usize>]) 
             all.any(|c| is_mark(name(c)) && c.tag_name().namespace() == words)
         })
     };
-    p.descendants()
-        .filter(|n| name(*n) == "sdt" && asks(*n))
-        .filter_map(|n| {
+    let end = places.last().map_or(0, |place| place.end);
+    let mut controls: Vec<Control> = p
+        .descendants()
+        .filter(|n| name(*n) == "sdt")
+        .map(|n| {
             let file = n.range();
             let index = |at: usize| all.partition_point(|(t, _)| t.range().start < at);
-            let own = places.get(index(file.start)..index(file.end))?;
-            Some([file, own.first()?.start..own.last()?.end])
+            let (first, next) = (index(file.start), index(file.end));
+            let start = places.get(first).map_or(end, |place| place.start);
+            let text = if first < next {
+                start..places[next - 1].end
+            } else {
+                start..start
+            };
+            Control {
+                file,
+                text,
+                asks: asks(n),
+                follows: false,
+                leads: false,
+            }
         })
-        .collect()
+        .collect();
+    // For each place in the text, where the last control that begins there
+    // begins in the file, and where the first one that ends there ends. One
+    // that is in another is neither before it nor after it.
+    let mut begin: HashMap<usize, usize> = HashMap::new();
+    let mut finish: HashMap<usize, usize> = HashMap::new();
+    for c in &controls {
+        let last = begin.entry(c.text.start).or_insert(c.file.start);
+        *last = c.file.start.max(*last);
+        let first = finish.entry(c.text.end).or_insert(c.file.end);
+        *first = c.file.end.min(*first);
+    }
+    for c in &mut controls {
+        let (before, after) = (finish.get(&c.text.start), begin.get(&c.text.end));
+        c.follows = before.is_some_and(|end| *end <= c.file.start);
+        c.leads = after.is_some_and(|start| *start >= c.file.end);
+    }
+    controls
 }
 /// What goes and what comes in its place, with as few of the prompts changed
-/// as can be. The same change can be told in more than one way: "Yes, " before
-/// "Your name" is also "es, Y" after its first letter.
-fn least_change<'a>(old: &str, new: &'a str, prompts: &[Prompt]) -> (Range<usize>, &'a str) {
+/// as can be, and then as few of the other controls. The same change can be
+/// told in more than one way: "Yes, " before "Your name" is also "es, Y" after
+/// its first letter.
+fn least_change<'a>(old: &str, new: &'a str, controls: &[Control]) -> (Range<usize>, &'a str) {
     let mut best = difference(old, new);
     let head = best.0.start;
     let short = old.len().min(new.len());
@@ -481,16 +531,24 @@ fn least_change<'a>(old: &str, new: &'a str, prompts: &[Prompt]) -> (Range<usize
         .map(|(c, _)| c.len_utf8())
         .sum();
     let changed = |gone: &Range<usize>| {
-        let all = prompts.iter();
-        all.filter(|[_, own]| gone.start < own.end && own.start < gone.end)
-            .count()
+        let (at, mut prompts, mut others) = (gone.start, 0, 0);
+        for c in controls {
+            let own = &c.text;
+            let goes = at < own.end && own.start < gone.end;
+            let touches = gone.is_empty() && (own.start..=own.end).contains(&at);
+            if goes || touches && !c.stays(at) {
+                prompts += usize::from(c.asks);
+                others += usize::from(!c.asks);
+            }
+        }
+        (prompts, others)
     };
-    for [_, own] in prompts {
-        // Where the prompt begins now, when all from there on is the same.
-        let Some(now) = (new.len() + own.start).checked_sub(old.len()) else {
+    for c in controls.iter().filter(|c| c.asks || c.follows) {
+        // Where the control begins now, when all from there on is the same.
+        let Some(now) = (new.len() + c.text.start).checked_sub(old.len()) else {
             continue;
         };
-        let start = head.min(own.start).min(now);
+        let start = head.min(c.text.start).min(now);
         if !old.is_char_boundary(start) {
             continue;
         }
@@ -502,16 +560,17 @@ fn least_change<'a>(old: &str, new: &'a str, prompts: &[Prompt]) -> (Range<usize
     }
     best
 }
-/// The look for text beside a prompt: that of the nearest words before it, or
+/// The look for text beside a control: that of the nearest words before it, or
 /// else after it. When there are none, it is the look of the prompt without
 /// the style that shows it as one.
-fn look_beside(all: &[(Node<'_>, String)], prompts: &[Prompt], i: usize) -> String {
+fn look_beside(all: &[(Node<'_>, String)], controls: &[Control], i: usize) -> String {
     let asks = |n: Node<'_>| {
         let at = n.range().start;
-        prompts.iter().any(|[file, _]| file.contains(&at))
+        controls.iter().any(|c| c.asks && c.file.contains(&at))
     };
     let mut near = all[..i].iter().rev().chain(&all[i..]);
-    if let Some((n, _)) = near.find(|(n, _)| name(*n) == "t" && !asks(*n)) {
+    let words = |n: Node<'_>, text: &str| name(n) == "t" && !text.is_empty() && !asks(n);
+    if let Some((n, _)) = near.find(|(n, text)| words(*n, text)) {
         return props(*n).map_or_else(String::new, look);
     }
     let Some(own) = props(all[i].0) else {
@@ -531,35 +590,26 @@ fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
             start..end
         })
         .collect();
-    let prompts = prompts_of(p, &all, &places);
-    let (gone, typed) = least_change(old, new, &prompts);
-    // The outer prompt with this text, when what is new is only beside it.
+    let controls = controls_of(p, &all, &places);
+    let (gone, typed) = least_change(old, new, &controls);
+    // The outer control with this text, when what is new is only beside it.
     let beside = |i: usize| {
         let at = all[i].0.range().start;
-        let edge = |own: &Range<usize>| own.start == gone.start || own.end == gone.start;
-        prompts
+        controls
             .iter()
-            .find(|[file, own]| file.contains(&at) && edge(own))
-    };
-    // Whether this begins a control that comes right after a prompt.
-    let enters = |i: usize| {
-        i > 0 && beside(i - 1).is_some() && {
-            let last = all[i - 1].0.range().start;
-            let mut around = all[i].0.ancestors().take_while(|n| *n != p);
-            around.any(|n| name(n) == "sdt" && !n.range().contains(&last))
-        }
+            .find(|c| c.file.contains(&at) && c.stays(gone.start))
     };
     // What comes in the place of some text goes where that text was, and not
     // after the words before it: those can be outside of a content control
     // that has the text. Only what is put between two goes on after the first,
-    // or before the second when the first is a prompt: that stays as it is.
+    // or before the second, but not in a control that it is only beside.
     let words = |i: usize| name(all[i].0) == "t";
     let goes = |i: usize| places[i].start.max(gone.start) < places[i].end.min(gone.end);
     let touches = |i: usize| (places[i].start..=places[i].end).contains(&gone.start);
     let first = |fits: &dyn Fn(usize) -> bool| (0..all.len()).find(|i| fits(*i));
     let here = first(&|i| words(i) && goes(i))
         .or_else(|| first(&goes))
-        .or_else(|| first(&|i| words(i) && touches(i) && beside(i).is_none() && !enters(i)))
+        .or_else(|| first(&|i| words(i) && touches(i) && beside(i).is_none()))
         .filter(|_| !typed.is_empty());
     for (i, ((n, text), place)) in all.iter().zip(&places).enumerate() {
         let from = gone.start.clamp(place.start, place.end) - place.start;
@@ -576,20 +626,20 @@ fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
     if here.is_some() || typed.is_empty() {
         return Ok(());
     }
-    // Beside a prompt, between a tab and a break, or where there are no words
+    // Beside a control, between a tab and a break, or where there are no words
     // yet.
     let last = places.iter().rposition(|place| place.end == gone.start);
     let next = (gone.start == 0 && !all.is_empty()).then_some(0);
     if let Some(i) = last.or(next) {
         let (file, text, own) = match beside(i) {
-            Some([file, text]) => {
-                let look = look_beside(&all, &prompts, i);
+            Some(c) => {
+                let look = look_beside(&all, &controls, i);
                 let run = format!("<w:r>{look}{}</w:r>", run_text(typed));
-                (file.clone(), text, run)
+                (c.file.clone(), &c.text, run)
             }
             None => (all[i].0.range(), &places[i], run_text(typed)),
         };
-        // A prompt can begin with an element that has no text.
+        // A control can begin with an element that has no text.
         let after = text.end == gone.start;
         let at = if after { file.end } else { file.start };
         edits.push((at..at, own));
