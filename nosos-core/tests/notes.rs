@@ -235,6 +235,13 @@ fn bound(path: &str, text: &str, asks: bool) -> String {
         r#"<w:sdt><w:sdtPr>{mark}<w:dataBinding w:prefixMappings="xmlns:t='urn:test'" w:xpath="/t:form[1]/{path}" w:storeItemID="{{ABC}}"/><w:text/></w:sdtPr><w:sdtContent>{text}</w:sdtContent></w:sdt>"#
     )
 }
+/// The same with elements without text in it, as other programs leave them.
+fn hollow(control: &str) -> String {
+    let none = "<w:r><w:t/></w:r>".repeat(2);
+    control
+        .replace("<w:sdtContent>", &format!("<w:sdtContent>{none}"))
+        .replace("</w:sdtContent>", &format!("{none}</w:sdtContent>"))
+}
 /// A file with a note in one of the [`PLACES`] that says this.
 fn with_note(place: usize, inner: &str) -> EditSession {
     let (kind, name, _, body, own) = PLACES[place];
@@ -328,12 +335,7 @@ fn text_typed_beside_a_prompt_of_a_note_leaves_it_a_prompt() {
             ("Y: ", "", "Your name"),
         ] {
             let prompt = bound("t:answer[1]", "Your name", true);
-            // Other programs leave elements without text in it.
-            let none = "<w:r><w:t/></w:r>";
-            let hollow = prompt
-                .replace("<w:sdtContent>", &format!("<w:sdtContent>{none}"))
-                .replace("</w:sdtContent>", &format!("{none}</w:sdtContent>"));
-            for prompt in [prompt, hollow] {
+            for prompt in [hollow(&prompt), prompt] {
                 let mut edit = with_note(place, &(words(before) + &prompt + &words(after)));
                 give(&mut edit, place, typed, &[("Your name", true)], "");
             }
@@ -352,23 +354,55 @@ fn text_typed_over_words_beside_an_empty_prompt_of_a_note_leaves_it_empty() {
     }
 }
 
+/// Text is only kept out of an answer when another control is right there.
+#[test]
+fn text_typed_at_the_end_of_an_answer_in_a_note_goes_on_with_it() {
+    for place in 0..PLACES.len() {
+        let inner = words("Name: ") + &bound("t:answer[1]", "Sam", false) + &words(" please");
+        let mut edit = with_note(place, &inner);
+        let now = [("Samuel", false)];
+        give(&mut edit, place, "Name: Samuel please", &now, "Samuel");
+    }
+}
+
 #[test]
 fn text_typed_between_two_controls_of_a_note_changes_neither() {
     for place in 0..PLACES.len() {
-        for (next, asks, typed) in [
-            ("Sam", false, "Your name, Sam"),
-            ("Your town", true, "Your name, Your town"),
-            ("Your town", true, "Your nameYes Your town"),
+        for (first, next, typed) in [
+            (("Your name", true), ("Sam", false), "Your name, Sam"),
+            (("Sam", false), ("Your name", true), "Sam, Your name"),
+            (("Sam", false), ("Kim", false), "Sam, Kim"),
+            (
+                ("Your name", true),
+                ("Your town", true),
+                "Your name, Your town",
+            ),
+            // What is new begins or ends with the letters of one of them.
+            (
+                ("Your name", true),
+                ("Your town", true),
+                "Your nameYes Your town",
+            ),
+            (("Your name", true), ("Sam", false), "Your nameSir Sam"),
+            (("Sam", false), ("Your name", true), "Sam am Your name"),
+            (("Sam", false), ("Kim", false), "SamKit Kim"),
+            (("Sam", false), ("a", false), "Samaa"),
         ] {
-            let first = bound("t:answer[1]", "Your name", true);
-            let mut edit = with_note(place, &(first + &bound("@note", next, asks)));
-            give(
-                &mut edit,
-                place,
-                typed,
-                &[("Your name", true), (next, asks)],
-                "",
-            );
+            let one = bound("t:answer[1]", first.0, first.1);
+            let two = bound("@note", next.0, next.1);
+            for inner in [
+                format!("{one}{two}"),
+                format!("{one}{}", hollow(&two)),
+                format!("{}{two}", hollow(&one)),
+                format!("{}{}", hollow(&one), hollow(&two)),
+            ] {
+                // Alone, and with other words around them.
+                let mut edit = with_note(place, &inner);
+                give(&mut edit, place, typed, &[first, next], "");
+                let mut edit = with_note(place, &(words("To ") + &inner + &words(".")));
+                let typed = format!("To {typed}.");
+                give(&mut edit, place, &typed, &[first, next], "");
+            }
         }
     }
 }
