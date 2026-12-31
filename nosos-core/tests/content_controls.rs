@@ -179,6 +179,116 @@ fn an_equation_in_a_locked_control_stays() {
 }
 
 #[test]
+fn a_new_equation_does_not_go_into_a_locked_control() {
+    let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+    let around = |lock: &str, inside: &str| {
+        format!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="5"/><w:lock w:val="{lock}"/></w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>"#
+        )
+    };
+    let line = |inside: &str| format!("<w:p>{inside}</w:p>");
+    let plain = line(&run("free"));
+    for lock in ["contentLocked", "sdtContentLocked"] {
+        let block = |inside: &str| format!("{plain}{}{plain}", around(lock, inside));
+        let inline = |inside: &str| format!("{plain}{}{plain}", line(&around(lock, inside)));
+        let deep = around("sdtLocked", &line(&run("held")));
+        for (what, body, places) in [
+            ("text", block(&line(&run("held"))), &[0, 2, 4][..]),
+            ("an empty line", block("<w:p/>"), &[0][..]),
+            ("an equation", block(&line(math)), &[0][..]),
+            (
+                "text before an equation",
+                block(&line(&(run("held") + math))),
+                &[1, 4][..],
+            ),
+            ("a control in it", block(&deep), &[0, 2, 4][..]),
+            ("text in a line", inline(&run("held")), &[2][..]),
+            ("an equation in a line", inline(math), &[0][..]),
+        ] {
+            let mut edit = EditSession::open(&rich::docx(&body, &[])).unwrap();
+            let before = main_part(&edit);
+            for offset in places {
+                for display in [false, true] {
+                    let place = DocPos::new(1, *offset);
+                    let done = edit.set_equation(place, "y", false, display);
+                    assert_eq!(done, Err(LOCKED), "{lock}, {what}, {offset}");
+                }
+            }
+            assert_eq!(main_part(&edit), before, "{lock}, {what}");
+            assert!(!edit.can_undo(), "{lock}, {what}");
+            // Outside of it there is room.
+            edit.set_equation(DocPos::new(0, 2), "y", false, false)
+                .unwrap();
+            assert!(main_part(&edit).contains("<m:t>y</m:t>"));
+        }
+    }
+    // A control that only has to stay takes one.
+    let body = around("sdtLocked", &line(&run("open")));
+    let mut edit = EditSession::open(&rich::docx(&body, &[])).unwrap();
+    edit.set_equation(DocPos::new(0, 2), "y", false, false)
+        .unwrap();
+    assert!(main_part(&edit).contains("<m:t>y</m:t>"));
+}
+
+#[test]
+fn an_item_with_a_lock_in_it_is_not_removed() {
+    let control = |id: usize, own: &str, inside: &str| {
+        format!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="{id}"/>{own}</w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>"#
+        )
+    };
+    let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    const ITEM: &str = "<w15:repeatingSectionItem/>";
+    for lock in ["sdtLocked", "contentLocked", "sdtContentLocked"] {
+        let lock = format!(r#"<w:lock w:val="{lock}"/>"#);
+        let cell = |inside: &str| {
+            format!(
+                r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{inside}</w:tc></w:tr></w:tbl><w:p/>"#
+            )
+        };
+        let own = control(20, &format!("{lock}<w:text/>"), &run("held"));
+        let line = format!("<w:p>{own}</w:p>");
+        let deep = format!("<w:p>{}</w:p>", control(21, "", &own));
+        for (what, held) in [
+            ("one in its text", control(7, ITEM, &line)),
+            ("one in a control in it", control(7, ITEM, &deep)),
+            ("one in a table in it", control(7, ITEM, &cell(&line))),
+            (
+                "its own",
+                control(
+                    7,
+                    &format!("{lock}{ITEM}"),
+                    &format!("<w:p>{}</w:p>", run("held")),
+                ),
+            ),
+        ] {
+            let free = |id: usize| control(id, ITEM, &format!("<w:p>{}</w:p>", run("free")));
+            let items = format!("{}{held}{}", free(6), free(8));
+            let body = control(5, "<w15:repeatingSection/>", &items).replacen(
+                "<w:sdt>",
+                r#"<w:sdt xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">"#,
+                1,
+            );
+            let file = rich::docx(&format!("{body}<w:p/>"), &[]);
+            let mut edit = EditSession::open(&file).unwrap();
+            let section = own_form(&edit, 0);
+            assert_eq!((section.items, &section.held[..]), (3, &[1][..]), "{what}");
+            let before = main_part(&edit);
+            assert_eq!(edit.remove_item(0, 1), Err(LOCKED), "{what}");
+            assert_eq!(main_part(&edit), before, "{what}");
+            assert!(!edit.can_undo(), "{what}");
+            // The items beside it can go.
+            edit.remove_item(0, 2).unwrap();
+            edit.remove_item(0, 0).unwrap();
+            let left = own_form(&reopened(&edit), 0);
+            assert_eq!((left.items, &left.held[..]), (1, &[0][..]), "{what}");
+            assert!(main_part(&edit).contains(">held<"), "{what}");
+        }
+    }
+}
+
+#[test]
 fn a_picture_control_starts_blank_and_takes_an_image() {
     let mut edit = EditSession::new_blank(false);
     edit.insert_content(at(0), &new(ContentKind::Picture, ""), None)

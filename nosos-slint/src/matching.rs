@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(found, [0..7, 9..16]);
         assert_eq!(names.replacement(text, 0..7, r"\2, \1"), "Lee, Ann");
         assert_eq!(names.replacement(text, 9..16, "[^&]^t^^"), "[Bob Roe]\t^");
-        assert_eq!(all_of(&names, "Ann Lee", r"\3 costs $1"), " costs $1");
+        assert_eq!(all_of(&names, "Ann Lee", r"\2 costs $1"), "Lee costs $1");
         let arabic = read("(<*>) (<*>)", Mode::Wildcards, false);
         assert_eq!(all_of(&arabic, "أول ثانٍ", r"\2 \1"), "ثانٍ أول");
 
@@ -485,6 +485,99 @@ mod tests {
         // One that found nothing gives nothing.
         let either = read("(a)|(b)", Mode::Expression, false);
         assert_eq!(all_of(&either, "b", "[$1$2]"), "[b]");
+    }
+
+    #[test]
+    fn a_replacement_only_asks_for_groups_that_are_there() {
+        let cases: &[(&str, Mode, &[&str], &[&str])] = &[
+            (
+                "(foo)",
+                Mode::Expression,
+                &["$1", r"\1", "$0", "$&", "$$2", r"\\2", "2", "", "$x", "$"],
+                &["$2", r"\2", "a $1 b $9", "$25"],
+            ),
+            ("foo", Mode::Expression, &["$0", "$&"], &["$1", r"\1"]),
+            ("(?:foo)", Mode::Expression, &["$&"], &["$1"]),
+            // One that a match can do without is there all the same.
+            ("(a)|(b)", Mode::Expression, &["$1$2"], &["$3"]),
+            ("(foo)?bar", Mode::Expression, &["$1"], &["$2"]),
+            (
+                "(<*>) (<*>)",
+                Mode::Wildcards,
+                &[r"\2 \1", "^&", "$3", r"\\3", "^3"],
+                &[r"\3", r"\1\9"],
+            ),
+        ];
+        for &(words, mode, good, bad) in cases {
+            let query = read(words, mode, false);
+            for with in good {
+                assert_eq!(query.fits(with), Ok(()), "{words}: {with}");
+            }
+            for with in bad {
+                assert_eq!(query.fits(with), Err(NO_GROUP), "{words}: {with}");
+            }
+        }
+        // Words alone have no groups, and their replacement is read as it is.
+        let words = Query::new("foo", false, false).unwrap();
+        assert_eq!(words.fits(r"$2 \3"), Ok(()));
+        // A group that is there and found nothing gives nothing.
+        let without = read("(foo)?bar", Mode::Expression, false);
+        assert_eq!(all_of(&without, "bar", "[$1]"), "[]");
+        assert_eq!(all_of(&without, "foobar", "[$1]"), "[foo]");
+    }
+
+    #[test]
+    fn a_pattern_finds_whole_letters_and_whole_emoji() {
+        let at_desk = "👩\u{200d}💻";
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let exact = |words: &str, mode, text: &str| read(words, mode, true).ranges(text);
+        for (text, part) in [
+            (at_desk, "👩"),
+            (at_desk, "💻"),
+            (at_desk, "👩\u{200d}"),
+            (at_desk, "\u{200d}"),
+            (at_desk, "\u{200d}💻"),
+            (family, "👩"),
+            (family, "👨\u{200d}👩"),
+            (family, "👩\u{200d}👧"),
+            // The colour of a hand, and half of a flag.
+            ("👍🏽", "👍"),
+            ("👍🏽", "🏽"),
+            ("🇸🇦", "🇸"),
+            ("🇸🇦", "🇦"),
+            ("cafe\u{301}", "cafe"),
+            ("cafe\u{301}", "\u{301}"),
+            ("كَتب", "ك"),
+            ("كَتب", "\u{64e}"),
+            ("كَتب", "\u{64e}ت"),
+            ("مدّةَ", "مد"),
+            ("مدّةَ", "مدّة"),
+        ] {
+            for mode in [Mode::Wildcards, Mode::Expression] {
+                let line = format!("a {text} b");
+                assert!(exact(part, mode, &line).is_empty(), "{text}: {part}");
+                // All of it is found.
+                let whole = one(2..2 + text.len());
+                assert_eq!(exact(text, mode, &line), whole, "{text}");
+            }
+        }
+        // Neither does a character of any kind take a part of one.
+        for text in [at_desk, family, "👍🏽", "e\u{301}", "بَ"] {
+            assert!(exact("?", Mode::Wildcards, text).is_empty(), "{text}");
+            assert!(exact(".", Mode::Expression, text).is_empty(), "{text}");
+            assert_eq!(exact(".+", Mode::Expression, text), one(0..text.len()));
+        }
+        // What stands beside one is still found.
+        let line = format!("x{at_desk}x cafe\u{301} cafe");
+        assert_eq!(exact("x", Mode::Expression, &line).len(), 2);
+        assert_eq!(hits(&line, "cafe", Mode::Expression), ["cafe"]);
+        // Without a care for the vowel marks they go with their letter.
+        assert_eq!(hits("كِتَاب", "كت", Mode::Expression), ["كِتَ"]);
+        // These two stand between letters and are no part of one.
+        let persian = "می\u{200c}خواهم";
+        assert_eq!(hits(persian, "می", Mode::Expression), ["می"]);
+        assert_eq!(hits(persian, "خواهم", Mode::Wildcards), ["خواهم"]);
+        assert_eq!(hits("\u{6dd}12 a", r"\d+", Mode::Expression), ["12"]);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 use nosos_core::{
     edit::{set_author, DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, TextMatch},
     is_signed, parse,
+    scholar::ContentKind,
     write::write_docx,
     Block, Document, Paragraph,
 };
@@ -1227,12 +1228,15 @@ fn pickers_in_a_locked_control_are_not_offered() {
 /// The answer of the data in a file, which a control can be bound to.
 const BOUND: &str = r#"<w:dataBinding w:storeItemID="{ABC}" w:prefixMappings="xmlns:t='urn:test'" w:xpath="/t:form[1]/t:answer[1]"/>"#;
 fn with_data(body: &str, answer: &str) -> EditSession {
-    let base = package(body, None, false);
-    let paths = names(&base);
-    let mut parts: Vec<_> = paths.iter().map(|s| (s.as_str(), part(&base, s))).collect();
-    parts.push(("customXml/itemProps1.xml", r#"<ds:datastoreItem xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:itemID="{ABC}"/>"#.into()));
     let data =
         format!(r#"<form xmlns="urn:test"><answer>{answer}</answer><other>kept</other></form>"#);
+    with_part(&package(body, None, false), data)
+}
+/// This file with the data that `{ABC}` names.
+fn with_part(base: &[u8], data: String) -> EditSession {
+    let paths = names(base);
+    let mut parts: Vec<_> = paths.iter().map(|s| (s.as_str(), part(base, s))).collect();
+    parts.push(("customXml/itemProps1.xml", r#"<ds:datastoreItem xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:itemID="{ABC}"/>"#.into()));
     parts.push(("customXml/item1.xml", data));
     EditSession::open(&zip(&parts)).unwrap()
 }
@@ -1274,6 +1278,128 @@ fn text_typed_into_a_bound_control_goes_to_its_data() {
         assert!(session.undo());
         assert!(data_of(&session).contains("<answer>old</answer>"));
     }
+}
+
+const FORM: &str =
+    r#"<form xmlns="urn:test" xmlns:k="urn:k" note="held" k:mark="m"><answer>held</answer></form>"#;
+fn bound_to(id: &str, path: &str) -> String {
+    format!(
+        r#"<w:dataBinding w:storeItemID="{id}" w:prefixMappings="xmlns:t='urn:test' xmlns:k='urn:k'" w:xpath="{path}"/>"#
+    )
+}
+
+#[test]
+fn text_typed_into_a_control_bound_to_an_attribute_goes_there() {
+    for (path, old, stored) in [
+        ("/t:form[1]/@note", "held", r#" note="{}""#),
+        ("/t:form/@k:mark", "m", r#" k:mark="{}""#),
+    ] {
+        let kind = r#"<w:text w:multiLine="1"/>"#;
+        let own = control(&format!("{}{kind}", bound_to("{abc}", path)), &run(old));
+        let base = package(&format!("<w:p>{own}</w:p>"), None, false);
+        let mut session = with_part(&base, FORM.into());
+        let all = DocRange::new(DocPos::new(0, 0), DocPos::new(0, old.len()));
+        session
+            .replace_selection(all, "\"نعم\" & <no>", None)
+            .unwrap();
+        let data = data_of(&session);
+        let now = "&quot;نعم&quot; &amp; &lt;no&gt;";
+        assert!(data.contains(&stored.replace("{}", now)), "{data}");
+        assert!(data.contains("<answer>held</answer>"), "{data}");
+        // A line break is one in the data too.
+        session
+            .insert_text(DocPos::new(0, 1), "\n", None, false)
+            .unwrap();
+        let data = data_of(&session);
+        let now = now.replacen(";", ";&#10;", 1);
+        assert!(data.contains(&stored.replace("{}", &now)), "{data}");
+        assert!(session.undo() && session.undo());
+        assert_eq!(data_of(&session), FORM);
+    }
+}
+
+#[test]
+fn text_that_cannot_go_to_the_data_it_shows_is_refused_when_it_is_typed() {
+    const NEWER: &str = r#"<w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:storeItemID="{ABC}" w15:prefixMappings="xmlns:t='urn:test'" w15:xpath="/t:form[1]/t:answer[1]"/>"#;
+    let list = r#"<w:comboBox><w:listItem w:displayText="Yes" w:value="Y"/></w:comboBox>"#;
+    let own = |path: &str| bound_to("{ABC}", path);
+    let mut all = vec![format!("{NEWER}<w:text/>"), NEWER.to_owned()];
+    for path in [
+        "/t:form[1]/@gone",
+        "/t:form[1]/t:gone[1]",
+        "/t:form[1]/t:answer[2]",
+        "/t:form[1]/u:answer[1]",
+        "/t:form[1]/@note/t:answer[1]",
+        // One with elements in it, and what only a whole XPath reader can find.
+        "/t:form[1]",
+        "//t:answer",
+        "/t:form[1]/t:answer[last()]",
+        "/*[local-name()='form'][1]/t:answer[1]",
+        "",
+    ] {
+        all.push(own(path) + "<w:text/>");
+        all.push(own(path) + list);
+    }
+    for settings in all {
+        let inline = format!("<w:p>{}</w:p>", control(&settings, &run("held")));
+        let block = control(&settings, &format!("<w:p>{}</w:p>", run("held")));
+        for body in [inline, block + "<w:p/>"] {
+            let base = package(&body, None, false);
+            let mut session = with_part(&base, FORM.into());
+            assert_held(&mut session, 0, &settings);
+            // Neither does its dialog write what Word would not show.
+            let (controls, _) = session.content_controls(None).unwrap();
+            let mut form = controls[0].clone();
+            // A list has no text of its own in that dialog.
+            if form.kind != ContentKind::Other {
+                form.text = "other".into();
+                assert!(session.change_content(0, &form).is_err(), "{settings}");
+            }
+            assert_eq!(session.full_text().trim_end(), "held", "{settings}");
+            assert!(!session.can_undo(), "{settings}");
+            assert_eq!(data_of(&session), FORM, "{settings}");
+            // Without the control it is text like all other.
+            session.unwrap_content(0).unwrap();
+            session
+                .insert_text(DocPos::new(0, 2), "x", None, false)
+                .unwrap();
+            let again = EditSession::open(&write_docx(session.document()).unwrap()).unwrap();
+            assert_eq!(again.full_text().trim_end(), "hexld", "{settings}");
+        }
+    }
+    // Data that is not in the file says nothing else than the text.
+    let away = bound_to("{DEF}", "/t:form[1]/@gone") + "<w:text/>";
+    let body = format!("<w:p>{}</w:p>", control(&away, &run("held")));
+    let mut session = with_part(&package(&body, None, false), FORM.into());
+    session
+        .insert_text(DocPos::new(0, 2), "x", None, false)
+        .unwrap();
+    let again = EditSession::open(&write_docx(session.document()).unwrap()).unwrap();
+    assert_eq!(again.full_text(), "hexld");
+    assert_eq!(data_of(&session), FORM);
+}
+
+#[test]
+fn other_text_is_saved_beside_a_control_whose_data_cannot_be_written() {
+    // Two copies with one number that do not say the same.
+    let own = |text: &str| {
+        let binding = bound_to("{ABC}", "/t:form[1]/@gone");
+        control(&format!("{binding}<w:text/>"), &run(text))
+    };
+    let body = format!(
+        "<w:p>{}</w:p><w:p>{}{}</w:p>",
+        run("free"),
+        own("one"),
+        own("two")
+    );
+    let mut session = with_part(&package(&body, None, false), FORM.into());
+    session
+        .insert_text(DocPos::new(0, 4), "!", None, false)
+        .unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let again = EditSession::open(&saved).unwrap();
+    assert_eq!(again.full_text(), "free!\nonetwo");
+    assert_eq!(data_of(&session), FORM);
 }
 
 #[test]

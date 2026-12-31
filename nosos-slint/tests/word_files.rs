@@ -499,6 +499,49 @@ fn a_repeating_section_gets_items_in_its_dialog() {
     }
 }
 
+#[test]
+fn an_item_with_a_lock_in_it_is_not_removed_in_the_dialog() {
+    for (ar, told) in [
+        (false, "This content control is locked."),
+        (true, "عنصر التحكم مقفل."),
+    ] {
+        let item = |id: usize, lock: &str, text: &str| {
+            format!(
+                r#"<w:sdt><w:sdtPr><w:id w:val="{id}"/><w15:repeatingSectionItem/></w:sdtPr><w:sdtContent><w:p><w:sdt><w:sdtPr><w:id w:val="{id}0"/>{lock}<w:text/></w:sdtPr><w:sdtContent><w:r><w:t>{text}</w:t></w:r></w:sdtContent></w:sdt></w:p></w:sdtContent></w:sdt>"#
+            )
+        };
+        let body = format!(
+            r#"<w:sdt xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w:sdtPr><w:id w:val="5"/><w15:repeatingSection/></w:sdtPr><w:sdtContent>{}{}{}</w:sdtContent></w:sdt><w:p/>"#,
+            item(6, "", "one"),
+            item(7, r#"<w:lock w:val="sdtLocked"/>"#, "two"),
+            item(8, "", "three"),
+        );
+        let edit = EditSession::open(&rich::docx(&body, &[])).unwrap();
+        let (ui, editor) = show(edit, ar);
+        open_control(&ui, 1);
+        let mut form = ui.get_content_form();
+        assert_eq!(form.items, 3, "{}", ui.get_notice());
+        assert_eq!(form.held.iter().collect::<Vec<_>>(), [false, true, false]);
+        form.item = 2;
+        ui.set_content_form(form);
+        let before = text(&editor);
+        send(&ui, "content-action", "item-remove");
+        assert!(ui.get_notice().starts_with(told), "{}", ui.get_notice());
+        assert_eq!(text(&editor), before);
+        assert!(!ui.get_state().undo);
+        // The one after it has no lock.
+        let mut form = ui.get_content_form();
+        form.item = 3;
+        ui.set_content_form(form);
+        send(&ui, "content-action", "item-remove");
+        assert_eq!(controls(&editor)[0].items, 2, "{}", ui.get_notice());
+        assert!(!text(&editor).contains("three"));
+        let held = ui.get_content_form().held;
+        assert_eq!(held.iter().collect::<Vec<_>>(), [false, true]);
+        ui.hide().unwrap();
+    }
+}
+
 const FIELD: &str = r#"<w:p><w:r><w:t xml:space="preserve">Dear </w:t></w:r><w:fldSimple w:instr=" MERGEFIELD City "><w:r><w:t>«City»</w:t></w:r></w:fldSimple></w:p>"#;
 const HEADER: &str = r#"<w:p><w:r><w:t xml:space="preserve">To </w:t></w:r><w:fldSimple w:instr=" MERGEFIELD Name "><w:r><w:t>«Name»</w:t></w:r></w:fldSimple></w:p>"#;
 

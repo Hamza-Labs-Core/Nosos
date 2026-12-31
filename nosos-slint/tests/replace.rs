@@ -452,6 +452,47 @@ fn a_group_is_the_one_that_was_found_in_the_text() {
 }
 
 #[test]
+fn a_group_that_the_pattern_does_not_have_replaces_nothing() {
+    let body = format!("<w:p><w:r><w:t>a foo foo</w:t></w:r></w:p>{}", rich::HEADED);
+    let header = "<w:p><w:r><w:t>foo</w:t></w:r></w:p>";
+    let file = rich::docx(&body, &[("header1", "header", "hdr", header)]);
+    for (arabic, told) in [
+        (false, "Nothing was replaced. The new text has the number"),
+        (true, "لم يُستبدل شيء. في النص البديل رقم مجموعة"),
+    ] {
+        let (ui, editor) = show(EditSession::open(&file).unwrap());
+        ui.set_ui_rtl(arabic);
+        ui.set_finding(true);
+        ui.set_replacing(true);
+        let before = format!("{:?}", editor.borrow().session().document());
+        for (mode, with) in [(1, r"\2"), (2, "$2"), (2, r"[$1] \3")] {
+            ui.set_find_mode(mode);
+            ui.set_find_text("(foo)".into());
+            ui.set_replace_text(with.into());
+            send(&ui, "find-next");
+            for command in ["replace", "replace", "replace-all"] {
+                ui.set_notice("".into());
+                send(&ui, command);
+                let notice = ui.get_notice();
+                assert!(notice.starts_with(told), "{with}: {notice}");
+                let now = format!("{:?}", editor.borrow().session().document());
+                assert_eq!(now, before, "{with}");
+                assert!(!ui.get_state().undo && !ui.get_state().redo);
+            }
+        }
+        // One that is there and finds nothing gives nothing.
+        ui.set_find_mode(2);
+        ui.set_find_text("(x)?foo".into());
+        ui.set_replace_text("[$1]".into());
+        send(&ui, "replace-all");
+        assert_eq!(text(&editor), "a [] []", "{}", ui.get_notice());
+        send(&ui, "undo");
+        assert_eq!(text(&editor), "a foo foo");
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn a_search_that_stops_at_its_limit_replaces_nothing() {
     // Each of the letters is looked at again from every match before it.
     let long = "a ".repeat(400);
