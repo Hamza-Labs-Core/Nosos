@@ -353,9 +353,104 @@ fn author_color(index: usize) -> Color {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::io::Write;
+
     #[test]
     fn distinct_inks_for_large_review_groups() {
         let colors: std::collections::HashSet<_> = (0..64).map(super::author_color).collect();
         assert_eq!(colors.len(), 64);
+    }
+
+    fn cell(text: &str, props: &str) -> String {
+        format!("<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>")
+    }
+    fn table(rows: &[(&str, String)]) -> String {
+        let rows: String = rows
+            .iter()
+            .map(|(props, cells)| format!("<w:tr><w:trPr>{props}</w:trPr>{cells}</w:tr>"))
+            .collect();
+        format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl>"#)
+    }
+    fn open(body: &str) -> Document {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        write!(
+            zip,
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:p/></w:body></w:document>"#
+        )
+        .unwrap();
+        crate::parse(&zip.finish().unwrap().into_inner()).unwrap()
+    }
+    /// How many rows each cell of the first column covers, or 0 where it goes
+    /// on from the one above.
+    fn covered(rows: &Rows) -> Vec<usize> {
+        let first = rows.iter().map(|row| &row[0]);
+        first
+            .map(|c| if c.continuation { 0 } else { c.rows })
+            .collect()
+    }
+
+    /// The row that goes in a view is where merged cells began. Those left do
+    /// not go on from the cell above that row, which was never one of them.
+    #[test]
+    fn merged_cells_that_lost_their_first_row_stand_alone() {
+        const BEGINS: &str = r#"<w:vMerge w:val="restart"/>"#;
+        const GOES_ON: &str = "<w:vMerge/>";
+        for (tag, view) in [
+            ("del", View::Final),
+            ("del", View::Simple),
+            ("ins", View::Original),
+        ] {
+            let change = format!(r#"<w:{tag} w:id="1" w:author="Reviewer"/>"#);
+            for (rows, left) in [
+                // Alone, or with another one under it.
+                (
+                    vec![
+                        ("", cell("a", "")),
+                        (&*change, cell("b", BEGINS)),
+                        ("", cell("c", GOES_ON)),
+                    ],
+                    vec![1, 1],
+                ),
+                (
+                    vec![
+                        ("", cell("a", "")),
+                        (&*change, cell("b", BEGINS)),
+                        ("", cell("c", GOES_ON)),
+                        ("", cell("d", GOES_ON)),
+                    ],
+                    vec![1, 2, 0],
+                ),
+                // Those whose first row stays are still merged with it.
+                (
+                    vec![
+                        ("", cell("a", BEGINS)),
+                        (&*change, cell("b", GOES_ON)),
+                        ("", cell("c", GOES_ON)),
+                    ],
+                    vec![2, 0],
+                ),
+            ] {
+                let body = table(&rows);
+                let review = Review::new(&open(&body), view);
+                let Some(Block::Table(rows)) = review.document.blocks.first() else {
+                    panic!("a table")
+                };
+                assert_eq!(covered(rows), left, "{view:?}");
+
+                let outer = format!("<w:tc><w:tcPr/>{body}<w:p/></w:tc>");
+                let review = Review::new(&open(&table(&[("", outer)])), view);
+                let Some(Block::Table(rows)) = review.document.blocks.first() else {
+                    panic!("a table")
+                };
+                let inner = &rows[0][0].origin.nested[0];
+                assert_eq!(covered(inner), left, "{view:?} inside a cell");
+            }
+        }
     }
 }

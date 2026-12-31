@@ -317,3 +317,25 @@ fn a_page_reference_settles_when_the_update_moves_its_place() {
     assert_eq!(edit.paragraph_text(0).unwrap(), old);
     assert!(!edit.undo());
 }
+
+/// The letters are the same all together, but not in each field.
+#[test]
+fn neighbouring_fields_are_updated_when_only_their_border_moves() {
+    let (one, two) = (r#"IF 1 = 1 "1" "x""#, r#"IF 1 = 1 "23" "x""#);
+    let bytes = file(&paragraph(stored(one, "12") + &stored(two, "3")));
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let results = |edit: &EditSession| -> Vec<String> {
+        let Block::Paragraph(p) = &edit.document().blocks[0] else {
+            panic!("a paragraph")
+        };
+        p.runs.iter().map(|r| r.text.clone()).collect()
+    };
+    assert_eq!(results(&edit), ["12", "3"]);
+    let range = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 3));
+    edit.update_fields(range, "", false).unwrap();
+    assert_eq!(results(&edit), ["1", "23"]);
+    let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+    assert_eq!(results(&again), ["1", "23"]);
+    assert!(edit.undo());
+    assert_eq!(results(&edit), ["12", "3"]);
+}

@@ -125,7 +125,7 @@ fn count(n: roxmltree::Node<'_, '_>, props: &str, tag: &str) -> usize {
         .map_or(0, |v| v.parse().unwrap())
 }
 /// Save, and see that each row fills the grid, that each merged cell goes on
-/// from one above it, and that each cell ends with a paragraph.
+/// from one above it that is as wide, and that each cell ends with a paragraph.
 fn saved(edit: &EditSession, name: &str) -> String {
     let bytes = write_docx(edit.document()).unwrap_or_else(|e| panic!("{name}: {e}"));
     if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
@@ -142,13 +142,14 @@ fn saved(edit: &EditSession, name: &str) -> String {
     let node = |id| tree.get_node(id).unwrap();
     for table in tree.descendants().filter(|n| n.has_tag_name((W, "tbl"))) {
         let wide = kids(node(kids(table, "tblGrid")[0]), "gridCol").len();
-        let mut above: Vec<usize> = vec![];
+        let mut above: Vec<(usize, usize)> = vec![];
         let rows = kids(table, "tr");
         assert!(!rows.is_empty(), "{name}: {xml}");
         for row in rows.into_iter().map(node) {
             let mut at = count(row, "trPr", "gridBefore");
             let mut merged = vec![];
             for cell in kids(row, "tc").into_iter().map(node) {
+                let wide = count(cell, "tcPr", "gridSpan").max(1);
                 let merge = kids(cell, "tcPr").first().and_then(|pr| {
                     let merge = kids(node(*pr), "vMerge");
                     merge.first().map(|m| node(*m).attribute((W, "val")))
@@ -156,14 +157,14 @@ fn saved(edit: &EditSession, name: &str) -> String {
                 // Whether it is merged may still be open.
                 let props = kids(cell, "tcPr").first().map(|pr| node(*pr));
                 if props.is_some_and(|pr| !kids(pr, "cellMerge").is_empty()) {
-                    merged.push(at)
+                    merged.push((at, wide))
                 }
                 if let Some(value) = merge {
                     let goes_on = value != Some("restart");
-                    assert!(!goes_on || above.contains(&at), "{name}: {xml}");
-                    merged.push(at)
+                    assert!(!goes_on || above.contains(&(at, wide)), "{name}: {xml}");
+                    merged.push((at, wide))
                 }
-                at += count(cell, "tcPr", "gridSpan").max(1);
+                at += wide;
                 let last = cell.last_element_child().unwrap();
                 assert!(last.has_tag_name((W, "p")), "{name}: {xml}");
             }
@@ -774,4 +775,128 @@ fn views_leave_out_whole_tables_and_rows_inside_a_cell() {
     assert_eq!(lines(&review.document), ["y"]);
     let before = Review::new(edit.document(), View::Original);
     assert_eq!(lines(&before.document), ["xy"]);
+}
+
+/// The first row of merged cells goes. Those above it at the same place are
+/// merged too, but are wider, so what is left does not go on from them.
+#[test]
+fn merged_cells_do_not_go_on_from_wider_ones() {
+    let wide = |merge: &str| cell("wide", &format!(r#"<w:gridSpan w:val="2"/>{merge}"#));
+    let begins = r#"<w:vMerge w:val="restart"/>"#;
+    let goes_on = "<w:vMerge/>";
+    for left in [1, 2] {
+        let mut rows = vec![
+            row("", &[wide(begins)]),
+            row("", &[wide(goes_on)]),
+            row(&mark("del", 1), &[cell("x", begins), cell("b", "")]),
+        ];
+        rows.extend((0..left).map(|_| row("", &[cell("y", goes_on), cell("c", "")])));
+        let mut edit = open(&table(grid(2, ""), &rows));
+        edit.decide_changes(None, true).unwrap();
+        let xml = saved(&edit, &format!("narrow-under-wide-{left}"));
+        // One cell alone is not merged, and two begin a merge of their own.
+        let own = if left == 1 { 0 } else { 2 };
+        assert_eq!(xml.matches("<w:vMerge").count(), 2 + own, "{xml}");
+        assert_eq!(xml.matches("restart").count(), left, "{xml}");
+    }
+    // Both lost their first row, and what is left of them does not meet.
+    let rows = [
+        row(&mark("del", 1), &[cell("x", begins), cell("b", "")]),
+        row("", &[cell("y", goes_on), cell("c", "")]),
+        row(&mark("del", 2), &[wide(begins)]),
+        row("", &[wide(goes_on)]),
+    ];
+    let mut edit = open(&table(grid(2, ""), &rows));
+    edit.decide_changes(None, true).unwrap();
+    let xml = saved(&edit, "narrow-over-wide");
+    assert!(!xml.contains("vMerge"), "{xml}");
+}
+
+fn wide_grid(widths: &[usize], change: &str) -> String {
+    let columns: String = widths
+        .iter()
+        .map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#))
+        .collect();
+    format!("<w:tblGrid>{columns}{change}</w:tblGrid>")
+}
+fn wide_cell(text: &str, width: usize, props: &str) -> String {
+    cell(text, props).replace(r#"w:w="2000""#, &format!(r#"w:w="{width}""#))
+}
+/// The widths of the columns of the first table.
+fn column_widths(xml: &str) -> Vec<usize> {
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    let grid = tree.descendants().find(|n| n.has_tag_name((W, "tblGrid")));
+    let columns = grid.unwrap().children();
+    columns
+        .filter(|n| n.has_tag_name((W, "gridCol")))
+        .map(|n| n.attribute((W, "w")).unwrap().parse().unwrap())
+        .collect()
+}
+
+/// The middle one of three columns was added under a heading. Its width goes
+/// with it, whichever change is decided first.
+#[test]
+fn the_column_that_goes_takes_its_own_width() {
+    let heading = format!(
+        r#"<w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/><w:gridSpan w:val="3"/><w:tcPrChange w:id="1" {WHO}><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr></w:tcPrChange></w:tcPr><w:p><w:r><w:t>heading</w:t></w:r></w:p></w:tc>"#
+    );
+    let body = table(
+        wide_grid(&[1000, 2000, 3000], ""),
+        &[
+            row("", &[heading]),
+            row(
+                "",
+                &[
+                    wide_cell("a", 1000, ""),
+                    wide_cell("b", 2000, &mark("cellIns", 2)),
+                    wide_cell("c", 3000, ""),
+                ],
+            ),
+        ],
+    );
+    for order in [[0, 0], [1, 0]] {
+        let mut edit = open(&body);
+        for index in order {
+            edit.decide_changes(Some(index), false).unwrap();
+        }
+        let xml = saved(&edit, &format!("unequal-{}", order[0]));
+        assert_eq!(column_widths(&xml), [1000, 3000], "{order:?}: {xml}");
+        assert_eq!(texts(&edit), ["heading", "a|c"], "{order:?}");
+    }
+    let mut edit = open(&body);
+    edit.decide_changes(None, false).unwrap();
+    let xml = saved(&edit, "unequal-all");
+    assert_eq!(column_widths(&xml), [1000, 3000], "{xml}");
+}
+
+/// The columns of before are put back while a cell that was added is still
+/// there. It has a column of its own until it goes too.
+#[test]
+fn a_cell_still_to_be_decided_keeps_its_column() {
+    let change = r#"<w:tblGridChange w:id="9"><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/></w:tblGrid></w:tblGridChange>"#;
+    let body = table(
+        wide_grid(&[1000, 2000, 3000], change),
+        &[row(
+            "",
+            &[
+                wide_cell("new", 1000, &mark("cellIns", 1)),
+                wide_cell("a", 2000, ""),
+                wide_cell("b", 3000, ""),
+            ],
+        )],
+    );
+    for order in [[0, 0], [1, 0]] {
+        let mut edit = open(&body);
+        assert_eq!(kinds(&edit), [Kind::Formatting, Kind::Insertion]);
+        edit.decide_changes(Some(order[0]), false).unwrap();
+        let xml = saved(&edit, &format!("restored-{}-first", order[0]));
+        if order == [0, 0] {
+            assert_eq!(column_widths(&xml), [1000, 2000, 3000], "{xml}");
+        }
+        edit.decide_changes(Some(order[1]), false).unwrap();
+        let xml = saved(&edit, &format!("restored-{}-both", order[0]));
+        assert_eq!(column_widths(&xml), [2000, 3000], "{order:?}: {xml}");
+        assert_eq!(texts(&edit), ["a|b"], "{order:?}");
+        assert!(!tracked(&xml), "{xml}");
+    }
 }
