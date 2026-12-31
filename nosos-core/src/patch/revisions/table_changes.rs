@@ -355,6 +355,58 @@ struct Row<'a> {
     after: usize,
 }
 
+/// The places in `many` of columns with these widths, in the same order. As
+/// many as can be are at a column of their own width, and none is at one of
+/// another width. The first such places are taken.
+fn places(few: &[Option<usize>], many: &[Option<usize>]) -> Option<Vec<usize>> {
+    // How many of `few` from one on are at their own width among those of
+    // `many` from one on.
+    let mut best = vec![vec![None; many.len() + 1]; few.len()];
+    best.push(vec![Some(0usize); many.len() + 1]);
+    let with = |best: &[Vec<Option<usize>>], i: usize, j: usize| {
+        let same = match (few[i], many[j]) {
+            (Some(a), Some(b)) if a != b => return None,
+            (Some(_), Some(_)) => 1,
+            _ => 0,
+        };
+        best[i + 1][j + 1].map(|rest| rest + same)
+    };
+    for i in (0..few.len()).rev() {
+        for j in (0..many.len()).rev() {
+            best[i][j] = with(&best, i, j).max(best[i][j + 1])
+        }
+    }
+    let mut out = vec![];
+    let mut j = 0;
+    while out.len() < few.len() {
+        let i = out.len();
+        let most = best[i][j]?;
+        if with(&best, i, j) == Some(most) {
+            out.push(j)
+        }
+        j += 1
+    }
+    Some(out)
+}
+
+/// The width of each column, where the cells that are in it alone agree.
+fn cell_widths(rows: &[Row<'_>], columns: usize) -> Vec<Option<usize>> {
+    let mut found: Vec<Vec<usize>> = vec![vec![]; columns];
+    for (cell, column) in rows.iter().flat_map(|r| &r.cells) {
+        let width = find(*cell, "tcPr").and_then(|pr| find(pr, "tcW"));
+        let width = width.filter(|w| matches!(attribute(*w, "type"), "" | "dxa"));
+        let width: Option<usize> = width.and_then(|w| attribute(w, "w").parse().ok());
+        if let Some(width) = width.filter(|w| *w > 0 && span(*cell) == 1) {
+            found[*column].push(width)
+        }
+    }
+    let agreed = found.into_iter().map(|all| {
+        let first = *all.first()?;
+        all.iter().all(|w| *w == first).then_some(first)
+    });
+    agreed.collect()
+}
+
 /// Drop the columns no row has any more, add those that are missing, and make
 /// merged cells start somewhere.
 fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits) {
@@ -380,29 +432,64 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
         let kids: Vec<Node<'_>> = grid.children().filter(|c| c.is_element()).collect();
         let (columns, others): (Vec<_>, Vec<_>) =
             kids.into_iter().partition(|c| name(*c) == "gridCol");
+        let own = columns.iter().map(|c| attribute(*c, "w").parse().ok());
+        let own: Vec<Option<usize>> = own.collect();
+        let wanted = cell_widths(&rows, widest);
         // As many as the widest row got narrower by now, or as lost a cell.
-        // The last ones go where it is not known which.
+        // Where it is not known which, those go whose width no cell has, or
+        // else the last ones.
         let spare = columns.len().saturating_sub(widest);
         let shrank = known.widest.saturating_sub(widest);
         let mut drops = spare.min(known.columns.len().max(shrank));
         if known.restored {
             drops = 0
         }
+        let mut lost = known.columns.clone();
+        if lost.len() < drops && columns.len() - drops == widest {
+            let open: Vec<usize> = (0..columns.len()).filter(|c| !lost.contains(c)).collect();
+            let widths: Vec<_> = open.iter().map(|c| own[*c]).collect();
+            if let Some(kept) = places(&wanted, &widths) {
+                let others = open.iter().enumerate();
+                let others = others.filter(|(i, _)| !kept.contains(i));
+                lost.extend(others.map(|(_, c)| *c))
+            }
+        }
         let mut dropped: Vec<usize> = vec![];
-        let lost = known.columns.iter().copied();
-        for c in lost.chain((0..columns.len()).rev()) {
+        for c in lost.into_iter().chain((0..columns.len()).rev()) {
             if dropped.len() < drops && c < columns.len() && !dropped.contains(&c) {
                 dropped.push(c)
             }
         }
         let missing = widest.saturating_sub(columns.len());
         if !dropped.is_empty() || missing > 0 {
+            let dropping = dropped.len();
+            tracing::debug!(widest, dropping, missing, "columns of a table fitted");
             let kept = columns.iter().enumerate();
             let kept = kept.filter(|(i, _)| !dropped.contains(i));
-            let mut text: String = kept.map(|(_, c)| &raw[c.range()]).collect();
-            let last = columns.last().map(|c| raw[c.range()].to_owned());
-            let last = last.unwrap_or_else(|| format!(r#"<w:gridCol xmlns:w="{ns}" w:w="720"/>"#));
-            text += &last.repeat(missing);
+            let kept = kept.map(|(_, c)| raw[c.range()].to_owned());
+            let mut kept: Vec<String> = kept.collect();
+            let column = |w: usize| format!(r#"<w:gridCol xmlns:w="{ns}" w:w="{w}"/>"#);
+            let last = kept.last().cloned().unwrap_or_else(|| column(720));
+            // A column that is missing goes where a cell is that may still be
+            // taken away, or where no other has the width of the cells.
+            let mut added: Vec<usize> = vec![];
+            for (cell, at) in rows.iter().flat_map(|r| &r.cells) {
+                if find(*cell, "tcPr").is_some_and(|pr| find(pr, "cellIns").is_some()) {
+                    added.extend(*at..*at + span(*cell))
+                }
+            }
+            added.sort_unstable();
+            added.dedup();
+            if added.len() != missing {
+                let taken = places(&own, &wanted);
+                let taken = taken.unwrap_or_else(|| (0..columns.len()).collect());
+                added = (0..widest).filter(|c| !taken.contains(c)).collect()
+            }
+            for at in added.into_iter().take(missing) {
+                let width = wanted[at].map(column);
+                kept.insert(at.min(kept.len()), width.unwrap_or_else(|| last.clone()))
+            }
+            let mut text = kept.concat();
             text.extend(others.iter().map(|c| &raw[c.range()]));
             let own = &raw[grid.range()];
             let text = format!("{}{text}{}", start_tag(own), end_tag(own));
@@ -425,18 +512,16 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
             let Some((range, false)) = merge(*cell) else {
                 continue;
             };
-            let near = |row: Option<&Row<'_>>| {
-                let cell = row?.cells.iter().find(|c| c.1 == *column)?;
-                Some(merge(cell.0)?.1)
+            // Only cells over the same columns are merged with each other.
+            let near = |i: usize| {
+                let mut cells = rows.get(i)?.cells.iter();
+                let same = cells.find(|c| c.1 == *column && span(c.0) == span(*cell));
+                Some(same?.0)
             };
-            if i > 0 && near(rows.get(i - 1)).is_some() {
+            let above = i.checked_sub(1).and_then(near);
+            if above.and_then(merge).is_some() {
                 continue;
             }
-            let above = i.checked_sub(1).and_then(|i| {
-                let mut cells = rows[i].cells.iter();
-                let above = cells.find(|c| c.1 == *column)?.0;
-                (span(above) == span(*cell)).then_some(above)
-            });
             if let Some(above) = above {
                 let pending = find(above, "tcPr").and_then(|pr| find(pr, "cellMerge"));
                 match pending {
@@ -450,8 +535,8 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
                 }
             }
             // What it went on from is gone.
-            let text = match near(rows.get(i + 1)) {
-                Some(false) => merge_xml(ns, true),
+            let text = match near(i + 1).and_then(merge) {
+                Some((_, false)) => merge_xml(ns, true),
                 _ => String::new(),
             };
             fixes.push((range, text))

@@ -417,8 +417,8 @@ impl Pager<'_> {
         self.hollowed(y, h) || taken != [0.; 2] && self.usable(p, taken) < NARROWEST
     }
 
-    /// Whether some line of text between these heights has room where a hollow
-    /// of an outline is, beside all else that stands there.
+    /// Whether some line of text between these heights has room in or beside a
+    /// hollow outline, with all else that stands there.
     fn channel(&self, p: &Paragraph, top: f32, bottom: f32) -> bool {
         let first = top.max(self.y);
         if bottom <= first || !self.bands.iter().any(Band::hollow) {
@@ -428,7 +428,7 @@ impl Pager<'_> {
         let count = ((bottom - first) / STRIP).clamp(1., 512.) as usize;
         (0..count).any(|i| {
             let y = first + i as f32 * STRIP;
-            self.hollowed(y, 2. * STRIP) && !self.segments(p, y, 2. * STRIP).is_empty()
+            !self.segments(p, y, 2. * STRIP).is_empty()
         })
     }
 

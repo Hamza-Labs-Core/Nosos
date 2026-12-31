@@ -411,9 +411,13 @@ fn updated(
         paged: ctx.pages.is_some(),
     })
 }
+/// Whether each field and each other piece of text says the same in both.
 fn says_the_same(a: &Paragraph, b: &Paragraph) -> bool {
-    let text = |p: &Paragraph| p.runs.iter().map(|r| r.text.as_str()).collect::<String>();
-    text(a) == text(b)
+    let texts = |p: &Paragraph| -> Vec<String> {
+        let text = |group: &[Run]| group.iter().map(|r| r.text.as_str()).collect();
+        groups(p).map(text).collect()
+    };
+    texts(a) == texts(b)
 }
 
 impl EditSession {
@@ -430,8 +434,9 @@ impl EditSession {
             .take_while(|((block, _), _)| *block <= b.block);
         parts
             .map(|(at, p)| {
-                let from = if at.0 == a.block { a.offset } else { 0 };
-                let to = if at.0 == b.block {
+                // An end at a table has no place in its cells: all of it is in.
+                let from = if at == (a.block, None) { a.offset } else { 0 };
+                let to = if at == (b.block, None) {
                     b.offset
                 } else {
                     paragraph_text_bytes(p)
@@ -586,9 +591,9 @@ impl EditSession {
             fresh.push((at, p))
         }
         tracing::debug!(rounds, paragraphs = fresh.len(), "document fields updated");
-        parts.clone_from_slice(&new_parts);
-        places.copy_from_slice(&new_places);
         if !fresh.is_empty() {
+            parts.clone_from_slice(&new_parts);
+            places.copy_from_slice(&new_places);
             self.put_paragraphs(fresh, bytes, words);
         }
         Ok(())

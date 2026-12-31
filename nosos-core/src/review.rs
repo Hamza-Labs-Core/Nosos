@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Read-only projections. Only the source document is used for editing or saving.
 use crate::{table::Rows, Block, Cell, Color, Document, Paragraph};
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -131,15 +135,29 @@ fn around(cell: &Cell, outer: &[Arc<Info>], out: &mut HashMap<u32, Vec<Arc<Info>
 /// the places of the cells whose text goes with them.
 fn leave_out(rows: &mut Rows, gone: Kind, lost: &mut Vec<Range<u32>>) {
     let goes = |c: &Cell| c.origin.revisions.iter().any(|i| i.kind == gone);
-    let count = rows.len();
-    rows.retain(|row| {
-        let stays = !row.iter().all(goes);
-        if !stays {
-            lost.extend(row.iter().map(|c| c.origin.inner.clone()))
-        }
-        stays
-    });
-    if rows.len() != count {
+    if rows.iter().any(|row| row.iter().all(goes)) {
+        // The merged cells that go on into the next row and began in one that
+        // stays, by their columns.
+        let mut kept: HashSet<(usize, usize)> = HashSet::new();
+        rows.retain_mut(|row| {
+            let stays = !row.iter().all(goes);
+            let mut next = HashSet::new();
+            for cell in row.iter_mut() {
+                let place = (cell.column, cell.span.max(1));
+                if stays {
+                    cell.continuation &= kept.contains(&place)
+                }
+                let known = stays || cell.continuation && kept.contains(&place);
+                if known && cell.continues {
+                    next.insert(place);
+                }
+            }
+            kept = next;
+            if !stays {
+                lost.extend(row.iter().map(|c| c.origin.inner.clone()))
+            }
+            stays
+        });
         crate::table::relink(rows)
     }
     for cell in rows.iter_mut().flatten() {
