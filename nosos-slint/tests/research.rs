@@ -181,6 +181,37 @@ fn notes_of_several_paragraphs_are_edited_in_their_dialogs() {
     }
 }
 #[test]
+fn a_note_in_the_list_leads_to_its_mark() {
+    for ar in [false, true] {
+        let (ui, editor) = open(ar);
+        dispatch(&ui, "text", "Text");
+        dispatch(&ui, "footnote", "");
+        dispatch(&ui, "footnote-save", "first");
+        dispatch(&ui, "text", " more");
+        dispatch(&ui, "footnote", "");
+        dispatch(&ui, "footnote-save", "second");
+        dispatch(&ui, "text", " end");
+        let full = || editor.borrow().session().full_text();
+        let before = full();
+        for (choice, next) in [(0, " more"), (1, " end")] {
+            dispatch(&ui, "research", "notes");
+            let mut form = ui.get_research();
+            assert_eq!(form.note_kind, 0);
+            form.choice = choice;
+            ui.set_research(form);
+            dispatch(&ui, "research-action", "note-go");
+            assert_eq!(ui.get_dialog(), "", "{}", ui.get_notice());
+            // The caret is right after the mark, and nothing was changed.
+            assert_eq!(full(), before);
+            dispatch(&ui, "text", "X");
+            assert_eq!(full(), before.replace(next, &format!("X{next}")));
+            dispatch(&ui, "undo", "");
+            assert_eq!(full(), before);
+        }
+        ui.hide().unwrap();
+    }
+}
+#[test]
 fn a_source_is_shown_as_its_style_writes_it() {
     for (ar, author, title, cited, listed) in [
         (

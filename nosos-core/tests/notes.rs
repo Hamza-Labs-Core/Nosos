@@ -116,6 +116,39 @@ fn what_is_more_than_text_is_not_lost_from_a_note() {
 }
 
 #[test]
+fn a_mark_of_its_own_goes_with_the_note_to_the_other_kind() {
+    const MARKED: &str = r#"<w:p><w:r><w:t>noted</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>*</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&rich::docx(MARKED, &[rich::FOOTNOTES_PART])).unwrap();
+    edit.convert_notes(false, None).unwrap();
+    for (from_end, now, gone) in [
+        (true, "endnote", "footnote"),
+        (false, "footnote", "endnote"),
+    ] {
+        let main = part(&edit, "word/document.xml");
+        let at = main.find(&format!("<w:{now}Reference")).expect(now);
+        let reference = &main[at..at + main[at..].find('>').unwrap() + 1];
+        assert!(
+            reference.contains(r#" w:customMarkFollows="1""#) && reference.contains(" w:id="),
+            "{reference}"
+        );
+        assert_eq!(reference.matches("w:id=").count(), 1, "{reference}");
+        // The mark is still the text right after it.
+        assert!(main[at..].starts_with(&format!("{reference}<w:t>*</w:t>")));
+        assert!(!main.contains(&format!("<w:{gone}Reference")));
+        let notes = part(&edit, &format!("word/{now}s.xml"));
+        assert!(notes.contains("canary footnote"), "{notes}");
+        assert!(reopened(&edit).full_text().ends_with('*'));
+        validate(&edit, &format!("own-mark-{now}"));
+        if from_end {
+            edit.convert_notes(from_end, None).unwrap();
+        }
+    }
+    assert!(edit.undo());
+    assert!(edit.undo());
+    assert!(part(&edit, "word/document.xml").contains(MARKED));
+}
+
+#[test]
 fn a_note_written_here_has_its_paragraphs_in_both_formats() {
     for (rtl, first, next) in [
         (false, "one\ntwo & <2>", "one\nmiddle\ntwo & <2>"),

@@ -152,6 +152,57 @@ fn each_of_several_letters_has_headers_of_its_own() {
 }
 
 #[test]
+fn a_first_section_without_settings_begins_its_letter_too() {
+    // The settings of the first section are there, with nothing in them.
+    let cover = r#"<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Cover</w:t></w:r></w:p>"#;
+    let setup = SETUP.replace("TITLE", "");
+    let source = rich::docx(
+        &format!("{cover}{BODY}{setup}"),
+        &[
+            ("header1", "header", "hdr", HEADER),
+            ("header2", "header", "hdr", FIRST),
+            ("header3", "header", "hdr", EVEN),
+            ("footer1", "footer", "ftr", FOOTER),
+        ],
+    );
+    let both = letters(&source, &people(), &[0, 1], false).unwrap();
+    let main = part(&both, "word/document.xml");
+    let tree = roxmltree::Document::parse(&main).unwrap();
+    let sections: Vec<_> = tree
+        .descendants()
+        .filter(|n| n.tag_name().name() == "sectPr")
+        .collect();
+    assert_eq!(sections.len(), 4, "{main}");
+    let has = |at: usize, name: &str| {
+        let own = sections[at].children();
+        own.filter(|n| n.tag_name().name() == name).count()
+    };
+    // The cover of the second letter begins with page 1, and has headers of
+    // its own that are blank: not those of the letter before.
+    assert_eq!([0, 1, 2, 3].map(|at| has(at, "pgNumType")), [0, 0, 1, 0]);
+    assert_eq!(
+        [0, 1, 2, 3].map(|at| has(at, "headerReference")),
+        [0, 3, 3, 3]
+    );
+    assert_eq!(
+        [0, 1, 2, 3].map(|at| has(at, "footerReference")),
+        [0, 1, 1, 1]
+    );
+    for name in ["Ann &amp; Co", "Bob"] {
+        assert_eq!(saying(&both, name), 3, "{name}");
+    }
+    let doc = parse(&both).unwrap();
+    assert_eq!(doc.sections.len(), 3);
+    let text = EditSession::from_document(doc).full_text();
+    assert_eq!(text.matches("Cover").count(), 2);
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = std::path::Path::new(&folder).join("merged-bare-section.docx");
+        std::fs::write(path, &both).unwrap();
+    }
+}
+
+#[test]
 fn pages_show_the_recipient_of_their_own_letter() {
     for first_page in [true, false] {
         let both = letters(&letter(first_page), &people(), &[0, 1], false).unwrap();

@@ -424,6 +424,125 @@ fn patterns_put_their_groups_into_the_text_in_one_step() {
 }
 
 #[test]
+fn a_group_is_the_one_that_was_found_in_the_text() {
+    const TEXT: &str = "<w:p><w:r><w:t>afoo</w:t></w:r></w:p>";
+    let body = format!("{TEXT}{}", rich::HEADED);
+    let file = rich::docx(&body, &[("header1", "header", "hdr", TEXT)]);
+    let (ui, editor) = show(EditSession::open(&file).unwrap());
+    ui.set_finding(true);
+    ui.set_replacing(true);
+    ui.set_find_mode(2);
+    ui.set_find_text("^(foo)|(foo)".into());
+    ui.set_replace_text("[$1|$2]".into());
+    // The first press goes to the match.
+    send(&ui, "replace");
+    assert_eq!(text(&editor), "afoo");
+    send(&ui, "replace");
+    assert_eq!(text(&editor), "a[|foo]", "{}", ui.get_notice());
+    send(&ui, "undo");
+    assert_eq!(text(&editor), "afoo");
+    send(&ui, "replace-all");
+    assert_eq!(text(&editor), "a[|foo]");
+    assert_eq!(ui.get_notice(), "2 matches were replaced.");
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    let saved = EditSession::open(&saved).unwrap();
+    let words = saved.document().header.iter().flat_map(|p| &p.runs);
+    let words: String = words.map(|run| run.text.as_str()).collect();
+    assert_eq!(words, "a[|foo]");
+}
+
+#[test]
+fn a_search_that_stops_at_its_limit_replaces_nothing() {
+    // Each of the letters is looked at again from every match before it.
+    let long = "a ".repeat(400);
+    for (arabic, told) in [
+        (false, "Nothing was replaced. The pattern is too complex"),
+        (true, "لم يُستبدل شيء. النمط معقد"),
+    ] {
+        for place in 0..4 {
+            let second = if place == 0 { long.as_str() } else { "a" };
+            let mut doc = document(&["a cat", second]);
+            let aside = vec![paragraph(&long)];
+            match place {
+                1 => doc.header = aside,
+                2 => doc.footer = aside,
+                3 => doc.footnotes = aside,
+                _ => {}
+            }
+            let (ui, editor) = show(EditSession::from_document(doc));
+            ui.set_ui_rtl(arabic);
+            let before = format!("{:?}", editor.borrow().session().document());
+            ui.set_finding(true);
+            ui.set_replacing(true);
+            ui.set_find_mode(2);
+            ui.set_find_text("a.*?b|a".into());
+            ui.set_replace_text("x".into());
+            // Also after the same search was made to go to a match.
+            for first in ["", "find-next"] {
+                if !first.is_empty() {
+                    send(&ui, first);
+                }
+                ui.set_notice("".into());
+                send(&ui, "replace-all");
+                let notice = ui.get_notice();
+                assert!(notice.starts_with(told), "{place}: {notice}");
+                let now = format!("{:?}", editor.borrow().session().document());
+                assert_eq!(now, before, "{place}");
+                assert!(!ui.get_state().undo && !ui.get_state().redo);
+            }
+            // One that reads every text to its end does replace.
+            ui.set_find_mode(0);
+            ui.set_find_text("cat".into());
+            send(&ui, "replace-all");
+            assert!(text(&editor).starts_with("a x\n"), "{}", ui.get_notice());
+            ui.hide().unwrap();
+        }
+    }
+}
+
+#[test]
+fn text_in_a_locked_control_is_not_replaced() {
+    let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let inner = format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="6"/><w:text/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#,
+        run("cat")
+    );
+    // The lock is one of the control around the one with the text.
+    let held = format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="5"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>{inner}</w:sdtContent></w:sdt>"#
+    );
+    let body = format!("<w:p>{}{held}{}</w:p>", run("cat "), run(" cat"));
+    let (ui, editor) = show(EditSession::open(&package(&body)).unwrap());
+    ui.set_finding(true);
+    ui.set_replacing(true);
+    ui.set_find_text("cat".into());
+    ui.set_replace_text("dog".into());
+    send(&ui, "replace-all");
+    assert_eq!(text(&editor), "dog cat dog");
+    assert_eq!(
+        ui.get_notice(),
+        "2 matches were replaced. 1 match can't be edited here, such as text in a note or a comment, or text deleted in review."
+    );
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    let again = EditSession::open(&saved).unwrap();
+    let (controls, _) = again.content_controls(None).unwrap();
+    assert_eq!(controls.len(), 2);
+    assert!(controls.iter().all(|c| c.text == "cat"), "{controls:?}");
+    // The one that is left is found, and said to be locked.
+    for (arabic, told) in [
+        (false, "This match can't be edited here"),
+        (true, "لا يمكن تعديل هذه النتيجة هنا"),
+    ] {
+        ui.set_ui_rtl(arabic);
+        send(&ui, "find-next");
+        ui.set_notice("".into());
+        send(&ui, "replace");
+        assert!(ui.get_notice().starts_with(told), "{}", ui.get_notice());
+        assert_eq!(text(&editor), "dog cat dog");
+    }
+}
+
+#[test]
 fn a_pattern_that_cannot_be_read_is_explained_in_both_languages() {
     let (ui, editor) = show(EditSession::from_document(document(&["a (b"])));
     ui.set_finding(true);

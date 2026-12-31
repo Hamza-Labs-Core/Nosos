@@ -160,6 +160,25 @@ fn locks_hold_and_can_be_taken_off() {
 }
 
 #[test]
+fn an_equation_in_a_locked_control_stays() {
+    let math = |lock: &str| {
+        format!(
+            r#"<w:p><w:sdt><w:sdtPr><w:id w:val="5"/>{lock}</w:sdtPr><w:sdtContent><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:sdtContent></w:sdt></w:p>"#
+        )
+    };
+    let locked = math(r#"<w:lock w:val="contentLocked"/>"#);
+    let mut edit = EditSession::open(&rich::docx(&locked, &[])).unwrap();
+    let before = main_part(&edit);
+    let place = DocPos::default();
+    assert_eq!(edit.set_equation(place, "y", false, false), Err(LOCKED));
+    assert_eq!(main_part(&edit), before);
+    assert!(!edit.can_undo());
+    let mut edit = EditSession::open(&rich::docx(&math(""), &[])).unwrap();
+    edit.set_equation(place, "y", false, false).unwrap();
+    assert!(main_part(&edit).contains("<m:t>y</m:t>"));
+}
+
+#[test]
 fn a_picture_control_starts_blank_and_takes_an_image() {
     let mut edit = EditSession::new_blank(false);
     edit.insert_content(at(0), &new(ContentKind::Picture, ""), None)

@@ -12,6 +12,7 @@ use std::io::{Cursor, Read};
 
 const TAKEN: &str = "style name already exists";
 const BUILT_IN: &str = "built-in styles cannot be renamed or deleted";
+const LINKED: &str = "the list of this style cannot be copied";
 const BODY: &str = r#"<w:p><w:pPr><w:pStyle w:val="Own"/></w:pPr><w:r><w:rPr><w:rStyle w:val="Marked"/></w:rPr><w:t>text</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Under"/></w:pPr><w:r><w:t>more</w:t></w:r></w:p>"#;
 const STYLES: &str = r#"<w:docDefaults/><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Own"><w:name w:val="Own"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Under"><w:name w:val="Under"/><w:basedOn w:val="Own"/><w:next w:val="Own"/></w:style><w:style w:type="character" w:customStyle="1" w:styleId="Marked"><w:name w:val="Marked"/><w:rPr><w:i/></w:rPr></w:style>"#;
 /// "Clause" needs three others and a list; "Own" is another one here, and the
@@ -160,6 +161,87 @@ fn styles_go_to_a_file_without_any() {
     assert!(EditSession::open(&next).is_ok());
     // The file it was copied from is not touched.
     assert!(!edit.can_undo());
+}
+
+#[test]
+fn a_list_that_needs_more_than_itself_is_refused() {
+    let with = |old: &str, new: &str| {
+        let list: &'static str = NUMBERING.replace(old, new).leak();
+        assert_ne!(list, NUMBERING);
+        rich::docx(
+            "<w:p/>",
+            &[
+                ("styles", "styles", "styles", TEMPLATE),
+                ("numbering", "numbering", "numbering", list),
+            ],
+        )
+    };
+    let kind = r#"<w:multiLevelType w:val="singleLevel"/>"#;
+    let text = r#"<w:lvlText w:val="Clause %1"/>"#;
+    let number = r#"<w:abstractNumId w:val="4"/>"#;
+    let picture = r#"<w:lvlPicBulletId w:val="0"/>"#;
+    let own = format!(
+        r#"{number}<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/>{picture}</w:lvl></w:lvlOverride>"#
+    );
+    for (what, from) in [
+        (
+            "another style defines it",
+            with(kind, &format!(r#"{kind}<w:numStyleLink w:val="Listed"/>"#)),
+        ),
+        (
+            "it defines a style of lists",
+            with(kind, &format!(r#"{kind}<w:styleLink w:val="Listed"/>"#)),
+        ),
+        (
+            "a picture is its bullet",
+            with(text, &format!("{text}{picture}")),
+        ),
+        ("one level has a picture", with(number, &own)),
+    ] {
+        let clause = ids(&["Clause"]);
+        let mut edit = EditSession::open(&document()).unwrap();
+        let before = write_docx(edit.document()).unwrap();
+        for replace in [false, true] {
+            assert_eq!(
+                edit.take_styles(&from, &clause, replace),
+                Err(LINKED),
+                "{what}"
+            );
+            let given = copy_styles(&document(), &from, &clause, replace);
+            assert_eq!(given.err(), Some(LINKED), "{what}");
+            let other = EditSession::open(&from).unwrap();
+            let given = other.give_styles(&document(), &clause, replace);
+            assert_eq!(given.err(), Some(LINKED), "{what}");
+        }
+        // One among others stops them all, and nothing is half done.
+        let some = ids(&["Own", "Clause"]);
+        assert_eq!(edit.take_styles(&from, &some, true), Err(LINKED), "{what}");
+        assert_eq!(write_docx(edit.document()).unwrap(), before, "{what}");
+        assert!(!edit.can_undo(), "{what}");
+        // A style without a list still comes over.
+        assert_eq!(edit.take_styles(&from, &ids(&["Own"]), true), Ok(1));
+    }
+}
+
+#[test]
+fn a_style_without_anything_in_it_gets_a_name() {
+    let styles: &'static str =
+        format!(r#"{STYLES}<w:style w:type="paragraph" w:customStyle="1" w:styleId="Bare"/>"#)
+            .leak();
+    let file = rich::docx(BODY, &[("styles", "styles", "styles", styles)]);
+    let named = rename_style(&file, "Bare", "نص & أكثر").unwrap();
+    let xml = part(&named, "word/styles.xml");
+    let own = style(&xml, "نص & أكثر");
+    assert!(own.contains(r#"w:styleId="Bare""#), "{own}");
+    assert!(own.ends_with("</w:style>"), "{own}");
+    assert_eq!(xml.matches("<w:style ").count(), 5);
+    // The others are as they were, and the file opens.
+    assert!(xml.contains(STYLES), "{xml}");
+    let all = file_styles(&named).unwrap();
+    assert!(all.iter().any(|s| s.id == "Bare" && s.name == "نص & أكثر"));
+    let edit = EditSession::open(&named).unwrap();
+    assert_eq!(edit.full_text(), "text\nmore");
+    validate(&edit, "named");
 }
 
 #[test]

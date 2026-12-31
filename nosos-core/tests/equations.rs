@@ -93,6 +93,63 @@ fn every_form_goes_into_a_file_and_comes_back() {
     }
 }
 
+/// The equation as it stands in the main part.
+fn written(edit: &EditSession) -> String {
+    let main = main_part(edit);
+    let start = main.find("<m:oMath").unwrap();
+    let end = main.rfind("</m:oMath>").unwrap();
+    main[start..end].to_owned()
+}
+
+#[test]
+fn what_a_script_belongs_to_is_the_same_after_opening_again() {
+    for formula in [
+        r"{a+b}^{2}",
+        r"{a+b}_{i}",
+        r"{a+b}_{i}^{2}",
+        r"{x^2}^3",
+        r"{x_1}^2",
+        r"a{b}^2",
+        r"a b^2",
+        r"{a∕b}^2",
+        r"{-1}^n",
+        r"{\sin x}^2",
+        r"{\sum x}^2",
+        r"(a+b)^2",
+        r"\left|x\right|^2",
+        r"\underset{n}{\text{max}}",
+        r"{\overbrace{a}}_{b}",
+        r"\overbrace{a}^{b}",
+        r"x^{a+b}",
+        r"x^{y^2}",
+        r"\frac{{a+b}^2}{{c+d}_i}",
+        r"\sum_{i=1}^{n}{a+b}",
+        r"\$x\$",
+    ] {
+        for rtl in [false, true] {
+            let mut edit = EditSession::new_blank(rtl);
+            edit.set_equation(DocPos::default(), formula, rtl, false)
+                .unwrap_or_else(|e| panic!("{formula}: {e}"));
+            let first = written(&edit);
+            let mut again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+            let (linear, own, display) = again.equation_at(DocPos::default()).unwrap();
+            assert_eq!((own, display), (rtl, false), "{formula}");
+            assert_eq!(
+                equation_xml(&linear, rtl, false),
+                equation_xml(formula, rtl, false),
+                "{formula} came back as {linear}"
+            );
+            // The dialog writes what it shows, also when nothing was changed.
+            again
+                .set_equation(DocPos::default(), &linear, rtl, false)
+                .unwrap();
+            assert_eq!(written(&again), first, "{formula} came back as {linear}");
+        }
+    }
+    // They are two equations.
+    assert_ne!(shape("{a+b}^{2}"), shape("a+b^{2}"));
+}
+
 #[test]
 fn forms_have_the_elements_that_word_knows() {
     let forms: [(&str, &[&str]); 13] = [

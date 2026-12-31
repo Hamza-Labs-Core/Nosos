@@ -7,7 +7,10 @@ use nosos_slint::{
     },
     EditorController, EditorWindow,
 };
-use slint::{ComponentHandle, Model, ModelRc, SharedString};
+use slint::{
+    platform::{Key, WindowEvent},
+    ComponentHandle, Model, ModelRc, SharedString,
+};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -33,6 +36,13 @@ fn show(edit: EditSession, ar: bool) -> (EditorWindow, Editor) {
 }
 fn send(ui: &EditorWindow, command: &str, value: &str) {
     ui.invoke_dispatch(command.into(), value.into());
+}
+fn press(ui: &EditorWindow, key: impl Into<SharedString>) {
+    let text: SharedString = key.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
 }
 fn text(editor: &Editor) -> String {
     editor.borrow().session().full_text()
@@ -257,6 +267,80 @@ fn a_template_is_attached_and_its_styles_renamed_and_deleted() {
     }
 }
 
+#[test]
+fn another_path_closes_the_file_that_was_open() {
+    for (ar, told) in [
+        (false, "Open the other file first"),
+        (true, "افتح الملف الآخر أولًا"),
+    ] {
+        let folder = folder(&format!("organizer-path-{ar}"));
+        let path = template(&folder);
+        let before = std::fs::read(&path).unwrap();
+        let second = folder.join("second.dotx");
+        std::fs::write(&second, &before).unwrap();
+        let (ui, editor) = show(styled(), ar);
+        ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+        send(&ui, "organizer", "");
+        open_template(&ui, &path);
+        assert!(ui.get_organizer().open, "{}", ui.get_notice());
+
+        // The dialog is there once the window was drawn or touched.
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(605., 40.),
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(10));
+        // A letter typed into the path, which is before the first list.
+        let shown = ui.get_organizer().path;
+        for _ in 0..6 {
+            press(&ui, Key::Backtab);
+            press(&ui, "z");
+            if ui.get_organizer().path != shown {
+                break;
+            }
+        }
+        assert_ne!(ui.get_organizer().path, shown);
+        let form = ui.get_organizer();
+        assert!(!form.open && !form.attached && form.other == -1);
+        assert!(rows(ui.get_other_styles()).is_empty());
+        // The own styles are compared with nothing any more.
+        assert_eq!(rows(ui.get_own_styles()), ["Normal", "Own"]);
+
+        // The path can also change without a letter typed there.
+        for action in ["copy", "copy-all", "rename", "delete", "attach"] {
+            open_template(&ui, &path);
+            choose(&ui, true, "Clause");
+            let mut form = ui.get_organizer();
+            form.path = second.to_str().unwrap().into();
+            form.name = "Term".into();
+            ui.set_organizer(form);
+            ui.set_notice("".into());
+            organize(&ui, action);
+            let notice = ui.get_notice();
+            assert!(notice.starts_with(told), "{action}: {notice}");
+            assert!(!ui.get_organizer().open, "{action}");
+            for file in [&path, &second] {
+                assert_eq!(std::fs::read(file).unwrap(), before, "{action}");
+            }
+            assert_eq!(own_names(&editor), ["Normal", "Own"], "{action}");
+            let attached = editor.borrow().session().attached_template();
+            assert_eq!(attached, None, "{action}");
+        }
+
+        // Opened again, the file of the path is the one that is changed.
+        open_template(&ui, &second);
+        choose(&ui, true, "Clause");
+        let mut form = ui.get_organizer();
+        form.name = "Term".into();
+        ui.set_organizer(form);
+        organize(&ui, "rename");
+        let saved = std::fs::read(&second).unwrap();
+        assert_eq!(names(&saved), ["Normal", "Own", "Base", "Term"]);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        ui.hide().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
 fn controls(editor: &Editor) -> Vec<ContentControl> {
     let editor = editor.borrow();
     editor.session().content_controls(None).unwrap().0
@@ -343,6 +427,42 @@ fn a_content_control_is_made_filled_and_locked() {
         send(&ui, "content-action", "unwrap");
         assert_eq!(text(&editor), "B", "{}", ui.get_notice());
         assert!(controls(&editor).is_empty());
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn locked_text_is_not_typed_over() {
+    // The lock is one of the control around the one with the text.
+    const HELD: &str = r#"<w:p><w:sdt><w:sdtPr><w:alias w:val="Outer"/><w:id w:val="5"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:sdt><w:sdtPr><w:id w:val="6"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>held</w:t></w:r></w:sdtContent></w:sdt></w:sdtContent></w:sdt></w:p>"#;
+    for (ar, told) in [
+        (false, "This content control is locked."),
+        (true, "عنصر التحكم مقفل."),
+    ] {
+        let edit = EditSession::open(&rich::docx(HELD, &[])).unwrap();
+        let (ui, editor) = show(edit, ar);
+        for (command, value) in [
+            ("text", "x"),
+            ("commit", "x"),
+            ("enter", ""),
+            ("backspace", ""),
+            ("delete", ""),
+        ] {
+            send(&ui, "all", "");
+            ui.set_notice("".into());
+            send(&ui, command, value);
+            let notice = ui.get_notice();
+            assert!(notice.starts_with(told), "{command}: {notice}");
+            assert_eq!(text(&editor), "held", "{command}");
+        }
+        assert!(!ui.get_state().undo);
+        ui.hide().unwrap();
+        // In front of the control there is room.
+        let edit = EditSession::open(&rich::docx(HELD, &[])).unwrap();
+        let (ui, editor) = show(edit, ar);
+        send(&ui, "text", "a");
+        assert_eq!(text(&editor), "aheld", "{}", ui.get_notice());
+        assert!(controls(&editor).iter().all(|c| c.text == "held"));
         ui.hide().unwrap();
     }
 }
@@ -490,6 +610,7 @@ fn both_guides_tell_of_the_same_new_things() {
         (&find, r"`\2, \1`", r"`\2، \1`"),
         (&write, "**Style organizer…**", "**منظّم الأنماط…**"),
         (&write, "**Attach as template**", "**إرفاق كقالب للمستند**"),
+        (&write, "**Go to reference**", "**الانتقال إلى المرجع**"),
         (&write, "**Content controls…**", "**عناصر تحكم المحتوى…**"),
         (&write, "**Repeating section**", "**مقطع متكرر**"),
         (&write, "**Ignore rule**", "**تجاهل القاعدة**"),

@@ -402,16 +402,23 @@ mod tests {
     #[test]
     fn small_letters_follow_the_capitals() {
         let loose = Query::new("cat", false, false).unwrap();
-        assert_eq!(loose.replacement("cat", "dog"), "dog");
-        assert_eq!(loose.replacement("Cat", "dog"), "Dog");
-        assert_eq!(loose.replacement("CAT", "dog"), "DOG");
-        assert_eq!(loose.replacement("Cat", "McDog"), "McDog");
-        assert_eq!(loose.replacement("قطة", "dog"), "dog");
-        assert_eq!(loose.replacement("Cat", ""), "");
+        assert_eq!(all_of(&loose, "cat", "dog"), "dog");
+        assert_eq!(all_of(&loose, "Cat", "dog"), "Dog");
+        assert_eq!(all_of(&loose, "CAT", "dog"), "DOG");
+        assert_eq!(all_of(&loose, "Cat", "McDog"), "McDog");
+        assert_eq!(all_of(&loose, "قطة", "dog"), "dog");
+        assert_eq!(all_of(&loose, "Cat", ""), "");
+        // Only the match counts, not what is around it.
+        assert_eq!(loose.replacement("A CAT IS", 2..5, "dog"), "DOG");
+        assert_eq!(loose.replacement("A cat IS", 2..5, "dog"), "dog");
         let exact = Query::new("Cat", true, false).unwrap();
-        assert_eq!(exact.replacement("Cat", "dog"), "dog");
+        assert_eq!(all_of(&exact, "Cat", "dog"), "dog");
     }
 
+    /// What takes the place of a match that is all of its text.
+    fn all_of(query: &Query, found: &str, with: &str) -> String {
+        query.replacement(found, 0..found.len(), with)
+    }
     fn read(words: &str, mode: Mode, exact: bool) -> Query {
         let query = Query::read(words, mode, exact, false, Look::default());
         query.unwrap_or_else(|e| panic!("{words}: {e}")).unwrap()
@@ -460,22 +467,45 @@ mod tests {
         let text = "Ann Lee, Bob Roe";
         let found = names.ranges(text);
         assert_eq!(found, [0..7, 9..16]);
-        assert_eq!(names.replacement(&text[0..7], r"\2, \1"), "Lee, Ann");
-        assert_eq!(names.replacement(&text[9..16], "[^&]^t^^"), "[Bob Roe]\t^");
-        assert_eq!(names.replacement("Ann Lee", r"\3 costs $1"), " costs $1");
+        assert_eq!(names.replacement(text, 0..7, r"\2, \1"), "Lee, Ann");
+        assert_eq!(names.replacement(text, 9..16, "[^&]^t^^"), "[Bob Roe]\t^");
+        assert_eq!(all_of(&names, "Ann Lee", r"\3 costs $1"), " costs $1");
         let arabic = read("(<*>) (<*>)", Mode::Wildcards, false);
-        assert_eq!(arabic.replacement("أول ثانٍ", r"\2 \1"), "ثانٍ أول");
+        assert_eq!(all_of(&arabic, "أول ثانٍ", r"\2 \1"), "ثانٍ أول");
 
         let mail = read(r"(\w+)@(\w+)\.com", Mode::Expression, false);
         let text = "Ann@site.com";
         assert_eq!(mail.ranges(text), one(0..12));
         assert_eq!(
-            mail.replacement(text, r"$2: \1 $$ $&\t"),
+            all_of(&mail, text, r"$2: \1 $$ $&\t"),
             "site: Ann $ Ann@site.com\t"
         );
         // One that found nothing gives nothing.
         let either = read("(a)|(b)", Mode::Expression, false);
-        assert_eq!(either.replacement("b", "[$1$2]"), "[b]");
+        assert_eq!(all_of(&either, "b", "[$1$2]"), "[b]");
+    }
+
+    #[test]
+    fn a_group_is_read_where_its_match_stands() {
+        // By itself, this `foo` would be the first group and not the second.
+        let foo = read("^(foo)|(foo)", Mode::Expression, false);
+        assert_eq!(foo.ranges("afoo"), one(1..4));
+        assert_eq!(foo.replacement("afoo", 1..4, "[$1|$2]"), "[|foo]");
+        let text = "foo foo";
+        assert_eq!(foo.ranges(text), [0..3, 4..7]);
+        assert_eq!(foo.replacement(text, 0..3, "[$1|$2]"), "[foo|]");
+        assert_eq!(foo.replacement(text, 4..7, "[$1|$2]"), "[|foo]");
+        // The text before was another one.
+        assert_eq!(foo.replacement("afoo", 1..4, "[$1|$2]"), "[|foo]");
+        let last = read(r"(\w+)$|(\w+)", Mode::Expression, false);
+        assert_eq!(last.replacement("one two", 0..3, "[$1|$2]"), "[|one]");
+        assert_eq!(last.replacement("one two", 4..7, "[$1|$2]"), "[two|]");
+        let edge = read(r"\b(كتاب)|(كتاب)", Mode::Expression, false);
+        let text = "الكتاب كتاب";
+        let found = edge.ranges(text);
+        assert_eq!(found.len(), 2);
+        let with = |at: usize| edge.replacement(text, found[at].clone(), "[$1|$2]");
+        assert_eq!([with(0), with(1)], ["[|كتاب]", "[كتاب|]"]);
     }
 
     #[test]
