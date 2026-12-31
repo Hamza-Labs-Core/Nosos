@@ -3188,7 +3188,7 @@ impl EditSession {
             Vec::new()
         } else if let Some(para) = cell.paragraphs.first().filter(|p| {
             cell.paragraphs.len() == 1
-                && p.runs.iter().any(|r| !r.text.is_empty())
+                && p.runs.iter().any(|r| !r.text.is_empty() || waits(r))
                 && p.runs
                     .iter()
                     .all(|r| !r.format.generated_marker && r.picture.is_none())
@@ -4178,7 +4178,7 @@ fn delete_in_paragraph(para: &mut Paragraph, start: usize, end: usize, kept: Vec
 
 /// Whether this run is a field of the file that has no result yet. It has no
 /// text, but it is there to be updated.
-fn waits(run: &Run) -> bool {
+pub(crate) fn waits(run: &Run) -> bool {
     run.text.is_empty()
         && run.picture.is_none()
         && run.format.field_code.is_some()

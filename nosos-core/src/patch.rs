@@ -8,7 +8,7 @@
 //! bookmarks, fields and objects, keeps its place. Everything else in the
 //! package is copied as it was, byte for byte.
 use crate::{
-    edit::{coalesce_runs, formats_match},
+    edit::{coalesce_runs, formats_match, links, waits},
     package::{unpack, xml, Parts},
     parse::{directory, link_target, main_part, parse_traced, part_rels, styles::Open, Trace},
     write::{
@@ -389,6 +389,8 @@ enum Token {
     Sign(u32, u32),
     PageBreak,
     Object(u32),
+    /// A field without a result, by the number of the run it is to have.
+    EmptyField(u32),
     /// The end of a paragraph, by its number.
     End(u32),
 }
@@ -518,6 +520,9 @@ struct Saver<'a> {
     links: Vec<(String, String)>,
     /// The pictures as they were read, by the number of their object.
     pictures: HashMap<u32, &'a Picture>,
+    /// The fields without a result as they were read, by the number of their
+    /// run. One that is not among them was never shown, so it is not deleted.
+    waiting: HashSet<u32>,
     /// New images: the relationship, the part and what is in it.
     media: Vec<(String, String, Arc<[u8]>)>,
     art: Vec<crate::artwork::Part>,
@@ -816,6 +821,18 @@ fn by_sign<'s>(
     }
 }
 
+/// Text of the result of a field, told apart from text typed beside it: that
+/// has the number of the same run, but it is not what the file has there.
+fn by_field(token: Token, format: &Format) -> Token {
+    const RESULT: u32 = 1 << 31;
+    let result = format.complex_field != 0 || format.simple_field != 0;
+    match token {
+        Token::Char(c, run) if result && run != 0 => Token::Char(c, run | RESULT),
+        Token::Sign(sign, run) if result && run != 0 => Token::Sign(sign, run | RESULT),
+        _ => token,
+    }
+}
+
 /// The longest run of equal tokens, as the source token of each new one.
 /// Shared ends are matched first. The rest is compared in full when it is not
 /// too different, and piece by piece when it is: between the objects and the
@@ -825,7 +842,7 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
     if align_closely(old, new, 0, 0, &mut out) {
         return out;
     }
-    let fixed = |t: &Token| matches!(t, Token::Object(_) | Token::End(_));
+    let fixed = |t: &Token| matches!(t, Token::Object(_) | Token::EmptyField(_) | Token::End(_));
     let (mut at, mut from) = (0, 0);
     loop {
         // The next object or paragraph end that both have.
@@ -853,7 +870,7 @@ fn is_result(t: &NewToken<'_>) -> bool {
 /// The run a token is text of; zero for a page break or typed text.
 fn run_of(token: &Token) -> u32 {
     match token {
-        Token::Char(_, run) | Token::Sign(_, run) => *run,
+        Token::Char(_, run) | Token::Sign(_, run) | Token::EmptyField(run) => *run,
         _ => 0,
     }
 }
@@ -1018,7 +1035,8 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
     let runs: Vec<_> = p
         .runs
         .iter()
-        .filter(|r| !r.format.generated_marker && !(r.text.is_empty() && r.picture.is_none()))
+        .filter(|r| !r.format.generated_marker)
+        .filter(|r| !r.text.is_empty() || r.picture.is_some() || waits(r))
         .collect();
     for group in runs.chunk_by(|a, b| a.format.object != 0 && a.format.object == b.format.object) {
         let first = group[0];
@@ -1031,6 +1049,14 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
                 picture: group.iter().find_map(|r| r.picture.as_ref()),
             });
             continue;
+        }
+        if waits(first) {
+            out.push(NewToken {
+                token: Token::EmptyField(first.format.run),
+                format: &first.format,
+                field: None,
+                picture: None,
+            })
         }
         for c in first.text.chars() {
             out.push(NewToken {
@@ -1813,7 +1839,8 @@ impl<'a> Saver<'a> {
                         "lastRenderedPageBreak" => Mark::Hint,
                         "t" | "delText" if n.text().unwrap_or_default().is_empty() => Mark::Hint,
                         _ => Mark::Other,
-                    })
+                    });
+                    self.hold_place(&mut item, tokens)
                 }
                 items.push(item);
                 continue;
@@ -1878,6 +1905,7 @@ impl<'a> Saver<'a> {
                     item.path = inner_path;
                     item.kind = Kind::Holder;
                     item.at = tokens.len();
+                    self.hold_place(&mut item, tokens);
                     items.push(item)
                 }
                 continue;
@@ -1901,6 +1929,15 @@ impl<'a> Saver<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The end of a field without a result, or the holder of a simple one, is
+    /// the token of that field.
+    fn hold_place(&self, item: &mut Item<'_>, tokens: &mut Vec<Token>) {
+        if let Some(run) = self.run_at(item).filter(|run| self.waiting.contains(run)) {
+            item.len = 1;
+            tokens.push(Token::EmptyField(run))
+        }
     }
 
     /// The number of the run that the text of an item is of, or is to be of
@@ -1949,7 +1986,8 @@ impl<'a> Saver<'a> {
                 Kind::Mark(Mark::Begin) => fields.push(i),
                 Kind::Mark(Mark::End) => {
                     if let Some(begin) = fields.pop() {
-                        if all_gone(items[begin].at, item.at) && !refilled(&items[begin..i]) {
+                        let to = item.at + item.len;
+                        if all_gone(items[begin].at, to) && !refilled(&items[begin..=i]) {
                             for (j, inner) in items.iter().enumerate().take(i + 1).skip(begin) {
                                 out[j] |= matches!(
                                     inner.kind,
@@ -1986,6 +2024,20 @@ impl<'a> Saver<'a> {
                 }
                 Kind::Mark(Mark::Graphic(id)) => {
                     out[i] = !self.live_graphics.contains(&id);
+                }
+                Kind::Holder if item.len > 0 => {
+                    // The place of a result goes with it, and all the simple
+                    // field with that.
+                    if removed[item.at] && !refilled(&items[i..=i]) {
+                        out[i] = true;
+                        let within = |j: &usize| {
+                            let field = item.path.last();
+                            field.is_some_and(|w| items[*j].path.contains(w))
+                        };
+                        for j in (0..i).rev().take_while(within) {
+                            out[j] |= matches!(items[j].kind, Kind::Mark(Mark::Hint))
+                        }
+                    }
                 }
                 Kind::Holder => {
                     // It goes only with its paragraph.
@@ -2101,24 +2153,30 @@ impl<'a> Saver<'a> {
         ids: &[u32],
     ) -> Result<(Vec<Vec<Out>>, Vec<Out>)> {
         let matched = {
-            // The sign each token stands for, if it is one.
-            let mut signs = vec![None; old.len()];
+            // The format of each token of text: it says what sign the token
+            // stands for, if any, and whether it is of a result.
+            let mut formats: Vec<Option<&Format>> = vec![None; old.len()];
             for item in items.iter().filter(|i| matches!(i.kind, Kind::Text)) {
-                if let Some(sign) = &self.trace.leaves[item.leaf].format.symbol {
-                    signs[item.at..item.at + item.len].fill(Some(&**sign))
-                }
+                let format = &self.trace.leaves[item.leaf].format;
+                formats[item.at..item.at + item.len].fill(Some(format))
             }
             let mut numbers = HashMap::new();
             let old: Vec<_> = old
                 .iter()
-                .zip(signs)
-                .map(|(t, sign)| by_sign(*t, sign, &mut numbers))
+                .zip(formats)
+                .map(|(t, format)| match format {
+                    Some(f) => by_field(by_sign(*t, f.symbol.as_deref(), &mut numbers), f),
+                    None => *t,
+                })
                 .collect();
             let new: Vec<_> = new
                 .iter()
-                .map(|t| NewToken {
-                    token: by_sign(t.token, t.format.symbol.as_deref(), &mut numbers),
-                    ..*t
+                .map(|t| {
+                    let token = by_sign(t.token, t.format.symbol.as_deref(), &mut numbers);
+                    NewToken {
+                        token: by_field(token, t.format),
+                        ..*t
+                    }
                 })
                 .collect();
             align(&old, &new)
@@ -2388,6 +2446,8 @@ impl<'a> Saver<'a> {
             }
             match new[k].token {
                 Token::End(_) => state.end(),
+                // Its marks were kept with those before this place.
+                Token::EmptyField(_) => (),
                 _ => state.matched(self, &new[k], item_of[to], to - items[item_of[to]].at)?,
             }
             at = to + 1;
@@ -3150,7 +3210,7 @@ impl<'a> Placing<'_, 'a> {
                 )
             }),
             item: Some(i),
-            count: 0,
+            count: item.len,
             text: false,
             xml: if holder {
                 String::new()
@@ -3318,6 +3378,8 @@ impl<'a> Placing<'_, 'a> {
                 '\u{fffc}'
             }
             Token::Object(_) => return Err("this edit would damage an object in the text"),
+            // It came from elsewhere, so it is written anew below.
+            Token::EmptyField(_) => '\u{fffc}',
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
             // Written below by its font and code.
@@ -3439,6 +3501,9 @@ impl<'a> Placing<'_, 'a> {
                 (false, format!(r#"<w:footnoteReference w:id="{id}"/>"#))
             }
             _ if new.field.is_some() => (false, cached_field(new.format, new.field)),
+            _ if matches!(new.token, Token::EmptyField(_)) => {
+                (false, cached_field(new.format, Some("")))
+            }
             _ if matches!(new.token, Token::Object(_)) => {
                 let picture = new.picture.ok_or("invalid selection")?;
                 (false, saver.new_drawing(picture)?)
@@ -4335,6 +4400,11 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             })
             .flat_map(|p| &p.runs)
             .filter_map(|r| Some((r.format.object, r.picture.as_ref()?)))
+            .collect(),
+        waiting: links::paragraphs(&read)
+            .flat_map(|(_, p)| &p.runs)
+            .filter(|r| waits(r))
+            .map(|r| r.format.run)
             .collect(),
         media: vec![],
         drawing: 0,
