@@ -4348,8 +4348,10 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
     let parts = unpack(&origin.0)?;
     let path = main_part(&parts)?.unwrap_or_else(|| "word/document.xml".to_owned());
     let data = parts.get(&path).ok_or("missing document")?;
-    let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
-    let tree = xml(data)?;
+    let source = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
+    let (marked, said) = scholar::Said::of(source)?;
+    let raw: &str = &marked;
+    let tree = xml(raw.as_bytes())?;
     let root = tree.root_element();
     let namespace = root
         .tag_name()
@@ -4562,7 +4564,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         ..
     } = saver;
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let main = scholar::answered(raw, splice(raw, outermost(edits)))?;
+    let main = splice(raw, outermost(edits));
+    let main = said.settle(main, &parts, &mut changed)?;
     if main.len() > MAX_XML_ENTRY_BYTES {
         return Err("serialized document.xml exceeds reader 24 MiB part limit");
     }
@@ -4579,7 +4582,6 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }
-    scholar::rebound(raw, &main, &parts, &mut changed)?;
     let main = bookmarks::sync(main, Some((&read, &tree)), doc)?;
     changed.insert(path.clone(), main.into_bytes());
     let existing = parts

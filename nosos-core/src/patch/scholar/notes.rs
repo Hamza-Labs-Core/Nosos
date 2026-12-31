@@ -527,14 +527,15 @@ impl EditSession {
         self.research(|pkg| {
             let number = id.strip_prefix("end:");
             let kind = tag(number.is_some());
-            let (raw, _) = existing(pkg, kind)?;
+            let (source, _) = existing(pkg, kind)?;
+            let (raw, said) = Said::of(&source)?;
             let tree = xml(raw.as_bytes())?;
             let mut notes = tree.root_element().children();
             let note = notes
                 .find(|n| name(*n) == kind && attribute(*n, "id") == number.unwrap_or(id))
                 .ok_or(BAD)?;
             let next = checked(&raw, rewritten(note, old, new)?)?;
-            rebound(&raw, &next, pkg.parts, &mut pkg.changed)?;
+            let next = said.settle(next, pkg.parts, &mut pkg.changed)?;
             pkg.word_part(&format!("{kind}s"), next)
         })
     }

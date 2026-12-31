@@ -1665,9 +1665,10 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     let empty = format!(
         r#"<w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>{side}</w:pPr><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:pPr>{side}</w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"#
     );
-    let raw = parts
+    let source = parts
         .get(part)
         .map_or(Ok(empty), |data| with_prefix(data))?;
+    let (raw, said) = scholar::Said::of(&source)?;
     let tree = xml(raw.as_bytes())?;
     // The document as the package has it, when it takes a closer look.
     let mut before = None;
@@ -1757,7 +1758,7 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     );
     let updated = splice(&raw, edits);
     let updated = append(updated.as_bytes(), &additions.replace("{}", "&#123;&#125;"))?;
-    scholar::rebound(&raw, &updated, &parts, &mut changed)?;
+    let updated = said.settle(updated, &parts, &mut changed)?;
     changed.insert(part.into(), updated.into_bytes());
     if !parts.contains_key(part) {
         let rel = part_rels(&path);

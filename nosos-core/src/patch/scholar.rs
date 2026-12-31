@@ -24,7 +24,7 @@ mod fields;
 pub(crate) mod math;
 mod notes;
 pub use bibliography::{bibtex, CitationStyle, Source, SourceKind};
-pub(crate) use content::{answered, rebound};
+pub(crate) use content::Said;
 pub use content::{ContentControl, ContentKind};
 pub use fields::Listing;
 pub use math::{equation_preview, equation_xml};

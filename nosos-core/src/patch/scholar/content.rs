@@ -4,7 +4,7 @@
 //! form (a box to tick, a list, a date) are in [`crate::controls`]; their
 //! settings can be changed here too.
 use super::*;
-use std::{fmt::Write as _, hash::Hash};
+use std::{borrow::Cow, fmt::Write as _};
 
 const BAD: &str = "invalid content control";
 const LOCKED: &str = "the content control is locked";
@@ -572,143 +572,130 @@ fn undated(settings: &str) -> String {
         .map_or(value, |e| value + 1 + e + 1);
     format!("{}{}", &settings[..start], &settings[end..])
 }
-/// The number of a control. Copies of a control can have the same one.
-fn number<'a>(control: Node<'a>) -> &'a str {
-    setting(control, "id").map_or("", |id| attribute(id, "val"))
+/// The mark of a control whose text only says what to write there.
+const PROMPT: &str = "showingPlcHdr";
+/// What says which data of the file a control shows.
+const BINDING: &str = "dataBinding";
+/// More controls than this are not told apart.
+const MOST: usize = 1_000_000;
+
+/// Another name for an element, in its start tag and in its end tag.
+fn renamed(n: Node<'_>, to: &str) -> Edits {
+    let (raw, own, start) = (contents(n), name(n), n.range().start);
+    let end = raw.rfind(own).filter(|_| !raw.ends_with("/>"));
+    let places = raw.find(own).into_iter().chain(end);
+    places
+        .map(|at| (start + at..start + at + own.len(), to.to_owned()))
+        .collect()
 }
-/// What was in each of the `new` controls before. The first one with a key is
-/// the first one that had it, and so on. When there are more or fewer of them
-/// now, nobody can say which is which, and it can be any of the `old` ones.
-fn earlier<'t, K: Copy + Eq + Hash, T>(old: &'t HashMap<K, Vec<T>>, new: &[K]) -> Vec<&'t [T]> {
-    let mut count: HashMap<K, usize> = HashMap::new();
-    for key in new {
-        *count.entry(*key).or_default() += 1;
-    }
-    let mut seen: HashMap<K, usize> = HashMap::new();
-    let mut was = vec![];
-    for key in new {
-        let next = seen.entry(*key).or_default();
-        let at = *next;
-        *next += 1;
-        let all = old.get(key).map_or(&[][..], |all| &all[..]);
-        was.push(if all.len() == count[key] {
-            &all[at..=at]
-        } else {
-            all
-        });
-    }
-    was
-}
-/// What tells one control from another. Not every one has a number: then it is
-/// what it is bound to, its tag and its title.
-fn identity<'a>(control: Node<'a>) -> [&'a str; 4] {
-    let own = |key| setting(control, key).map_or("", contents);
-    let number = number(control);
-    if number.is_empty() {
-        ["", own("dataBinding"), own("tag"), own("alias")]
-    } else {
-        [number, "", "", ""]
-    }
-}
-/// The marks of the controls whose text is another one now.
-fn no_longer_prompts(before: &str, after: &str) -> Result<Edits> {
-    let old = xml(before.as_bytes())?;
-    let new = xml(after.as_bytes())?;
-    let mut prompts: HashMap<[&str; 4], Vec<Option<String>>> = HashMap::new();
-    for control in old.descendants().filter(|n| name(*n) == "sdt") {
-        let prompt = prompting(control).then(|| text(control));
-        prompts.entry(identity(control)).or_default().push(prompt);
-    }
-    let controls = new.descendants().filter(|n| name(*n) == "sdt");
-    let controls: Vec<Node<'_>> = controls.collect();
-    let keys: Vec<[&str; 4]> = controls.iter().map(|n| identity(*n)).collect();
-    let answered = controls
-        .iter()
-        .zip(earlier(&prompts, &keys))
-        .filter(|(n, was)| was.iter().any(Option::is_some) && !was.contains(&Some(text(**n))))
-        .filter_map(|(n, _)| Some((setting(*n, "showingPlcHdr")?.range(), String::new())))
-        .collect();
-    Ok(answered)
-}
-/// Text typed over what a control said to write is text of the document: the
-/// control no longer says that it only shows a prompt.
-pub(crate) fn answered(before: &str, after: String) -> Result<String> {
-    const FLAG: &str = "showingPlcHdr";
-    if before == after || !before.contains(FLAG) || !after.contains(FLAG) {
-        return Ok(after);
-    }
-    let gone = no_longer_prompts(before, &after)?;
-    if gone.is_empty() {
-        return Ok(after);
-    }
-    tracing::debug!(
-        count = gone.len(),
-        "prompts of content controls were answered"
-    );
-    checked(&after, gone)
-}
-/// What tells one bound control from another: its number and what it is bound
-/// to. Copies can have one number and be bound to other data.
-type Bound<'a> = (&'a str, &'a str);
-/// The plain text controls that are bound to data of the file, each with its
-/// binding.
-fn bound<'a>(root: Node<'a>) -> impl Iterator<Item = (Bound<'a>, Node<'a>, Node<'a>)> {
-    let all = root.descendants().filter(|n| name(*n) == "sdt");
-    all.filter_map(|n| {
-        let binding = setting(n, "dataBinding")?;
-        let typed = kind(n) == ContentKind::Plain || setting(n, "comboBox").is_some();
-        typed.then(|| ((number(n), contents(binding)), binding, n))
-    })
-}
-/// Text typed into a control that is bound to data of the file goes there too:
-/// Word shows that data, and not what the control has in it.
-pub(crate) fn rebound(
-    before: &str,
-    after: &str,
-    parts: &Parts,
-    changed: &mut Changes,
-) -> Result<()> {
-    if before == after || !before.contains("dataBinding") {
-        return Ok(());
-    }
-    let old = xml(before.as_bytes())?;
-    let new = xml(after.as_bytes())?;
-    let mut texts: HashMap<Bound<'_>, Vec<String>> = HashMap::new();
-    for (key, _, control) in bound(old.root_element()) {
-        texts.entry(key).or_default().push(text(control));
-    }
-    let controls: Vec<_> = bound(new.root_element()).collect();
-    let keys: Vec<Bound<'_>> = controls.iter().map(|(key, _, _)| *key).collect();
-    let (mut written, mut unknown) = (0, 0);
-    for ((_, binding, control), was) in controls.into_iter().zip(earlier(&texts, &keys)) {
-        let now = text(control);
-        // One that was not there before came with its data.
-        if prompting(control) || was.is_empty() || was.contains(&now) {
-            continue;
+
+/// What the controls of a part said before it was edited: those that show a
+/// prompt, and those of text that are bound to data of the file.
+pub(crate) struct Said(Vec<String>);
+
+impl Said {
+    /// Number these controls in the names of their marks. A control takes its
+    /// number along wherever it is moved or sorted to, so nobody has to guess
+    /// later which one it was: not every control has an id, and copies can have
+    /// the same one. The names are as long as before, so every place in `raw`
+    /// is still the same.
+    pub(crate) fn of(raw: &str) -> Result<(Cow<'_, str>, Self)> {
+        let mut said = vec![];
+        if !raw.contains(PROMPT) && !raw.contains(BINDING) {
+            return Ok((raw.into(), Self(said)));
         }
-        // A list that takes other text too has a value for each of its own.
-        let items = setting(control, "comboBox").into_iter();
-        let item = items
-            .flat_map(|list| list.children())
-            .find(|item| attribute(*item, "displayText") == now);
-        let value = item
-            .map(|item| attribute(item, "value"))
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&now);
-        // Data that is not in the file cannot say something else than the text.
-        // With data that is there and cannot be written, nothing is saved.
-        match crate::controls::write_back(parts, binding, value, changed) {
-            Ok(true) => written += 1,
-            Ok(false) => unknown += 1,
-            Err(_) => return Err("the data of the content control cannot be written"),
+        let tree = xml(raw.as_bytes())?;
+        let mut edits = vec![];
+        for control in tree.descendants().filter(|n| name(*n) == "sdt").take(MOST) {
+            let prompt = setting(control, PROMPT).filter(|_| prompting(control));
+            let typed = kind(control) == ContentKind::Plain;
+            let typed = typed || setting(control, "comboBox").is_some();
+            let binding = setting(control, BINDING).filter(|_| typed);
+            if prompt.is_none() && binding.is_none() {
+                continue;
+            }
+            let i = said.len();
+            if let Some(mark) = prompt {
+                edits.extend(renamed(mark, &format!("prompt{i:07}")));
+            }
+            if let Some(mark) = binding {
+                edits.extend(renamed(mark, &format!("bound{i:06}")));
+            }
+            said.push(text(control));
         }
+        Ok((checked(raw, edits)?.into(), Self(said)))
     }
-    tracing::debug!(
-        written,
-        unknown,
-        "text of bound controls went to their data"
-    );
-    Ok(())
+
+    /// Take the numbers away again after the edit. Text typed over what a
+    /// control said to write is text of the document: the control no longer
+    /// says that it only shows a prompt. Text typed into a control that is
+    /// bound to data of the file goes there too: Word shows that data, and not
+    /// what the control has in it.
+    pub(crate) fn settle(
+        self,
+        after: String,
+        parts: &Parts,
+        changed: &mut Changes,
+    ) -> Result<String> {
+        if self.0.is_empty() {
+            return Ok(after);
+        }
+        let tree = xml(after.as_bytes())?;
+        let mut edits = vec![];
+        let (mut answered, mut written, mut unknown) = (0, 0, 0);
+        for control in tree.descendants().filter(|n| name(*n) == "sdt") {
+            let marked = |kind: &str| {
+                find(control, "sdtPr")?.children().find_map(|n| {
+                    let i: usize = name(n).strip_prefix(kind)?.parse().ok()?;
+                    Some((n, self.0.get(i)?))
+                })
+            };
+            let (prompt, binding) = (marked("prompt"), marked("bound"));
+            if prompt.is_none() && binding.is_none() {
+                continue;
+            }
+            let now = text(control);
+            if let Some((mark, was)) = prompt {
+                if *was == now {
+                    edits.extend(renamed(mark, PROMPT));
+                } else {
+                    answered += 1;
+                    edits.push((mark.range(), String::new()));
+                }
+            }
+            let Some((binding, was)) = binding else {
+                continue;
+            };
+            edits.extend(renamed(binding, BINDING));
+            if *was == now {
+                continue;
+            }
+            // A list that takes other text too has a value for each of its own.
+            let items = setting(control, "comboBox").into_iter();
+            let item = items
+                .flat_map(|list| list.children())
+                .find(|item| attribute(*item, "displayText") == now);
+            let value = item
+                .map(|item| attribute(item, "value"))
+                .filter(|value| !value.is_empty())
+                .unwrap_or(&now);
+            // Data that is not in the file cannot say something else than the
+            // text. With data that is there and cannot be written, nothing is
+            // saved.
+            match crate::controls::write_back(parts, binding, value, changed) {
+                Ok(true) => written += 1,
+                Ok(false) => unknown += 1,
+                Err(_) => return Err("the data of the content control cannot be written"),
+            }
+        }
+        tracing::debug!(
+            answered,
+            written,
+            unknown,
+            "looked for text typed into content controls"
+        );
+        checked(&after, edits)
+    }
 }
 /// The items of a section that can get more of them, or fewer.
 fn repeated<'a>(root: Node<'a>, index: usize) -> Result<Vec<Node<'a>>> {
