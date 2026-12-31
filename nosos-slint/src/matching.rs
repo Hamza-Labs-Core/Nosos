@@ -608,6 +608,42 @@ mod tests {
     }
 
     #[test]
+    fn a_search_goes_on_beside_what_it_left_out() {
+        let at_desk = "👩\u{200d}💻";
+        let both = [Mode::Wildcards, Mode::Expression];
+        for (mode, two) in both.into_iter().zip(["??", ".."]) {
+            for before in [at_desk, "👍🏽", "x👍🏽", "ab\u{301}\u{302}"] {
+                let line = format!("{before}ab");
+                let query = read(two, mode, true);
+                let at = before.len();
+                assert_eq!(query.ranges(&line).last(), Some(&(at..at + 2)), "{line}");
+                assert_eq!(hits(&line, two, mode).last(), Some(&"ab"), "{line}");
+            }
+            // The first one has three characters, and no two of them are a letter.
+            let line = format!("{at_desk}ab");
+            assert_eq!(hits(&line, two, mode), ["ab"]);
+        }
+        let line = format!("{at_desk}abc");
+        assert_eq!(hits(&line, "...", Mode::Expression), [at_desk, "abc"]);
+        // The longest way ends inside a letter, and another one does not.
+        assert_eq!(hits("abe\u{301}", "abe?", Mode::Expression), ["ab"]);
+        assert_eq!(hits(at_desk, ".+?", Mode::Expression), [at_desk]);
+        // The groups are those of the match that was found.
+        let query = read("(.)(.)", Mode::Expression, true);
+        let line = format!("{at_desk}ab");
+        let at = at_desk.len();
+        assert_eq!(query.replacement(&line, at..at + 2, r"\2\1"), "ba");
+        // It is the same with whole words.
+        let whole = |words: &str, text: &str| {
+            let query = Query::read(words, Mode::Expression, false, true, Look::default());
+            query.unwrap().unwrap().ranges(text)
+        };
+        assert_eq!(whole("cat|cats", "scat cats"), one(5..9));
+        assert_eq!(whole("..", "abc de"), one(4..6));
+        assert_eq!(whole("a.b", "xa b a b"), one(5..8));
+    }
+
+    #[test]
     fn a_group_is_read_where_its_match_stands() {
         // By itself, this `foo` would be the first group and not the second.
         let foo = read("^(foo)|(foo)", Mode::Expression, false);

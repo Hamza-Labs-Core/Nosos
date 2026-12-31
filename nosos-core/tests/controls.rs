@@ -1402,6 +1402,110 @@ fn other_text_is_saved_beside_a_control_whose_data_cannot_be_written() {
     assert_eq!(data_of(&session), FORM);
 }
 
+/// Bound to data that it does not name.
+fn unnamed(path: &str) -> String {
+    format!(r#"<w:dataBinding w:prefixMappings="xmlns:t='urn:test'" w:xpath="{path}"/><w:text/>"#)
+}
+/// This file with a part more.
+fn beside(base: &[u8], name: &str, data: &str) -> Vec<u8> {
+    let paths = names(base);
+    let mut parts: Vec<_> = paths.iter().map(|s| (s.as_str(), part(base, s))).collect();
+    parts.push((name, data.into()));
+    zip(&parts)
+}
+
+#[test]
+fn text_is_held_when_nobody_can_say_which_data_it_shows() {
+    let file = |path: &str| {
+        let own = control(&unnamed(path), &run("held"));
+        package(&format!("<w:p>{own}</w:p>"), None, false)
+    };
+    const ITEM: &str = "customXml/item2.xml";
+    for path in [
+        "/t:form[1]/t:answer[last()]",
+        "/t:form[1]/t:answer[position()=1]",
+        "//t:answer",
+        "/t:form[1]/*",
+        "/t:form[1]/t:answer[1]/text()",
+        "/t:form[1]/child::t:answer",
+        "/*[local-name()='form'][1]/t:answer[1]",
+        "/t:form[1]/t:answer[1]|/t:form[1]/@note",
+        "/t:form[1]/u:answer[1]",
+        // What is not there does not hide what cannot be read after it.
+        "/t:form[1]/t:gone[1]/t:answer[last()]",
+        // One with elements in it.
+        "/t:form[1]",
+        "",
+    ] {
+        let mut session = with_part(&file(path), FORM.into());
+        assert_held(&mut session, 0, path);
+        assert_eq!(data_of(&session), FORM, "{path}");
+        // Data without properties is data too.
+        let mut session = EditSession::open(&beside(&file(path), ITEM, FORM)).unwrap();
+        assert_held(&mut session, 0, path);
+        // Without any data in the file there is only the text.
+        let mut session = EditSession::open(&file(path)).unwrap();
+        session
+            .insert_text(DocPos::new(0, 2), "x", None, false)
+            .unwrap();
+        let saved = write_docx(session.document()).unwrap();
+        let again = EditSession::open(&saved).unwrap();
+        assert_eq!(again.full_text(), "hexld", "{path}");
+    }
+    // The path leads into both of them.
+    let answer = "/t:form[1]/t:answer[1]";
+    let mut session = with_part(&beside(&file(answer), ITEM, FORM), FORM.into());
+    assert_held(&mut session, 0, "two parts");
+    // It leads into one of them, or into none.
+    const OTHER: &str = r#"<other xmlns="urn:other">kept</other>"#;
+    for (path, now) in [
+        (answer, "<answer>hexld</answer>"),
+        ("/t:form[1]/t:gone[1]", "<answer>held</answer>"),
+        ("/t:gone[1]/@note", "<answer>held</answer>"),
+    ] {
+        let mut session = with_part(&beside(&file(path), ITEM, OTHER), FORM.into());
+        session
+            .insert_text(DocPos::new(0, 2), "x", None, false)
+            .unwrap();
+        let data = data_of(&session);
+        assert!(data.contains(now), "{path}: {data}");
+        let saved = write_docx(session.document()).unwrap();
+        assert_eq!(part(&saved, ITEM), OTHER, "{path}");
+        assert_eq!(EditSession::open(&saved).unwrap().full_text(), "hexld");
+    }
+}
+
+#[test]
+fn copies_with_one_number_go_to_their_own_data() {
+    let data = |note: &str, answer: &str| {
+        format!(r#"<form xmlns="urn:test" note="{note}"><answer>{answer}</answer></form>"#)
+    };
+    let (note, answer) = ("/t:form[1]/@note", "/t:form[1]/t:answer[1]");
+    let file = |second: &str| {
+        let own = |path: &str, text: &str| {
+            let settings = bound_to("{ABC}", path) + "<w:text/>";
+            format!("<w:p>{}</w:p>", control(&settings, &run(text)))
+        };
+        let body = own(note, "one") + &own(second, "two");
+        with_part(&package(&body, None, false), data("one", "two"))
+    };
+    let whole = |block: usize| DocRange::new(DocPos::new(block, 0), DocPos::new(block, 3));
+    // Each one gets what the other one said.
+    let mut session = file(answer);
+    session.replace_selection(whole(0), "two", None).unwrap();
+    assert_eq!(data_of(&session), data("two", "two"));
+    session.replace_selection(whole(1), "one", None).unwrap();
+    assert_eq!(data_of(&session), data("two", "one"));
+    assert!(session.undo() && session.undo());
+    assert_eq!(data_of(&session), data("one", "two"));
+    session.replace_selection(whole(1), "one", None).unwrap();
+    assert_eq!(data_of(&session), data("one", "one"));
+    // The same for two of the same data that did not say the same.
+    let mut session = file(note);
+    session.replace_selection(whole(0), "two", None).unwrap();
+    assert_eq!(data_of(&session), data("two", "two"));
+}
+
 #[test]
 fn a_bound_choice_is_picked_and_not_typed_over() {
     let list = r#"<w:dropDownList><w:listItem w:displayText="held" w:value="H"/><w:listItem w:displayText="No" w:value="N"/></w:dropDownList>"#;

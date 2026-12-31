@@ -289,6 +289,30 @@ fn an_item_with_a_lock_in_it_is_not_removed() {
 }
 
 #[test]
+fn copies_with_one_number_keep_their_own_prompts() {
+    let own = |text: &str| {
+        format!(
+            r#"<w:p><w:sdt><w:sdtPr><w:id w:val="5"/><w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>{text}</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+        )
+    };
+    let body = own("Your name") + &own("Your city") + "<w:p/>";
+    let mut edit = EditSession::open(&rich::docx(&body, &[])).unwrap();
+    let whole = |block: usize| DocRange::new(DocPos::new(block, 0), DocPos::new(block, 9));
+    let prompts = |edit: &EditSession| {
+        let all = all(&reopened(edit));
+        all.iter().map(|c| c.prompt).collect::<Vec<_>>()
+    };
+    edit.insert_text(DocPos::new(2, 0), "x", None, false)
+        .unwrap();
+    assert_eq!(prompts(&edit), [true, true]);
+    // What the other one asks for is an answer here.
+    edit.replace_selection(whole(0), "Your city", None).unwrap();
+    assert_eq!(prompts(&edit), [false, true]);
+    edit.replace_selection(whole(1), "Cairo", None).unwrap();
+    assert_eq!(prompts(&edit), [false, false]);
+}
+
+#[test]
 fn a_picture_control_starts_blank_and_takes_an_image() {
     let mut edit = EditSession::new_blank(false);
     edit.insert_content(at(0), &new(ContentKind::Picture, ""), None)
