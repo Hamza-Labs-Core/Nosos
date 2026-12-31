@@ -982,3 +982,191 @@ fn a_copy_of_a_field_without_a_result_is_saved() {
         updated_both_ways(edit, &["a2b", "ca2b"], &["2", "2"], &empty);
     }
 }
+
+/// Two fields with the same instruction side by side in one content control are
+/// two fields: each gets its own result, in one step.
+#[test]
+fn equal_simple_fields_in_one_control_are_updated_each() {
+    let two = |code: &str, content: &str| {
+        let field = match content {
+            "" => format!(r#"<w:fldSimple w:instr="{code}"/>"#),
+            _ => simple_field(code, content),
+        };
+        paragraph(run("a") + &controlled(&field.repeat(2)) + &run("b"))
+    };
+    let pages = format!("{NEXT}{PLACE}");
+    let there = r"PAGEREF There \h";
+    for (code, rest, lines, results) in [
+        ("SEQ Figure", "", vec!["a12b"], ["1", "2"]),
+        (there, pages.as_str(), vec!["a22b", "place"], ["2", "2"]),
+    ] {
+        for stored in ["", "9"] {
+            let name = format!("{code} {stored}");
+            let bytes = file(&(two(code, &text_run(stored)) + rest));
+            let mut edit = EditSession::open(&bytes).unwrap();
+            let before = all_text(&edit);
+            let first = format!("a{stored}{stored}b");
+            assert_eq!(before[0], first, "{name}");
+            edit.update_fields(part(0, first.len()), "", false).unwrap();
+            assert_eq!(all_text(&edit), lines, "{name}");
+            let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+            assert_eq!(all_text(&again), lines, "saved {name}");
+            // Both of them go back at once.
+            assert!(edit.undo(), "{name}");
+            assert_eq!(all_text(&edit), before, "{name}");
+            assert!(!edit.undo(), "{name}");
+            updated_both_ways(edit, &lines, &results, &name);
+        }
+    }
+    // The pages that are only read have both numbers too.
+    let bytes = file(&(two(there, &run("9")) + &pages));
+    let pages = nosos_core::layout(&nosos_core::parse(&bytes).unwrap()).unwrap();
+    assert!(pages[0].text.contains("a22b"), "{}", pages[0].text);
+}
+
+/// A picture of one pixel, in a run.
+const PICTURE: &str = r#"<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="127000" cy="127000"/><wp:docPr id="1" name="Picture"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdPicture"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+/// A file with this text, and with the data of that picture.
+fn illustrated(body: &str) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44,
+        0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 5, 0, 1, 0xff, 0x89, 0x99,
+        0x3d, 0x1d, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let relation = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdPicture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>"#;
+    let mut parts: Vec<(String, Vec<u8>)> = vec![
+        ("word/_rels/document.xml.rels".into(), relation.into()),
+        ("word/media/image1.png".into(), PNG.to_vec()),
+    ];
+    let mut plain = zip::ZipArchive::new(Cursor::new(file(body))).unwrap();
+    for name in ["[Content_Types].xml", "_rels/.rels", "word/document.xml"] {
+        let mut text = String::new();
+        let mut part = plain.by_name(name).unwrap();
+        part.read_to_string(&mut text).unwrap();
+        let kind = r#"<Default Extension="png" ContentType="image/png"/></Types>"#;
+        parts.push((name.into(), text.replace("</Types>", kind).into()))
+    }
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, data) in parts {
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap()
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// What is beside a picture in a control, a link or a tracked insertion is
+/// saved once, and the picture stays.
+#[test]
+fn a_field_without_a_result_beside_a_picture_is_saved_once() {
+    let field = r#"<w:fldSimple w:instr="FILENAME"/>"#;
+    let link = |content: &str| format!(r#"<w:hyperlink w:anchor="There">{content}</w:hyperlink>"#);
+    let inserted = |content: &str| {
+        format!(r#"<w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">{content}</w:ins>"#)
+    };
+    // The text around the picture, which has none itself.
+    let text = |edit: &EditSession| edit.paragraph_text(0).unwrap().replace('\u{fffc}', "");
+    let once = |edit: &EditSession, step: &str| {
+        let xml = main_part(edit);
+        assert_eq!(xml.matches("<w:fldSimple").count(), 1, "{step}: {xml}");
+        assert_eq!(xml.matches("FILENAME").count(), 1, "{step}: {xml}");
+        assert_eq!(xml.matches("<w:drawing").count(), 1, "{step}: {xml}");
+        let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+        for edit in [edit, &again] {
+            let Block::Paragraph(p) = &edit.document().blocks[0] else {
+                panic!("a paragraph")
+            };
+            let pictures = p.runs.iter().filter_map(|r| r.picture.as_ref());
+            let shown: Vec<bool> = pictures.map(|p| p.data.is_some()).collect();
+            assert_eq!(shown, [true], "{step}: {xml}");
+        }
+        assert_eq!(text(&again), text(edit), "{step}: {xml}");
+        again
+    };
+    let word = run("w");
+    for (content, before, after) in [
+        (format!("{PICTURE}{field}"), "cab", "caxb"),
+        (format!("{field}{PICTURE}"), "cab", "caxb"),
+        (format!("{PICTURE}{word}{field}"), "cawb", "cawxb"),
+        (format!("{PICTURE}{field}{word}"), "cawb", "caxwb"),
+    ] {
+        for around in [controlled(&content), link(&content), inserted(&content)] {
+            let body = paragraph(run("a") + &around + &run("b"));
+            let bytes = illustrated(&body);
+            // An edit elsewhere in the paragraph.
+            let mut edit = EditSession::open(&bytes).unwrap();
+            edit.insert_text(DocPos::new(0, 0), "c", None, false)
+                .unwrap();
+            assert_eq!(text(&edit), before, "{around}");
+            let again = once(&edit, "edited");
+            for mut edit in [edit, again] {
+                let end = edit.paragraph_text(0).unwrap().len();
+                edit.update_fields(part(0, end), "x", false).unwrap();
+                assert_eq!(text(&edit), after, "{around}");
+                once(&edit, "updated");
+            }
+        }
+    }
+}
+
+/// A field without a result at the start of what a table is pasted over stays
+/// in front of the table.
+#[test]
+fn a_field_without_a_result_stays_before_a_pasted_table() {
+    let with_text = |text: &str| nosos_core::Paragraph {
+        runs: vec![nosos_core::Run {
+            text: text.into(),
+            format: Default::default(),
+            picture: None,
+        }],
+        ..Default::default()
+    };
+    let table = || {
+        Block::Table(vec![vec![nosos_core::Cell {
+            paragraphs: vec![with_text("cell")],
+            span: 1,
+            rows: 1,
+            ..Default::default()
+        }]])
+    };
+    // Nothing can be pasted as blocks into a paragraph with a simple field.
+    let fields = without_result(r#"IF 1 = 1 "2" "x""#);
+    for empty in fields.iter().filter(|f| f.contains("fldChar")) {
+        let open = |body: String| EditSession::open(&file(&paragraph(body))).unwrap();
+        let mut edit = open(empty.clone() + &run("abc"));
+        edit.paste_blocks(part(0, 1), vec![table()]).unwrap();
+        assert_eq!(all_text(&edit), ["", "cell", "bc"], "{empty}");
+        updated_both_ways(edit, &["2", "cell", "bc"], &["2"], empty);
+        // Beside text it stays there as before.
+        let mut edit = open(run("a") + empty + &run("bc"));
+        edit.paste_blocks(part(1, 2), vec![table()]).unwrap();
+        updated_both_ways(edit, &["a2", "cell", "c"], &["2"], empty);
+        // A pasted paragraph is joined to it, without an empty line.
+        let mut edit = open(empty.clone() + &run("abc"));
+        let text = Block::Paragraph(Box::new(with_text("new")));
+        edit.paste_blocks(part(0, 1), vec![text]).unwrap();
+        updated_both_ways(edit, &["2newbc"], &["2"], empty);
+        // The number of a pasted item stays in front of all of its text.
+        let mut edit = open(empty.clone() + &run("abc"));
+        let mut item = with_text("new");
+        item.format.list = "decimal".into();
+        let item = Block::Paragraph(Box::new(item));
+        edit.paste_blocks(part(0, 1), vec![item]).unwrap();
+        edit.update_fields(part(0, 9), "", false).unwrap();
+        let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+        for edit in [edit, again] {
+            let Block::Paragraph(p) = &edit.document().blocks[0] else {
+                panic!("a paragraph")
+            };
+            let marks: Vec<bool> = p.runs.iter().map(|r| r.format.generated_marker).collect();
+            assert!(
+                marks[0] && !marks[1..].contains(&true),
+                "{empty}: {marks:?}"
+            );
+            let own = p.runs[1..].iter().map(|r| r.text.as_str());
+            assert_eq!(own.collect::<String>(), "2newbc", "{empty}");
+        }
+    }
+}
