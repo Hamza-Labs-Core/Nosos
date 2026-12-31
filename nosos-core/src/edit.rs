@@ -3179,7 +3179,7 @@ impl EditSession {
             Vec::new()
         } else if let Some(para) = cell.paragraphs.first().filter(|p| {
             cell.paragraphs.len() == 1
-                && !p.runs.is_empty()
+                && p.runs.iter().any(|r| !r.text.is_empty())
                 && p.runs
                     .iter()
                     .all(|r| !r.format.generated_marker && r.picture.is_none())
@@ -4260,10 +4260,13 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
     for run in runs {
-        // An empty one can be all that is left of a deleted paragraph.
+        // An empty one can be all that is left of a deleted paragraph, or a
+        // field of the file that has no result yet.
         let joins = |c: &crate::review::Commented| c.joined.is_some();
+        let waits = run.format.field_code.is_some() && !run.format.stands_in;
         if run.text.is_empty()
             && run.picture.is_none()
+            && !waits
             && !run.format.commented.as_deref().is_some_and(joins)
         {
             continue;

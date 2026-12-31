@@ -54,6 +54,9 @@ impl EditSession {
                     continue;
                 }
                 let mut push = |text: &str, symbol: Option<Arc<Sign>>| {
+                    if text.is_empty() {
+                        return;
+                    }
                     let mut format = run.format.clone();
                     format.symbol = symbol;
                     runs.push(Run {
@@ -68,7 +71,7 @@ impl EditSession {
             }
             if from == 0 {
                 runs.push(run)
-            } else {
+            } else if from < run.text.len() {
                 runs.push(Run {
                     text: run.text[from..].to_owned(),
                     ..run

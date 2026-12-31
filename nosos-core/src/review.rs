@@ -184,7 +184,7 @@ impl Review {
             };
             let removed = whole(&found, Kind::Deletion);
             let inserted = whole(&found, Kind::Insertion);
-            if p.runs.is_empty() {
+            if p.runs.iter().all(|r| r.text.is_empty()) {
                 if let Some(info) = &para {
                     found.index(part, info, "¶");
                 }

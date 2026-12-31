@@ -31,6 +31,10 @@ struct Reshaped {
     /// The cells that a decision merged with the one above, by row and place
     /// among those that stay.
     merged: Vec<(usize, usize)>,
+    /// The merged cells that lost the one they began with, in the same way.
+    broken: HashSet<(usize, usize)>,
+    /// The columns as they were, if those of before are put back.
+    before_grid: Vec<String>,
 }
 
 /// Whether a change is of the row it stands in, not of text.
@@ -57,6 +61,90 @@ fn ways<'a>(merge: Node<'a>) -> [&'a str; 2] {
 fn merges(way: &str) -> bool {
     matches!(way, "cont" | "rest")
 }
+/// How a cell is merged once this is decided, as in [`ways`]. "open" where that
+/// stays to be decided.
+fn way<'a>(cell: Node<'a>, chosen: &impl Fn(Node<'a>) -> bool, accept: bool) -> &'a str {
+    let mut props = find(cell, "tcPr");
+    if let Some(merge) = props.and_then(|pr| find(pr, "cellMerge")) {
+        let ways = ways(merge);
+        if chosen(merge) && ways != [""; 2] {
+            return ways[usize::from(!accept)];
+        }
+        if !chosen(merge) && ways.into_iter().any(merges) {
+            return "open";
+        }
+    }
+    let change = props.and_then(|pr| find(pr, "tcPrChange"));
+    if let Some(change) = change.filter(|c| !accept && chosen(*c)) {
+        props = find(change, "tcPr")
+    }
+    match props.and_then(|pr| find(pr, "vMerge")) {
+        Some(merge) if attribute(merge, "val") == "restart" => "rest",
+        Some(_) => "cont",
+        None => "",
+    }
+}
+
+/// What became of the cell above, or of the first one it is merged with.
+#[derive(Clone, Copy, PartialEq)]
+enum Above {
+    Stays,
+    /// It goes, and is not said to be merged.
+    Gone,
+    /// The first of merged cells goes.
+    FirstGone,
+}
+
+/// The cells that go on from one that goes, by row and place among those that
+/// stay. They are not merged with what is above that one. `merged` are those
+/// that a decision merged with the one above.
+fn broken<'a>(
+    table: Node<'a>,
+    gone: &HashSet<usize>,
+    way: impl Fn(Node<'a>) -> &'a str,
+    merged: &[(usize, usize)],
+) -> HashSet<(usize, usize)> {
+    let goes = |n: Node<'a>| gone.contains(&n.range().start);
+    let mut out = HashSet::new();
+    // By the first column and the span.
+    let mut above: HashMap<(usize, usize), Above> = HashMap::new();
+    let mut rows = 0;
+    for row in own_parts(table, "tr") {
+        let mut next = HashMap::new();
+        let mut column = count(row, "trPr", "gridBefore");
+        let mut place = 0;
+        for cell in own_parts(row, "tc") {
+            let at = (column, span(cell));
+            column += at.1;
+            let was = above.get(&at).copied();
+            let way = way(cell);
+            if goes(row) || goes(cell) {
+                let now = match way {
+                    "rest" => Above::FirstGone,
+                    "cont" => was.unwrap_or(Above::Gone),
+                    _ => Above::Gone,
+                };
+                next.insert(at, now);
+                continue;
+            }
+            let own = (rows, place);
+            let lost = match was {
+                Some(Above::FirstGone) => true,
+                Some(Above::Gone) => !merged.contains(&own),
+                _ => false,
+            };
+            if way == "cont" && lost {
+                out.insert(own);
+            }
+            next.insert(at, Above::Stays);
+            place += 1
+        }
+        above = next;
+        rows += usize::from(!goes(row))
+    }
+    out
+}
+
 /// The properties of a cell with a mark of merged cells where the schema has
 /// it.
 fn put_merge(ns: &str, parts: &mut Vec<(&str, String)>, first: bool) {
@@ -189,6 +277,7 @@ pub(super) fn decide<'a>(
         let mut columns = vec![];
         let mut even = true;
         let mut restored = false;
+        let mut before_grid = vec![];
         let mut merged = vec![];
         let (mut widest, mut rows) = (0usize, 0usize);
         let grid = find(*table, "tblGrid");
@@ -238,6 +327,8 @@ pub(super) fn decide<'a>(
                 let own = &raw[grid.range()];
                 let text = format!("{}{old}{}", start_tag(own), end_tag(own));
                 out.edits.push((grid.range(), text));
+                let now = grid.children().filter(|c| name(*c) == "gridCol");
+                before_grid = now.map(|c| raw[c.range()].to_owned()).collect();
                 // The old columns are known, so none is to be found out.
                 columns.clear();
                 restored = true;
@@ -247,6 +338,8 @@ pub(super) fn decide<'a>(
         if reshaped {
             columns.sort_unstable();
             columns.dedup();
+            let broken = broken(*table, &gone, |cell| way(cell, &chosen, accept), &merged);
+            tracing::debug!(cells = broken.len(), "merges that lost their first cell");
             out.tables.push(Reshaped {
                 start: start(*table),
                 columns,
@@ -254,6 +347,8 @@ pub(super) fn decide<'a>(
                 widest,
                 restored,
                 merged,
+                broken,
+                before_grid,
             })
         }
     }
@@ -487,6 +582,7 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
             }
             for at in added.into_iter().take(missing) {
                 let width = wanted[at].map(column);
+                let width = width.or_else(|| known.before_grid.get(at).cloned());
                 kept.insert(at.min(kept.len()), width.unwrap_or_else(|| last.clone()))
             }
             let mut text = kept.concat();
@@ -514,11 +610,15 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
             };
             // Only cells over the same columns are merged with each other.
             let near = |i: usize| {
-                let mut cells = rows.get(i)?.cells.iter();
-                let same = cells.find(|c| c.1 == *column && span(c.0) == span(*cell));
-                Some(same?.0)
+                let mut cells = rows.get(i)?.cells.iter().enumerate();
+                let same = cells.find(|(_, c)| c.1 == *column && span(c.0) == span(*cell));
+                let (j, same) = same?;
+                Some(((i, j), same.0))
             };
+            // Nor does one go on from above the first cell that it lost.
             let above = i.checked_sub(1).and_then(near);
+            let above = above.filter(|_| !known.broken.contains(&(i, j)));
+            let above = above.map(|(_, cell)| cell);
             if above.and_then(merge).is_some() {
                 continue;
             }
@@ -535,7 +635,8 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
                 }
             }
             // What it went on from is gone.
-            let text = match near(i + 1).and_then(merge) {
+            let below = near(i + 1).filter(|(at, _)| !known.broken.contains(at));
+            let text = match below.and_then(|(_, cell)| merge(cell)) {
                 Some((_, false)) => merge_xml(ns, true),
                 _ => String::new(),
             };

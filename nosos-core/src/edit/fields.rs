@@ -95,6 +95,32 @@ pub(crate) fn tokens(code: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
+/// Whether Word shows the result of this field, and it can be worked out here.
+/// Marks of an index and the like show nothing.
+pub(crate) fn shows_a_result(code: &str) -> bool {
+    const SHOWN: [&str; 14] = [
+        "DATE",
+        "TIME",
+        "FILENAME",
+        "AUTHOR",
+        "TITLE",
+        "SUBJECT",
+        "KEYWORDS",
+        "COMMENTS",
+        "DOCPROPERTY",
+        "SEQ",
+        "REF",
+        "STYLEREF",
+        "PAGEREF",
+        "IF",
+    ];
+    let first = code.split_whitespace().next();
+    first.is_some_and(|key| SHOWN.iter().any(|k| key.eq_ignore_ascii_case(k)))
+}
+
+/// What a field with an empty result shows, so that it can still be selected.
+const NOTHING: &str = "\u{200b}";
+
 struct Context<'a> {
     doc: &'a Document,
     file: &'a str,
@@ -272,7 +298,7 @@ impl<'a> Context<'a> {
             return None;
         }
         Some(if result.is_empty() {
-            "\u{200b}".into()
+            NOTHING.into()
         } else {
             result
         })
@@ -361,7 +387,8 @@ fn updated(
             let Some(result) = ctx.evaluate(code) else {
                 continue;
             };
-            if !chosen || group.iter().any(|r| r.picture.is_some()) || ctx.previous == result {
+            let same = ctx.previous == result || ctx.previous.is_empty() && result == NOTHING;
+            if !chosen || group.iter().any(|r| r.picture.is_some()) || same {
                 continue;
             }
             size = size - (at - start) + result.len();

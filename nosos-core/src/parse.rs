@@ -1337,6 +1337,8 @@ struct Reader<'a> {
     fields: Vec<(String, bool, bool, u32)>,
     /// The number of the last complex field with a result.
     complex_field: u32,
+    /// The look of the last run in a simple field of the body.
+    simple_look: Option<Format>,
     open_bookmarks: HashMap<String, (String, u32)>,
     trace: Trace,
 }
@@ -1353,6 +1355,9 @@ pub(crate) struct Trace {
     /// XML owners represented by graphics, including explicit placeholders.
     /// Objects without a representation must always be copied verbatim.
     pub graphics: std::collections::HashSet<usize>,
+    /// Where each field without a result ends, or begins if it is a simple
+    /// one, with the number of the run that a result is to have.
+    pub empty_fields: HashMap<usize, u32>,
     /// Each body paragraph and table, with the blocks it became.
     pub units: Vec<TraceUnit>,
     /// The paragraph that ends each of the sections but the last.
@@ -1373,6 +1378,40 @@ pub(crate) struct TraceUnit {
     pub blocks: Range<usize>,
 }
 impl<'a> Reader<'a> {
+    /// A run without text for a field of the body that shows nothing yet, so
+    /// that it is there to be updated. `n` ends the field, or is a simple one.
+    fn empty_field(
+        &mut self,
+        n: Node<'_>,
+        code: &str,
+        mut f: Format,
+        p: &mut Paragraph,
+    ) -> Result<()> {
+        // What is in the instruction of another field is not shown.
+        let shown = self.fields.iter().all(|field| field.1);
+        if !(self.main && self.word && shown)
+            || f.object != 0
+            || f.change == Some(Change::Deletion)
+            || !crate::edit::fields::shows_a_result(code)
+        {
+            return Ok(());
+        }
+        self.charge(64 + code.len())?;
+        self.run += 1;
+        f.run = self.run;
+        f.field_code = Some(code.trim().into());
+        f.reference = None;
+        if self.record_trace {
+            self.trace.runs.push(f.clone());
+            self.trace.empty_fields.insert(n.range().start, f.run);
+        }
+        p.runs.push(Run {
+            text: String::new(),
+            format: f,
+            picture: None,
+        });
+        Ok(())
+    }
     fn charge(&mut self, n: usize) -> Result<()> {
         self.work += n;
         if self.work > MOST_WORK {
@@ -2121,8 +2160,21 @@ impl<'a> Reader<'a> {
                             }
                         }
                         "end" => {
-                            if let Some((instr, _, false, _)) = self.fields.pop() {
-                                if let Some(kind) = page_field_kind(&instr) {
+                            if let Some((instr, _, emitted, number)) = self.fields.pop() {
+                                let kind = page_field_kind(&instr);
+                                // What is in a result has its number, or that
+                                // of a field in it, which is higher.
+                                let last = p.runs.last().map(|r| r.format.complex_field);
+                                if kind.is_none() && (number == 0 || last < Some(number)) {
+                                    let mut rf = f.clone();
+                                    rf.complex_field = number;
+                                    if number == 0 {
+                                        self.complex_field += 1;
+                                        rf.complex_field = self.complex_field
+                                    }
+                                    self.empty_field(n, &instr, rf, p)?
+                                }
+                                if let Some(kind) = kind.filter(|_| !emitted) {
                                     let mut rf = f.clone();
                                     rf.field = Some(kind);
                                     p.runs.push(Run {
@@ -2163,6 +2215,9 @@ impl<'a> Reader<'a> {
                     }
                     if self.main && self.record_trace {
                         self.trace.runs.push(f.clone())
+                    }
+                    if self.main && f.simple_field != 0 {
+                        self.simple_look = Some(f.clone())
                     }
                 }
                 "change-start" => {
@@ -2613,6 +2668,21 @@ impl<'a> Reader<'a> {
                                 format: f,
                                 picture: None,
                             });
+                        }
+                        return Ok(());
+                    }
+                    if let Some(code) = f.field_code.clone().filter(|_| tag(n) == "fldSimple") {
+                        let start = p.runs.len();
+                        self.simple_look = None;
+                        for c in n.children() {
+                            self.inline(c, &f, p)?
+                        }
+                        if p.runs.len() == start {
+                            // The result is to look like the run in it.
+                            let mut look = self.simple_look.take().unwrap_or(f);
+                            let mut around = self.fields.iter().rev().map(|field| field.3);
+                            look.complex_field = around.find(|n| *n != 0).unwrap_or(0);
+                            self.empty_field(n, &code, look, p)?
                         }
                         return Ok(());
                     }
@@ -4522,21 +4592,23 @@ impl<'a> Reader<'a> {
                     let mut p = self.paragraph(x)?;
                     let number = p.format.source;
                     let runs = std::mem::take(&mut p.runs);
+                    // A field without a result does not make a line of its own.
+                    let shows = |runs: &[Run]| runs.iter().any(|r| !r.text.is_empty());
                     for r in runs {
                         if r.text == "\u{c}" {
-                            if !p.runs.is_empty() {
+                            if shows(&p.runs) {
                                 let mut head = p.clone();
                                 head.format.mark_revision = None;
-                                self.doc.blocks.push(Block::Paragraph(Box::new(head)));
-                                p.runs.clear()
+                                self.doc.blocks.push(Block::Paragraph(Box::new(head)))
                             }
+                            p.runs.clear();
                             self.doc.blocks.push(Block::Break)
                         } else {
                             p.runs.push(r)
                         }
                     }
                     // Nothing after its own page break: the break ends it.
-                    if !p.runs.is_empty() || self.doc.blocks.len() == before {
+                    if shows(&p.runs) || self.doc.blocks.len() == before {
                         self.doc.blocks.push(Block::Paragraph(Box::new(p)))
                     }
                     if self.record_trace {

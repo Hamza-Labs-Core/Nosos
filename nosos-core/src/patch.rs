@@ -414,7 +414,8 @@ enum Kind {
     Object,
     /// Not text: kept where it is.
     Mark(Mark),
-    /// Keeps a content control in place once its text is gone.
+    /// Keeps a content control in place once its text is gone, or a simple
+    /// field that has none.
     Holder,
 }
 struct Item<'a> {
@@ -910,7 +911,16 @@ fn align_closely(
     new_at: usize,
     all: &mut [Option<usize>],
 ) -> bool {
-    align_by(old, new, old_at, new_at, all, |a, b| *a == b.token)
+    // The new result of a field is written in one piece, even where it has a
+    // letter of the old one. A field that is an object stays that object.
+    let result = |t: &NewToken<'_>| {
+        t.format.stands_in
+            && (t.format.complex_field != 0 || t.format.simple_field != 0)
+            && matches!(t.token, Token::Char(..) | Token::Sign(..))
+    };
+    align_by(old, new, old_at, new_at, all, |a, b| {
+        *a == b.token && !result(b)
+    })
 }
 
 /// Bounded Myers alignment shared by package patches and document review.
@@ -1807,7 +1817,10 @@ impl<'a> Saver<'a> {
                 items.push(item);
                 continue;
             }
-            if from < to || n.descendants().any(|d| name(d) == "r" && self.is_main(d)) {
+            // A simple field without a result is a place for one.
+            let empty = self.trace.empty_fields.contains_key(&range.start);
+            let run_in = |d: &Node<'_>| name(*d) == "r" && self.is_main(*d);
+            if from < to || empty || n.descendants().any(|d| run_in(&d)) {
                 let raw = self.slice(n);
                 let content = if tag == "sdt" {
                     find(n, "sdtContent")
@@ -1818,13 +1831,19 @@ impl<'a> Saver<'a> {
                 // The content starts after the start tag of its own element.
                 let inner = content.range();
                 let body = inner.start + element_head(&self.raw[inner.clone()]);
-                let end = self.raw[..inner.end]
-                    .rfind("</")
-                    .filter(|e| *e >= body)
-                    .ok_or("the document uses markup that cannot be edited safely")?;
+                let close = if empty && body == inner.end {
+                    // It has no end tag of its own.
+                    end_tag(raw)
+                } else {
+                    let end = self.raw[..inner.end]
+                        .rfind("</")
+                        .filter(|e| *e >= body)
+                        .ok_or("the document uses markup that cannot be edited safely")?;
+                    self.raw[end..range.end].to_owned()
+                };
                 wrappers.push(Wrapper {
                     open: &self.raw[range.start..body],
-                    close: self.raw[end..range.end].to_owned(),
+                    close,
                     tag,
                     link: (tag == "hyperlink")
                         .then(|| {
@@ -1849,7 +1868,12 @@ impl<'a> Saver<'a> {
                     tokens,
                     wrappers,
                 )?;
-                if tag == "sdt" {
+                if tag == "sdt" || empty {
+                    if empty {
+                        // The result is to look like the last run in it.
+                        let runs = n.descendants().filter(run_in);
+                        item.run = runs.max_by_key(|r| r.range().start)
+                    }
                     item.path = inner_path;
                     item.kind = Kind::Holder;
                     item.at = tokens.len();
@@ -1878,6 +1902,19 @@ impl<'a> Saver<'a> {
         Ok(())
     }
 
+    /// The number of the run that the text of an item is of, or is to be of
+    /// where a field without a result gets one.
+    fn run_at(&self, item: &Item<'_>) -> Option<u32> {
+        match item.kind {
+            Kind::Text => Some(self.trace.leaves[item.leaf].format.run),
+            Kind::Mark(Mark::End) | Kind::Holder => {
+                let fields = &self.trace.empty_fields;
+                fields.get(&item.node.range().start).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// Which marks go with the text that was removed: a field whose whole
     /// result is gone, the range of a comment whose
     /// mark was deleted. Marks with a partner elsewhere always stay.
@@ -1891,10 +1928,9 @@ impl<'a> Saver<'a> {
         let mut out = vec![false; items.len()];
         let refilled = |between: &[Item<'_>]| {
             !replaced.is_empty()
-                && between.iter().any(|i| {
-                    matches!(i.kind, Kind::Text)
-                        && replaced.contains(&self.trace.leaves[i.leaf].format.run)
-                })
+                && between
+                    .iter()
+                    .any(|i| self.run_at(i).is_some_and(|run| replaced.contains(&run)))
         };
         let all_gone =
             |from: usize, to: usize| from < to && removed[from..to].iter().all(|gone| *gone);
@@ -2026,7 +2062,7 @@ impl<'a> Saver<'a> {
             };
             if let Some((start, what)) = around {
                 found.push((what, false));
-                for inner in &mut within[start..i] {
+                for inner in &mut within[start..=i] {
                     inner.push(found.len() - 1)
                 }
             }
@@ -2104,11 +2140,25 @@ impl<'a> Saver<'a> {
         // The item of each source token, and the runs by number.
         let mut item_of = vec![usize::MAX; old.len()];
         let mut runs: HashMap<u32, usize> = HashMap::new();
+        // The ends of fields without a mark that a result begins.
+        let mut bare: HashSet<usize> = HashSet::new();
+        let mut open: Vec<bool> = vec![];
         for (i, item) in items.iter().enumerate() {
             item_of[item.at..item.at + item.len].fill(i);
-            if matches!(item.kind, Kind::Text) {
-                runs.entry(self.trace.leaves[item.leaf].format.run)
-                    .or_insert(i);
+            if let Some(run) = self.run_at(item) {
+                runs.entry(run).or_insert(i);
+            }
+            match item.kind {
+                Kind::Mark(Mark::Begin) => open.push(false),
+                Kind::Mark(Mark::Separate) => {
+                    if let Some(begun) = open.last_mut() {
+                        *begun = true
+                    }
+                }
+                Kind::Mark(Mark::End) if open.pop() == Some(false) => {
+                    bare.insert(i);
+                }
+                _ => (),
             }
         }
         let marks: Vec<usize> = (0..items.len())
@@ -2244,12 +2294,16 @@ impl<'a> Saver<'a> {
                 for (n, token) in (j..).zip(&new[j..k]) {
                     if first.is_some() {
                         while let (Some(i), Some(own)) = (gap.get(spot), home(&state, token)) {
-                            if *i > own {
+                            // A field without a result gets it before its end.
+                            if *i >= own {
                                 break;
                             }
                             state.keep(self, *i);
                             spot += 1;
                         }
+                    }
+                    if let Some(end) = home(&state, token).filter(|i| bare.remove(i)) {
+                        state.begin_result(self, end)
                     }
                     // A mark that comes next is in what it is in; text further
                     // on that took the place of other text, in what that was.
@@ -2524,7 +2578,13 @@ impl<'a> Saver<'a> {
                         let wrapper = &wrappers[*i];
                         let key = wrapper.open.as_ptr() as usize;
                         if self.reopened.insert(key) {
-                            out.push_str(wrapper.open)
+                            match wrapper.open.strip_suffix("/>") {
+                                Some(open) => {
+                                    out.push_str(open);
+                                    out.push('>')
+                                }
+                                None => out.push_str(wrapper.open),
+                            }
                         } else {
                             match wrapper.tag {
                                 // Each part of a tracked change is a change
@@ -2991,7 +3051,8 @@ fn element_head(raw: &str) -> usize {
 struct Placing<'p, 'a> {
     items: &'p [Item<'a>],
     wrappers: &'p [Wrapper<'a>],
-    /// An item of each run, by the run's number.
+    /// An item of each run, by the run's number: its first text, or the end of
+    /// a field that had no result.
     runs: HashMap<u32, usize>,
     /// The paragraphs being written.
     ids: &'p [u32],
@@ -3033,6 +3094,15 @@ impl<'a> Placing<'_, 'a> {
                 saver.slice(item.node).to_owned()
             },
         })
+    }
+    /// The mark that a result begins, for a field that ends at item `i` and
+    /// had none.
+    fn begin_result(&mut self, saver: &Saver<'a>, i: usize) {
+        self.keep(saver, i);
+        if let Some(mark) = self.line.last_mut() {
+            mark.item = None;
+            mark.xml = r#"<w:fldChar w:fldCharType="separate"/>"#.into()
+        }
     }
     /// The wrappers for text that has this link, starting from a path.
     fn around(
