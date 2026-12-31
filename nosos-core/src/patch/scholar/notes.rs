@@ -440,28 +440,43 @@ fn last_look(p: Node<'_>) -> String {
 fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
     let all = leaves_of(p, old).ok_or(UNSAFE)?;
     let (gone, typed) = difference(old, new);
-    let (mut at, mut placed) = (0, typed.is_empty());
+    let mut end = 0;
+    let places: Vec<Range<usize>> = all
+        .iter()
+        .map(|(_, text)| {
+            let start = end;
+            end += text.len();
+            start..end
+        })
+        .collect();
+    // What comes in the place of some text goes where that text was, and not
+    // after the words before it: those can be outside of a content control
+    // that has the text. Only what is put between two goes on after the first.
+    let words = |i: usize| name(all[i].0) == "t";
+    let goes = |i: usize| places[i].start < gone.end && gone.start < places[i].end;
+    let touches = |i: usize| (places[i].start..=places[i].end).contains(&gone.start);
+    let first = |fits: &dyn Fn(usize) -> bool| (0..all.len()).find(|i| fits(*i));
+    let here = first(&|i| words(i) && goes(i))
+        .or_else(|| first(&goes))
+        .or_else(|| first(&|i| words(i) && touches(i)))
+        .filter(|_| !typed.is_empty());
     let mut before = None;
-    for (n, text) in &all {
-        let start = at;
-        at += text.len();
-        let from = gone.start.clamp(start, at) - start;
-        let to = gone.end.clamp(start, at) - start;
-        let here = !placed && name(*n) == "t" && (start..=at).contains(&gone.start);
-        if at == gone.start {
+    for (i, ((n, text), place)) in all.iter().zip(&places).enumerate() {
+        let from = gone.start.clamp(place.start, place.end) - place.start;
+        let to = gone.end.clamp(place.start, place.end) - place.start;
+        if place.end == gone.start {
             before = Some(n.range().end);
         }
-        if from == to && !here {
+        if from == to && here != Some(i) {
             continue;
         }
-        let typed = if here { typed } else { "" };
-        placed |= here;
+        let typed = if here == Some(i) { typed } else { "" };
         edits.push((
             n.range(),
             run_text(&format!("{}{typed}{}", &text[..from], &text[to..])),
         ));
     }
-    if placed {
+    if here.is_some() || typed.is_empty() {
         return Ok(());
     }
     // Between a tab and a break, or where there are no words yet.

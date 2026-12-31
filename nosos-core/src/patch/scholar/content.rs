@@ -589,9 +589,33 @@ fn renamed(n: Node<'_>, to: &str) -> Edits {
         .collect()
 }
 
+/// Whether an element has a name that begins like this and goes on with a
+/// number. Text that says the same is no element.
+fn has_numbered(raw: &str, stem: &str) -> bool {
+    raw.match_indices(stem).any(|(at, _)| {
+        let number = raw.as_bytes().get(at + stem.len());
+        let tag = raw[..at].rfind('<').map(|open| &raw[open..at]);
+        number.is_some_and(u8::is_ascii_digit)
+            && tag.is_some_and(|tag| !tag.contains(|c: char| c == '>' || c.is_whitespace()))
+    })
+}
+/// How the names of marks begin while they have numbers: like this, or with
+/// another last letter when the file has elements that are called so.
+fn unused(raw: &str, stem: &str) -> Result<String> {
+    let start = &stem[..stem.len() - 1];
+    std::iter::once(stem.to_owned())
+        .chain(('a'..='z').map(|last| format!("{start}{last}")))
+        .find(|stem| !has_numbered(raw, stem))
+        .ok_or(BAD)
+}
+
 /// What the controls of a part said before it was edited: those that show a
 /// prompt, and those of text that are bound to data of the file.
-pub(crate) struct Said(Vec<String>);
+pub(crate) struct Said {
+    texts: Vec<String>,
+    /// How the names of the marks begin: for prompts, and for bound data.
+    stems: [String; 2],
+}
 
 impl Said {
     /// Number these controls in the names of their marks. A control takes its
@@ -600,10 +624,16 @@ impl Said {
     /// the same one. The names are as long as before, so every place in `raw`
     /// is still the same.
     pub(crate) fn of(raw: &str) -> Result<(Cow<'_, str>, Self)> {
-        let mut said = vec![];
+        let mut texts = vec![];
         if !raw.contains(PROMPT) && !raw.contains(BINDING) {
-            return Ok((raw.into(), Self(said)));
+            let stems = Default::default();
+            return Ok((raw.into(), Self { texts, stems }));
         }
+        let stems = [unused(raw, "prompt")?, unused(raw, "bound")?];
+        let numbered = |mark: Node<'_>, stem: &str, i: usize| {
+            let width = name(mark).len() - stem.len();
+            renamed(mark, &format!("{stem}{i:0width$}"))
+        };
         let tree = xml(raw.as_bytes())?;
         let mut edits = vec![];
         for control in tree.descendants().filter(|n| name(*n) == "sdt").take(MOST) {
@@ -614,16 +644,32 @@ impl Said {
             if prompt.is_none() && binding.is_none() {
                 continue;
             }
-            let i = said.len();
+            let i = texts.len();
             if let Some(mark) = prompt {
-                edits.extend(renamed(mark, &format!("prompt{i:07}")));
+                edits.extend(numbered(mark, &stems[0], i));
             }
             if let Some(mark) = binding {
-                edits.extend(renamed(mark, &format!("bound{i:06}")));
+                edits.extend(numbered(mark, &stems[1], i));
             }
-            said.push(text(control));
+            texts.push(text(control));
         }
-        Ok((checked(raw, edits)?.into(), Self(said)))
+        Ok((checked(raw, edits)?.into(), Self { texts, stems }))
+    }
+
+    /// The name that a mark had before it got a number, and what its control
+    /// said. Nothing for an element that only has a name like it.
+    fn before(&self, mark: Node<'_>) -> Option<(&'static str, &str)> {
+        let own = name(mark);
+        let [prompt, bound] = &self.stems;
+        let (was, number) = match own.strip_prefix(prompt.as_str()) {
+            Some(number) => (PROMPT, number),
+            None => (BINDING, own.strip_prefix(bound.as_str())?),
+        };
+        if own.len() != was.len() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let said: &str = self.texts.get(number.parse::<usize>().ok()?)?;
+        Some((was, said))
     }
 
     /// Take the numbers away again after the edit. Text typed over what a
@@ -637,37 +683,30 @@ impl Said {
         parts: &Parts,
         changed: &mut Changes,
     ) -> Result<String> {
-        if self.0.is_empty() {
+        if self.texts.is_empty() {
             return Ok(after);
         }
         let tree = xml(after.as_bytes())?;
         let mut edits = vec![];
         let (mut answered, mut written, mut unknown) = (0, 0, 0);
-        for control in tree.descendants().filter(|n| name(*n) == "sdt") {
-            let marked = |kind: &str| {
-                find(control, "sdtPr")?.children().find_map(|n| {
-                    let i: usize = name(n).strip_prefix(kind)?.parse().ok()?;
-                    Some((n, self.0.get(i)?))
-                })
-            };
-            let (prompt, binding) = (marked("prompt"), marked("bound"));
-            if prompt.is_none() && binding.is_none() {
+        for mark in tree.descendants().filter(|n| n.is_element()) {
+            let Some((own, was)) = self.before(mark) else {
                 continue;
-            }
+            };
+            let words = mark.tag_name().namespace();
+            let control = mark.ancestors().nth(2);
+            let control = control.filter(|n| name(*n) == "sdt");
+            let Some(control) = control.filter(|n| n.tag_name().namespace() == words) else {
+                continue;
+            };
             let now = text(control);
-            if let Some((mark, was)) = prompt {
-                if *was == now {
-                    edits.extend(renamed(mark, PROMPT));
-                } else {
-                    answered += 1;
-                    edits.push((mark.range(), String::new()));
-                }
-            }
-            let Some((binding, was)) = binding else {
+            if own == PROMPT && was != now {
+                answered += 1;
+                edits.push((mark.range(), String::new()));
                 continue;
-            };
-            edits.extend(renamed(binding, BINDING));
-            if *was == now {
+            }
+            edits.extend(renamed(mark, own));
+            if was == now {
                 continue;
             }
             // A list that takes other text too has a value for each of its own.
@@ -682,7 +721,7 @@ impl Said {
             // Data that is not in the file cannot say something else than the
             // text. With data that is there and cannot be written, nothing is
             // saved.
-            match crate::controls::write_back(parts, binding, value, changed) {
+            match crate::controls::write_back(parts, mark, value, changed) {
                 Ok(true) => written += 1,
                 Ok(false) => unknown += 1,
                 Err(_) => return Err("the data of the content control cannot be written"),
@@ -694,7 +733,12 @@ impl Said {
             unknown,
             "looked for text typed into content controls"
         );
-        checked(&after, edits)
+        let settled = checked(&after, edits)?;
+        // No number is left in a file.
+        if self.stems.iter().any(|stem| has_numbered(&settled, stem)) {
+            return Err(BAD);
+        }
+        Ok(settled)
     }
 }
 /// The items of a section that can get more of them, or fewer.
