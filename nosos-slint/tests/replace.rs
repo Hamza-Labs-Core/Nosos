@@ -446,7 +446,9 @@ fn a_group_is_the_one_that_was_found_in_the_text() {
     assert_eq!(ui.get_notice(), "2 matches were replaced.");
     let saved = write_docx(editor.borrow().session().document()).unwrap();
     let saved = EditSession::open(&saved).unwrap();
-    let words = saved.document().header.iter().flat_map(|p| &p.runs);
+    // The headers of a Word file are among its running stories.
+    let headers = saved.document().running.values().flatten();
+    let words = headers.flat_map(|p| &p.runs);
     let words: String = words.map(|run| run.text.as_str()).collect();
     assert_eq!(words, "a[|foo]");
 }

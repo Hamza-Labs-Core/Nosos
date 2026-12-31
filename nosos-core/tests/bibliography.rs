@@ -272,6 +272,7 @@ fn what_another_program_wrote_stays_in_the_list() {
 
 #[test]
 fn numbered_styles_follow_the_text_and_titles_are_italic() {
+    const RAISED: &str = r#"<w:rPr><w:vertAlign w:val="superscript"/>"#;
     let mut edit = EditSession::new_blank(false);
     let mut second = book();
     second.tag = "a-second".into();
@@ -302,4 +303,10 @@ fn numbered_styles_follow_the_text_and_titles_are_italic() {
     edit.refresh_listings().unwrap();
     let main = part(&saved(&edit), "word/document.xml");
     assert!(main.contains(r#"w:vertAlign w:val="superscript""#));
+    // Both citations stand above the line, and in another style neither does.
+    assert_eq!(main.matches(RAISED).count(), 2, "{main}");
+    edit.save_sources(&sources, CitationStyle::Harvard).unwrap();
+    edit.refresh_listings().unwrap();
+    let main = part(&saved(&edit), "word/document.xml");
+    assert!(!main.contains(RAISED), "{main}");
 }

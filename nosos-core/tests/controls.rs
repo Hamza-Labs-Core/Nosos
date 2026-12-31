@@ -1507,6 +1507,65 @@ fn copies_with_one_number_go_to_their_own_data() {
 }
 
 #[test]
+fn a_prompt_in_a_control_without_a_number_is_answered() {
+    const EMPTY: &str = r#"<form xmlns="urn:test" note=""><answer></answer></form>"#;
+    let own = |settings: &str, prompt: &str| {
+        let words = run(prompt);
+        format!("<w:p><w:sdt><w:sdtPr>{settings}<w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent>{words}</w:sdtContent></w:sdt></w:p>")
+    };
+    let answer = bound_to("{ABC}", "/t:form[1]/t:answer[1]");
+    let body = [
+        own(&answer, "Your name"),
+        own(&bound_to("{ABC}", "/t:form[1]/@note"), "Your city"),
+        // Nothing but their place tells these two apart.
+        own("", "Your work"),
+        own("", "Your town"),
+        "<w:p/>".into(),
+    ];
+    let base = package(&body.concat(), None, false);
+    let mut session = with_part(&base, EMPTY.into());
+    let prompts = |session: &EditSession| {
+        let main = part(
+            &write_docx(session.document()).unwrap(),
+            "word/document.xml",
+        );
+        let controls = main.split("<w:sdt>").skip(1);
+        controls
+            .map(|c| c.contains("showingPlcHdr"))
+            .collect::<Vec<_>>()
+    };
+    let whole = |block: usize| DocRange::new(DocPos::new(block, 0), DocPos::new(block, 9));
+    // Text beside them answers none of them.
+    session
+        .insert_text(DocPos::new(4, 0), "x", None, false)
+        .unwrap();
+    assert_eq!(prompts(&session), [true; 4]);
+    assert_eq!(data_of(&session), EMPTY);
+
+    session
+        .replace_selection(whole(0), "نعم & no", None)
+        .unwrap();
+    assert_eq!(prompts(&session), [false, true, true, true]);
+    let data = data_of(&session);
+    assert!(data.contains("<answer>نعم &amp; no</answer>"), "{data}");
+    assert!(data.contains(r#"note="""#), "{data}");
+
+    session
+        .replace_selection(whole(2), "Your town", None)
+        .unwrap();
+    assert_eq!(prompts(&session), [false, true, false, true]);
+    session.replace_selection(whole(1), "Cairo", None).unwrap();
+    assert_eq!(prompts(&session), [false, false, false, true]);
+    let data = data_of(&session);
+    assert!(data.contains(r#"note="Cairo""#), "{data}");
+    assert!(data.contains("<answer>نعم &amp; no</answer>"), "{data}");
+
+    assert!(session.undo() && session.undo() && session.undo());
+    assert_eq!(prompts(&session), [true; 4]);
+    assert_eq!(data_of(&session), EMPTY);
+}
+
+#[test]
 fn a_bound_choice_is_picked_and_not_typed_over() {
     let list = r#"<w:dropDownList><w:listItem w:displayText="held" w:value="H"/><w:listItem w:displayText="No" w:value="N"/></w:dropDownList>"#;
     for kind in [list, "<w:date/>"] {

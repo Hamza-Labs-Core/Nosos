@@ -198,6 +198,32 @@ fn a_note_written_here_has_its_paragraphs_in_both_formats() {
 }
 
 #[test]
+fn typing_goes_on_after_the_mark_of_a_new_footnote() {
+    for (rtl, word, more) in [(false, "Text", " more"), (true, "نص", " آخر")] {
+        let mut edit = EditSession::new_blank(rtl);
+        edit.insert_text(DocPos::default(), word, None, false)
+            .unwrap();
+        let mut at = DocPos::new(0, word.len());
+        // The tenth mark has two digits.
+        for i in 1..=10 {
+            let next = edit.footnote(at, "note", false).unwrap();
+            assert_eq!(next.block, 0);
+            assert_eq!(next.offset, edit.paragraph_text(0).unwrap().len(), "{i}");
+            assert!(next.offset > at.offset);
+            edit.insert_text(next, more, None, false).unwrap();
+            at = DocPos::new(0, next.offset + more.len());
+        }
+        let text = edit.paragraph_text(0).unwrap();
+        assert!(text.starts_with(word) && text.ends_with(more), "{text}");
+        assert_eq!(text.matches(more).count(), 10, "{text}");
+        assert!(!text.contains(&more.repeat(2)), "{text}");
+        // A changed note leaves the caret where it was.
+        let mark = DocPos::new(0, word.len());
+        assert_eq!(edit.footnote(mark, "other", true).unwrap(), mark);
+    }
+}
+
+#[test]
 fn an_endnote_written_here_has_its_paragraphs() {
     let mut edit = EditSession::new_blank(true);
     edit.insert_text(DocPos::default(), "Text", None, false)

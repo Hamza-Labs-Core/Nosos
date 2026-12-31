@@ -613,6 +613,30 @@ mod tests {
     }
 
     #[test]
+    fn an_arabic_match_has_the_marks_of_its_last_letter() {
+        for mode in [Mode::Wildcards, Mode::Expression] {
+            assert_eq!(hits("قرأ كِتَابٌ جديدًا", "كتاب", mode), ["كِتَابٌ"]);
+            assert_eq!(hits("كِتَاب", "كت", mode), ["كِتَ"]);
+            assert_eq!(hits("كِتَاب", "ك", mode), ["كِ"]);
+            assert_eq!(hits("كِتَاب", "ب", mode), ["ب"]);
+            assert_eq!(hits("محـمد", "مح", mode), ["محـ"]);
+            // An exact match is one with the same marks.
+            let text = "كِتَاب كتاب";
+            let marked = "كِتَاب";
+            assert_eq!(read(marked, mode, true).ranges(text), one(0..marked.len()));
+            let bare = one(marked.len() + 1..text.len());
+            assert_eq!(read("كتاب", mode, true).ranges(text), bare);
+        }
+        // So has a group, wherever it stands in the match.
+        let swap = read("(<*>) (<*>)", Mode::Wildcards, false);
+        assert_eq!(all_of(&swap, "ثانٍ أول", r"\2 \1"), "أول ثانٍ");
+        assert_eq!(all_of(&swap, "أول ثانٍ", r"\2 \1"), "ثانٍ أول");
+        let parts = read("(كت)(اب)", Mode::Expression, false);
+        assert_eq!(all_of(&parts, "كِتَابٌ", "[$1|$2]"), "[كِتَ|ابٌ]");
+        assert_eq!(all_of(&parts, "كِتَابٌ", "<$&>"), "<كِتَابٌ>");
+    }
+
+    #[test]
     fn a_search_goes_on_beside_what_it_left_out() {
         let at_desk = "👩\u{200d}💻";
         let both = [Mode::Wildcards, Mode::Expression];
