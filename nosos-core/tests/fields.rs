@@ -465,3 +465,190 @@ fn fields_that_show_nothing_stay_so() {
         assert_eq!(blocks(page.clone() + &empty), blocks(page), "{empty}");
     }
 }
+
+/// Update all fields, once before a save and once after it, and save again.
+/// The text of the paragraphs is the same each time, and so is that of the
+/// fields.
+fn updated_both_ways(edit: EditSession, lines: &[&str], fields: &[&str], name: &str) {
+    let reopened = |edit: &EditSession| {
+        let bytes = write_docx(edit.document()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        EditSession::open(&bytes).unwrap()
+    };
+    let shown = |edit: &EditSession| -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for block in &edit.document().blocks {
+            if let Block::Paragraph(p) = block {
+                let fields = p.runs.iter().filter(|r| r.format.field_code.is_some());
+                out.extend(fields.map(|r| r.text.clone()))
+            }
+        }
+        out
+    };
+    let saved = reopened(&edit);
+    for (order, mut edit) in [("before", edit), ("after", saved)] {
+        let last = edit.document().blocks.len() - 1;
+        let end = DocPos::new(last, edit.paragraph_text(last).unwrap().len());
+        let whole = DocRange::new(DocPos::new(0, 0), end);
+        edit.update_fields(whole, "", false).unwrap();
+        assert_eq!(all_text(&edit), lines, "{order} {name}");
+        assert_eq!(shown(&edit), fields, "{order} {name}");
+        let again = reopened(&edit);
+        assert_eq!(all_text(&again), lines, "saved {order} {name}");
+        assert_eq!(shown(&again), fields, "saved {order} {name}");
+    }
+}
+
+/// Text typed right where such a field is goes in front of it, and looks like
+/// the text beside it.
+#[test]
+fn text_typed_at_a_field_without_a_result_goes_before_it() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        for (left, whole) in [("a", "ac2b"), ("", "c2b")] {
+            let start = if left.is_empty() {
+                String::new()
+            } else {
+                run(left)
+            };
+            let body = paragraph(start + &empty + &run("b"));
+            let mut edit = EditSession::open(&file(&body)).unwrap();
+            edit.insert_text(DocPos::new(0, left.len()), "c", None, false)
+                .unwrap();
+            let Block::Paragraph(p) = &edit.document().blocks[0] else {
+                panic!("a paragraph")
+            };
+            let typed = p.runs.iter().find(|r| r.text.contains('c')).unwrap();
+            assert!(!typed.format.bold, "{empty}");
+            updated_both_ways(edit, &[whole], &["2"], &empty);
+        }
+    }
+}
+
+/// Such a field stays when the text beside it goes, and is in one of the two
+/// paragraphs when that text is divided.
+#[test]
+fn a_field_without_a_result_stays_when_text_beside_it_changes() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        let open = |end: &str| {
+            let end = if end.is_empty() {
+                String::new()
+            } else {
+                run(end)
+            };
+            EditSession::open(&file(&paragraph(run("a") + &empty + &end))).unwrap()
+        };
+        let part = |a, b| DocRange::new(DocPos::new(0, a), DocPos::new(0, b));
+        let mut edit = open("b");
+        edit.delete_range(part(1, 2)).unwrap();
+        updated_both_ways(edit, &["a2"], &["2"], &empty);
+        let mut edit = open("b");
+        edit.delete_range(part(0, 1)).unwrap();
+        updated_both_ways(edit, &["2b"], &["2"], &empty);
+        let mut edit = open("b");
+        edit.replace_selection(part(1, 2), "c", None).unwrap();
+        updated_both_ways(edit, &["a2c"], &["2"], &empty);
+        let mut edit = open("b");
+        edit.split_paragraph(DocPos::new(0, 1)).unwrap();
+        updated_both_ways(edit, &["a", "2b"], &["2"], &empty);
+        let mut edit = open("");
+        edit.split_paragraph(DocPos::new(0, 1)).unwrap();
+        updated_both_ways(edit, &["a2", ""], &["2"], &empty);
+    }
+}
+
+/// What is typed beside a new result is not part of the field in the file: the
+/// next update would take it away.
+#[test]
+fn text_typed_beside_a_new_result_stays_out_of_the_field() {
+    let code = r#"IF 1 = 1 "2" "x""#;
+    let simple = format!(
+        r#"<w:fldSimple w:instr="{}">{}</w:fldSimple>"#,
+        code.replace('"', "&quot;"),
+        run("3")
+    );
+    let mut all = without_result(code);
+    all.extend([stored(code, "3"), simple]);
+    for field in all {
+        for (left, right) in [("a", "b"), ("", "")] {
+            let text = |text: &str| match text {
+                "" => String::new(),
+                _ => run(text),
+            };
+            let body = paragraph(text(left) + &field + &text(right));
+            let mut edit = EditSession::open(&file(&body)).unwrap();
+            let end = edit.paragraph_text(0).unwrap().len();
+            let whole = DocRange::new(DocPos::new(0, 0), DocPos::new(0, end));
+            edit.update_fields(whole, "", false).unwrap();
+            let at = left.len();
+            edit.insert_text(DocPos::new(0, at + 1), "d", None, false)
+                .unwrap();
+            edit.insert_text(DocPos::new(0, at), "c", None, false)
+                .unwrap();
+            let line = format!("{left}c2d{right}");
+            updated_both_ways(edit, &[&line], &["2"], &field);
+        }
+    }
+}
+
+/// A shorter name takes fewer lines, which moves the place to the page before.
+/// The reference at the end of the selection is still in it for the second
+/// round, though it showed nothing at first.
+#[test]
+fn a_page_reference_without_a_result_settles_at_the_end_of_the_selection() {
+    let long = "long ".repeat(20) + "name";
+    let body = |name: &str, field: &str, lines: usize| {
+        file(&format!(
+            r#"{}{}{PLACE}<w:sectPr><w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="600" w:right="600" w:bottom="600" w:left="600" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>"#,
+            paragraph(stored("FILENAME", name) + field),
+            paragraph(run("line")).repeat(lines)
+        ))
+    };
+    let page = |edit: &EditSession| {
+        let pages = nosos_core::layout(edit.document()).unwrap();
+        pages.iter().position(|p| p.text.contains("place")).unwrap()
+    };
+    // With the short name, the place is the last line of the first page.
+    let lines = (1..60)
+        .take_while(|lines| page(&EditSession::open(&body("x", "", *lines)).unwrap()) == 0)
+        .last()
+        .expect("a page with room for some lines");
+    for empty in without_result(r"PAGEREF There \h") {
+        for backwards in [false, true] {
+            let mut edit = EditSession::open(&body(&long, &empty, lines)).unwrap();
+            assert_eq!(page(&edit), 1, "{empty}");
+            assert_eq!(edit.paragraph_text(0).unwrap(), long, "{empty}");
+            let range = |from: usize, to: usize| {
+                let (from, to) = if backwards { (to, from) } else { (from, to) };
+                DocRange::new(DocPos::new(0, from), DocPos::new(0, to))
+            };
+            let now = edit
+                .update_fields(range(0, long.len()), "x", false)
+                .unwrap();
+            assert_eq!(page(&edit), 0, "{empty}");
+            assert_eq!(edit.paragraph_text(0).unwrap(), "x1", "{empty}");
+            assert_eq!(now, range(0, 2), "{empty}");
+            assert!(edit.undo());
+            assert_eq!(edit.paragraph_text(0).unwrap(), long, "{empty}");
+            assert!(!edit.undo(), "{empty}");
+        }
+    }
+}
+
+/// A selection that begins at a field without a result has the result in it,
+/// and a caret there goes after it.
+#[test]
+fn a_selection_takes_in_the_result_at_its_start() {
+    let (one, two) = (r#"IF 1 = 1 "1" "x""#, r#"IF 1 = 1 "2" "x""#);
+    for empty in without_result(two) {
+        let bytes = file(&paragraph(empty.clone() + &stored(one, "12")));
+        let mut edit = EditSession::open(&bytes).unwrap();
+        let range = |from, to| DocRange::new(DocPos::new(0, from), DocPos::new(0, to));
+        let now = edit.update_fields(range(0, 2), "", false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "21", "{empty}");
+        assert_eq!(now, range(0, 2), "{empty}");
+        let bytes = file(&paragraph(run("a") + &empty + &run("b")));
+        let mut edit = EditSession::open(&bytes).unwrap();
+        let now = edit.update_fields(range(1, 1), "", false).unwrap();
+        assert_eq!(edit.paragraph_text(0).unwrap(), "a2b", "{empty}");
+        assert_eq!(now, range(2, 2), "{empty}");
+    }
+}

@@ -902,7 +902,7 @@ fn a_cell_still_to_be_decided_keeps_its_column() {
 }
 
 /// How many rows each cell in the first column covers.
-fn covered(doc: &Document) -> Vec<usize> {
+fn covered_rows(doc: &Document) -> Vec<usize> {
     let table = doc.blocks.iter().find_map(|b| match b {
         Block::Table(rows) => Some(rows),
         _ => None,
@@ -973,11 +973,15 @@ fn a_merge_that_lost_its_first_row_does_not_join_the_one_above() {
         ] {
             let mut edit = open(&table(grid(2, ""), &rows));
             let shown = Review::new(edit.document(), view);
-            assert_eq!(covered(&shown.document), left, "{name} {view:?}");
+            assert_eq!(covered_rows(&shown.document), left, "{name} {view:?}");
             edit.decide_changes(None, accept).unwrap();
             let xml = saved(&edit, &format!("groups-{name}-{tag}"));
             let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
-            assert_eq!(covered(again.document()), left, "{name} {view:?}: {xml}");
+            assert_eq!(
+                covered_rows(again.document()),
+                left,
+                "{name} {view:?}: {xml}"
+            );
         }
     }
 }
