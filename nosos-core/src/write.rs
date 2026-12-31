@@ -1913,14 +1913,19 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     let bytes = crate::properties::docx(bytes, doc)?;
     let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
-    if doc.blocks.iter().any(|b| match b {
-        crate::Block::Paragraph(p) => marked(p),
-        crate::Block::Table(rows) => rows
-            .iter()
-            .flatten()
-            .any(|cell| cell.paragraphs.iter().any(marked)),
-        _ => false,
-    }) {
+    let aside = doc.running.values().flatten().any(marked)
+        || doc.header.iter().chain(&doc.footer).any(marked)
+        || doc.stories.values().any(|s| s.doc.any_paragraph(marked));
+    if aside
+        || doc.blocks.iter().any(|b| match b {
+            crate::Block::Paragraph(p) => marked(p),
+            crate::Block::Table(rows) => rows
+                .iter()
+                .flatten()
+                .any(|cell| cell.paragraphs.iter().any(marked)),
+            _ => false,
+        })
+    {
         crate::merge::fields(bytes)
     } else {
         Ok(bytes)

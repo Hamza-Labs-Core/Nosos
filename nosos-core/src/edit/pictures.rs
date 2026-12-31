@@ -115,6 +115,9 @@ impl EditSession {
         let flat: String = para.runs.iter().map(|r| r.text.as_str()).collect();
         let offset = nosos_text::clamp_grapheme_boundary(&flat, offset).max(marker_len(para));
         let pos = DocPos::new(at.0, cells::clear_of_objects(para, offset, true));
+        if locks::touches(para, pos.offset..pos.offset) {
+            return Err(locks::LOCKED);
+        }
         let (left, right) = split_runs_at(para, pos.offset);
         let control = |r: Option<&Run>| r.map_or(0, |r| r.format.control);
         let inside = control(left.last());
@@ -163,6 +166,10 @@ impl EditSession {
         let old = self.picture_at(at, offset).ok_or("invalid selection")?;
         if old.locked {
             return Err(PICTURE_LOCKED);
+        }
+        let part = offset..offset + MARK.len();
+        if paragraph_at(&self.doc, at).is_some_and(|p| locks::touches(p, part)) {
+            return Err(locks::LOCKED);
         }
         if old.floating.as_ref().is_some_and(|fl| fl.shape.is_some())
             && (picture.floating.is_none() || picture.data.is_some())
@@ -253,6 +260,9 @@ impl EditSession {
         let mut para = paragraph_at(&self.doc, at)
             .ok_or("invalid selection")?
             .clone();
+        if locks::touches(&para, offset..offset + MARK.len()) {
+            return Err(locks::LOCKED);
+        }
         let mut pos = 0;
         let mut gone = 0;
         para.runs.retain(|run| {

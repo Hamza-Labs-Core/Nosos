@@ -5,7 +5,7 @@ use super::{
     append, attribute, element_head, end_tag, find, has_signature, name, repack, splice, start_tag,
     unsign, with_prefix, Node, REL_NS, STRICT, TRANSITIONAL, TYPES,
 };
-use crate::edit::{DocPos, EditSession};
+use crate::edit::{locks, DocPos, EditSession};
 use crate::numbering::W_NS;
 use crate::{
     package::{unpack, xml, Parts},
@@ -19,14 +19,17 @@ use std::{
 };
 
 mod bibliography;
+mod content;
 mod fields;
 pub(crate) mod math;
 mod notes;
-pub use bibliography::{bibtex, CitationStyle, Source};
+pub use bibliography::{bibtex, CitationStyle, Source, SourceKind};
+pub(crate) use content::Said;
+pub use content::{ContentControl, ContentKind};
 pub use fields::Listing;
 pub use math::{equation_preview, equation_xml};
 pub use notes::NoteOptions;
-pub(crate) use notes::{default_notes, read_notes, renumber};
+pub(crate) use notes::{default_notes, is_object, read_notes, renumber, rewritten, run_text, says};
 
 const BAD: &str = "invalid reference or equation";
 const BIB: &str = "invalid bibliography";
@@ -155,6 +158,13 @@ impl Package<'_> {
             .iter()
             .find(|u| u.blocks.contains(&pos.block) && u.paragraph != 0)
             .ok_or(BAD)?;
+        // An equation that is there already is looked at by itself. Without
+        // one, a new equation is put in like all else.
+        let held = matches!(doc.blocks.get(pos.block), Some(Block::Paragraph(p))
+            if locks::touches(p, pos.offset..pos.offset));
+        if held && !replace_math {
+            return Err(locks::LOCKED);
+        }
         let p = self
             .root
             .descendants()
@@ -194,11 +204,17 @@ impl Package<'_> {
                     && l.format.equation.is_some()
                     && matches!(name(n), "oMath" | "oMathPara")
                 {
+                    if l.format.control_locked || n.ancestors().any(crate::parse::keeps_content) {
+                        return Err(locks::LOCKED);
+                    }
                     self.edits.push((n.range(), fragment));
                     return Ok(());
                 }
                 if offset == at {
                     continue;
+                }
+                if held {
+                    return Err(locks::LOCKED);
                 }
                 let owner = n
                     .ancestors()
@@ -234,6 +250,9 @@ impl Package<'_> {
             }
         } else if offset != 0 {
             return Err(BAD);
+        }
+        if held {
+            return Err(locks::LOCKED);
         }
         if contents(p).ends_with("/>") {
             self.edits.push((

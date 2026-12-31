@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MPL-2.0
+// More of the search: patterns, and how the text looks and will look.
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+import { Caption, Chip, Lead, PushButton, Segments, Slim } from "panel.slint";
+
+// What is empty or 0 does not count. A colour is six digits, or "auto" for
+// none. A switch is 1 for on and 2 for off.
+export struct LookForm {
+    paragraph: string, paragraph-at: int, character: string, character-at: int,
+    bold: int, italic: int, underline: int,
+    font: string, size: string, color: string, highlight: string, clear: bool,
+}
+
+component LookBox inherits Rectangle {
+    in property <string> title;
+    in property <bool> replaces;
+    in property <[string]> styles;
+    in property <[string]> text-styles;
+    in-out property <LookForm> look;
+    callback edited();
+    private property <bool> ar: Tokens.rtl;
+    private property <length> half: (self.width - 24px) / 2;
+    height: root.replaces ? 158px : 128px;
+    Caption { width: parent.width - 70px; x: Lead.at(0px, self.width, parent.width); height: 20px; text: root.title; }
+    PushButton {
+        x: Lead.at(parent.width - 60px, 60px, parent.width); width: 60px; height: 20px;
+        text: root.ar ? "مسح" : "Clear";
+        clicked => {
+            root.look = {
+                paragraph: "", paragraph-at: 0, character: "", character-at: 0,
+                bold: 0, italic: 0, underline: 0,
+                font: "", size: "", color: "", highlight: "", clear: false,
+            };
+            root.edited();
+        }
+    }
+    Rectangle {
+        y: 24px; width: parent.width; height: parent.height - 24px;
+        background: Tokens.card; border-radius: 6px; border-width: 1px; border-color: Tokens.border-card;
+        ComboBox {
+            x: Lead.at(8px, root.half, parent.width); y: 5px; width: root.half; height: 27px;
+            model: root.styles; current-index <=> root.look.paragraph-at;
+            accessible-label: root.ar ? "نمط الفقرة" : "Paragraph style";
+            selected(name) => { root.look.paragraph = self.current-index <= 0 ? "" : name; root.edited(); }
+        }
+        ComboBox {
+            x: Lead.at(16px + root.half, root.half, parent.width); y: 5px; width: root.half; height: 27px;
+            model: root.text-styles; current-index <=> root.look.character-at;
+            accessible-label: root.ar ? "نمط النص" : "Text style";
+            selected(name) => { root.look.character = self.current-index <= 0 ? "" : name; root.edited(); }
+        }
+        Rectangle { y: 36px; width: parent.width; height: 1px; background: Tokens.border-card; }
+        Slim {
+            x: Lead.at(8px, self.width, parent.width); y: 41px; width: parent.width - 178px;
+            hint: root.ar ? "الخط" : "Font"; text <=> root.look.font; edited => { root.edited(); }
+        }
+        Slim {
+            x: Lead.at(parent.width - 164px, self.width, parent.width); y: 41px; width: 58px;
+            hint: root.ar ? "الحجم" : "Size"; text <=> root.look.size; edited => { root.edited(); }
+        }
+        Chip {
+            x: Lead.at(parent.width - 98px, self.width, parent.width); y: 41px;
+            sign: root.ar ? "ع" : "B"; bold: true; name: root.ar ? "غامق" : "Bold";
+            state <=> root.look.bold; changed-state => { root.edited(); }
+        }
+        Chip {
+            x: Lead.at(parent.width - 67px, self.width, parent.width); y: 41px;
+            sign: root.ar ? "م" : "I"; slanted: true; name: root.ar ? "مائل" : "Italic";
+            state <=> root.look.italic; changed-state => { root.edited(); }
+        }
+        Chip {
+            x: Lead.at(parent.width - 36px, self.width, parent.width); y: 41px;
+            sign: root.ar ? "ت" : "U"; lined: true; name: root.ar ? "تحته خط" : "Underlined";
+            state <=> root.look.underline; changed-state => { root.edited(); }
+        }
+        Rectangle { y: 72px; width: parent.width; height: 1px; background: Tokens.border-card; }
+        Slim {
+            x: Lead.at(8px, root.half, parent.width); y: 75px; width: root.half;
+            hint: root.ar ? "لون النص مثل C00000" : "Text color, such as C00000";
+            text <=> root.look.color; edited => { root.edited(); }
+        }
+        Slim {
+            x: Lead.at(16px + root.half, root.half, parent.width); y: 75px; width: root.half;
+            hint: root.ar ? "لون التمييز مثل FFFF00" : "Highlight, such as FFFF00";
+            text <=> root.look.highlight; edited => { root.edited(); }
+        }
+        if root.replaces: CheckBox {
+            x: Lead.at(8px, self.width, parent.width); y: 106px; width: parent.width - 16px; height: 24px;
+            text: root.ar ? "إزالة تنسيق النص أولًا" : "Clear text formatting first";
+            checked <=> root.look.clear; toggled => { root.edited(); }
+        }
+    }
+}
+
+export component FindOptions inherits Rectangle {
+    in property <bool> replacing;
+    in property <length> room;
+    in property <[string]> styles;
+    in property <[string]> text-styles;
+    in-out property <int> mode;
+    in-out property <LookForm> find-look;
+    in-out property <LookForm> replace-look;
+    // Something else is looked for now.
+    callback edited();
+    private property <bool> ar: Tokens.rtl;
+    private property <length> full: root.replacing ? 384px : 216px;
+    height: min(root.full, max(120px, root.room));
+    background: Tokens.popover; border-width: 1px; border-color: Tokens.border-card; border-radius: 11px;
+    drop-shadow-color: #00000022; drop-shadow-blur: 9px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox; accessible-label: root.ar ? "خيارات البحث" : "Search options";
+    TouchArea {}
+    ScrollView {
+        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+        content-width: self.width; content-height: root.full - 2px;
+        Rectangle {
+            x: 12px; y: 0px; width: root.width - 26px; height: root.full - 2px;
+            Segments {
+                y: 11px; width: parent.width; label: root.ar ? "طريقة البحث" : "How to search";
+                names: root.ar ? ["كلمات", "أحرف بدل", "تعبير نمطي"] : ["Words", "Wildcards", "Regex"];
+                chosen <=> root.mode; changed-to(at) => { root.edited(); }
+            }
+            Caption {
+                y: 43px; width: parent.width; height: 22px;
+                text: root.mode == 1 ? (root.ar ? "‎? حرف واحد، ‎* أي نص، [أ-ي] مجموعة، @ تكرار، (نص) ثم ‎\\1" : "? one, * any, [a-z] set, {n,m} times, @ more, < > word, (group) and \\1")
+                    : root.mode == 2 ? (root.ar ? "‎\\d رقم، + تكرار، (أ|ب) بديل، (نص) ثم ‎\\1" : "\\d digit, + repeat, (a|b) either, (group) and \\1")
+                    : (root.ar ? "يمكن ترك الكلمات فارغة والبحث بالتنسيق وحده" : "Leave the words empty to search by formatting alone");
+            }
+            LookBox {
+                y: 70px; width: parent.width; title: root.ar ? "تنسيق ما تبحث عنه" : "Formatting to find";
+                styles: root.styles; text-styles: root.text-styles; look <=> root.find-look;
+                edited => { root.edited(); }
+            }
+            if root.replacing: LookBox {
+                y: 208px; width: parent.width; replaces: true; title: root.ar ? "تنسيق البديل" : "Formatting to apply";
+                styles: root.styles; text-styles: root.text-styles; look <=> root.replace-look;
+                edited => { root.edited(); }
+            }
+        }
+    }
+}

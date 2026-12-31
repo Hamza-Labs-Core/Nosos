@@ -261,7 +261,7 @@ impl EditSession {
             }));
         }
         let changes: Vec<_> = changes.iter().map(|(m, new)| (m, new.as_str())).collect();
-        self.write_matches(changes, |_, new| new.to_owned())
+        self.write_matches(changes, |_, _, new| new.to_owned())
     }
 }
 

@@ -44,6 +44,7 @@ impl EditSession {
         let detach = |p: &mut Paragraph| {
             p.format.list = list_kind(&doc, p).into();
             p.format.source = 0;
+            p.format.control_locked = false;
             p.format.bookmarks = None;
             p.format.mark_revision = None;
             p.runs.retain(|r| !r.format.generated_marker);
@@ -53,6 +54,7 @@ impl EditSession {
                 f.run = 0;
                 f.inner = 0;
                 f.control = 0;
+                f.control_locked = false;
                 f.complex_field = 0;
                 f.simple_field = 0;
                 f.anchors = None;

@@ -429,9 +429,9 @@ fn notes(doc: &Document) -> Option<Part> {
     let mut known: Vec<Arc<str>> = vec![];
     for p in doc.footnotes.iter().chain(&doc.endnotes) {
         let Some(id) = &p.format.note else { continue };
-        // The first run is the label. One without text is of a note that was
-        // deleted.
-        if p.runs.first().is_none_or(|r| r.text.is_empty()) {
+        // The first run is the label. A note without it was deleted, and the
+        // later paragraphs of one have none.
+        if !known.contains(id) && p.runs.first().is_none_or(|r| r.text.is_empty()) {
             continue;
         }
         let words = inline(doc, p.runs.iter().skip(1), false, TAG);

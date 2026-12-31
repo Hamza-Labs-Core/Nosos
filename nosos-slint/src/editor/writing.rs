@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Offline suggestions use the same per-run script, language and no-proof
 //! decisions as spelling. The editor keeps logical byte ranges even in RTL.
+use super::grammar::{grammar, Fix};
 use super::*;
 use crate::{CountValues, Languages, Metadata};
 use nosos_core::{
@@ -18,127 +19,10 @@ pub(super) const CLEAN: &str = "no grammar suggestions";
 pub(super) const NO_SYNONYM: &str = "no synonyms here";
 pub(super) const SCRUBBED: &str = "personal properties removed";
 
-#[derive(Debug, PartialEq)]
-enum Rule {
-    Repeated,
-    Spacing,
-    Agreement,
-    Hamza,
-    Punctuation,
-}
-impl Rule {
-    fn label(&self, ar: bool) -> &'static str {
-        let (arabic, english) = match self {
-            Self::Repeated => ("كلمة مكررة", "Repeated word"),
-            Self::Spacing => ("المسافة حول علامة الترقيم", "Punctuation spacing"),
-            Self::Agreement => ("المطابقة بين الفاعل والفعل", "Subject and verb agreement"),
-            Self::Hamza => ("كتابة الهمزة", "Hamza spelling"),
-            Self::Punctuation => ("علامة ترقيم عربية", "Arabic punctuation"),
-        };
-        if ar {
-            arabic
-        } else {
-            english
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Fix {
-    range: Range<usize>,
-    replacement: String,
-    rule: Rule,
-}
-
-fn grammar(p: &Paragraph) -> Vec<Fix> {
+/// The words that a suggestion is about.
+fn said(p: &Paragraph, fix: &Fix) -> String {
     let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
-    let mut fixes = Vec::new();
-    let mut previous: Option<(usize, String, bool)> = None;
-    for (range, word, lang) in spelling::tagged(p, 0..text.len(), true) {
-        let arabic = lang == Language::Arabic;
-        let lower = crate::settings::dictionary_word(&word).to_lowercase();
-        if let Some((end, prior, was_arabic)) = previous {
-            let gap = &text[end..range.start];
-            if was_arabic == arabic
-                && !gap.is_empty()
-                && gap.chars().all(|c| matches!(c, ' ' | '\u{a0}'))
-            {
-                if prior == lower {
-                    fixes.push(Fix {
-                        range: end..range.end,
-                        replacement: String::new(),
-                        rule: Rule::Repeated,
-                    });
-                } else if !arabic {
-                    let corrected = match (prior.as_str(), lower.as_str()) {
-                        ("he" | "she" | "it", "are") => Some("is"),
-                        ("we" | "you" | "they", "is") => Some("are"),
-                        ("i", "is" | "are") => Some("am"),
-                        ("he" | "she" | "it", "have") => Some("has"),
-                        ("we" | "you" | "they" | "i", "has") => Some("have"),
-                        ("he" | "she" | "it", "do") => Some("does"),
-                        _ => None,
-                    };
-                    if let Some(corrected) = corrected {
-                        fixes.push(Fix {
-                            range: range.clone(),
-                            replacement: corrected.into(),
-                            rule: Rule::Agreement,
-                        });
-                    }
-                }
-            }
-        }
-        if arabic {
-            let corrected = match lower.as_str() {
-                "الى" => Some("إلى"),
-                "انا" => Some("أنا"),
-                "ايضا" => Some("أيضًا"),
-                "اين" => Some("أين"),
-                "لانني" => Some("لأنني"),
-                "هؤلاءك" => Some("أولئك"),
-                _ => None,
-            };
-            if let Some(corrected) = corrected {
-                fixes.push(Fix {
-                    range: range.clone(),
-                    replacement: corrected.into(),
-                    rule: Rule::Hamza,
-                });
-            }
-        }
-        let tail = &text[range.end..];
-        let after = tail.trim_start_matches([' ', '\u{a0}']);
-        if let Some(mark @ (',' | '.' | ';' | ':' | '?' | '!' | '،' | '؟' | '؛')) =
-            after.chars().next()
-        {
-            let end = range.end + tail.len() - after.len() + mark.len_utf8();
-            let converted = match (arabic, mark) {
-                (true, ',') => '،',
-                (true, '?') => '؟',
-                (true, ';') => '؛',
-                _ => mark,
-            };
-            let space = text[end..].chars().next().is_some_and(char::is_alphabetic) && mark != '.';
-            if tail.len() != after.len() || mark != converted || space {
-                let mut replacement = converted.to_string();
-                if space {
-                    replacement.push(' ')
-                }
-                fixes.push(Fix {
-                    range: range.end..end,
-                    replacement,
-                    rule: if mark == converted {
-                        Rule::Spacing
-                    } else {
-                        Rule::Punctuation
-                    },
-                });
-            }
-        }
-        previous = Some((range.end, lower, arabic));
-    }
-    fixes
+    text[fix.range.clone()].to_owned()
 }
 
 fn synonyms(word: &str, lang: Language) -> Vec<SharedString> {
@@ -336,7 +220,7 @@ impl EditorController {
     }
 
     fn grammar_review(&mut self, ui: &EditorWindow) -> Result<()> {
-        tracing::debug!("check grammar locally");
+        let started = std::time::Instant::now();
         let pos = self.cursor.range.ordered().1;
         let here = ((pos.block, self.cursor.cell), pos.offset);
         let mut first = None;
@@ -347,6 +231,9 @@ impl EditorController {
                     start: fix.range.start,
                     end: fix.range.end,
                 };
+                if self.set_aside.has(fix.rule, &said(p, &fix)) {
+                    continue;
+                }
                 if !self.edit.can_replace(&place) {
                     continue;
                 }
@@ -359,11 +246,18 @@ impl EditorController {
                 }
             }
         }
+        tracing::info!(
+            found = first.is_some(),
+            rule = ?first.as_ref().map(|(_, fix)| fix.rule),
+            millis = started.elapsed().as_millis() as u64,
+            "checked the grammar on this computer"
+        );
         let Some((place, fix)) = first else {
             self.hint = Some(CLEAN);
             ui.set_dialog("".into());
             return Ok(());
         };
+        self.told = Some(fix.rule);
         self.show_suggestion(
             ui,
             place,
@@ -371,6 +265,27 @@ impl EditorController {
             vec![fix.replacement.into()],
             "grammar",
         )
+    }
+
+    /// Leave these words, or all that this rule says, for as long as the window
+    /// is open, and go on.
+    fn ignore(&mut self, ui: &EditorWindow, whole_rule: bool) -> Result<()> {
+        let rule = self.told.take().filter(|_| ui.get_dialog() == "grammar");
+        let rule = rule.ok_or(spelling::FIXED_WORD)?;
+        if whole_rule {
+            self.set_aside.rules.push(rule);
+        } else {
+            let words = ui.get_review_word().to_string();
+            self.set_aside.words.push((rule, words));
+        }
+        tracing::info!(
+            ?rule,
+            whole_rule,
+            rules = self.set_aside.rules.len(),
+            words = self.set_aside.words.len(),
+            "set a grammar suggestion aside"
+        );
+        self.grammar_review(ui)
     }
 
     fn thesaurus(&mut self, ui: &EditorWindow) -> Result<()> {
@@ -493,6 +408,8 @@ impl EditorController {
             "grammar" => self.grammar_review(ui)?,
             "thesaurus" => self.thesaurus(ui)?,
             "suggestion-use" => self.accept_suggestion(ui)?,
+            "suggestion-ignore" => self.ignore(ui, false)?,
+            "suggestion-ignore-rule" => self.ignore(ui, true)?,
             "properties" => {
                 ui.set_metadata(self.properties_form());
                 ui.set_dialog(cmd.into());
@@ -582,6 +499,72 @@ mod tests {
         assert_eq!(synonyms("Quick", Language::British)[0], "Fast");
         assert_eq!(synonyms("سَرِيع", Language::Arabic)[0], "عاجل");
         assert!(synonyms("quick", Language::Arabic).is_empty());
+    }
+    fn plain(text: &str) -> Paragraph {
+        Paragraph {
+            runs: vec![Run {
+                text: text.into(),
+                format: Format::default(),
+                picture: None,
+            }],
+            ..Default::default()
+        }
+    }
+    /// The text with every suggestion taken.
+    fn corrected(text: &str) -> String {
+        let mut fixes = grammar(&plain(text));
+        fixes.sort_by_key(|f| f.range.start);
+        let mut out = text.to_owned();
+        for fix in fixes.iter().rev() {
+            out.replace_range(fix.range.clone(), &fix.replacement);
+        }
+        out
+    }
+    #[test]
+    fn mistakes_of_both_languages_are_corrected() {
+        for (wrong, right) in [
+            ("She have a apple.", "She has an apple."),
+            ("We waited a hour.", "We waited an hour."),
+            ("He bought an car.", "He bought a car."),
+            ("You could of called.", "You could have called."),
+            ("It is more then 5 days.", "It is more than 5 days."),
+            ("Its been a long day.", "It's been a long day."),
+            ("Their is a problem.", "There is a problem."),
+            ("The dog lost it's own ball.", "The dog lost its own ball."),
+            ("We saw the the end.", "We saw the end."),
+            ("Wait , please", "Wait, please"),
+            ("One,two", "One, two"),
+            ("ذهبت الى المدرسه.", "ذهبت إلى المدرسة."),
+            ("قرأت و كتبت الدرس.", "قرأت وكتبت الدرس."),
+            ("هل وصلت?", "هل وصلت؟"),
+            ("أحب القهوة ,والشاي", "أحب القهوة، والشاي"),
+            ("هذا المدرسة جديدة.", "هذه المدرسة جديدة."),
+        ] {
+            assert_eq!(corrected(wrong), right);
+            assert_eq!(corrected(right), right);
+        }
+    }
+    #[test]
+    fn text_that_is_right_has_no_suggestions() {
+        for text in [
+            "He said that that was fine, and she had had enough.",
+            "Vitamin A is in an orange; an hour is enough.",
+            "It is a one-time fee for a European user.",
+            "Would he have come if they were here?",
+            "The file is called notes.docx (version 2.0).",
+            "Its own colour changed, of course.",
+            "See you at 10:30, e.g. in the lobby.",
+            "If you are ready, say so: we wait.",
+            "ذهبنا إلى المدرسة، ثم عدنا إلى البيت.",
+            "اشترى محمد كتابًا كتابًا حتى امتلأ الرف.",
+            "قال: «هل وصلت الرسالة؟» فأجبته: نعم.",
+            "كتابه الجديد في مكتبه.",
+            "استخدام الحاسوب، واجتماع الفريق، وهذا الكتاب جديد.",
+            "يبدأ الدرس الساعة 10:30 صباحًا.",
+        ] {
+            assert_eq!(corrected(text), text);
+            assert!(grammar(&plain(text)).is_empty(), "{text}");
+        }
     }
     #[test]
     fn escaped_property_values_and_invalid_fields() {

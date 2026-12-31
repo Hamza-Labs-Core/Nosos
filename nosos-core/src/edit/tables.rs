@@ -316,7 +316,11 @@ impl EditSession {
     /// Delete a table and all that is in it. A document that would have no
     /// text after it gets an empty paragraph.
     pub fn delete_table(&mut self, block: usize) -> Result<()> {
-        let lists = lists_of(self.rows_at(block)?);
+        let rows = self.rows_at(block)?;
+        if locks::in_rows(rows) {
+            return Err(locks::LOCKED);
+        }
+        let lists = lists_of(rows);
         let blocks = &self.doc.blocks;
         let text = |b: Option<&Block>| matches!(b, Some(Block::Paragraph(_)));
         let before = block.checked_sub(1).and_then(|b| blocks.get(b));
@@ -370,7 +374,17 @@ impl EditSession {
     ) -> Result<()> {
         let mut rows = self.rows_at(block)?.to_vec();
         let mut lists = lists_of(&rows);
+        let held = locks::Held::of(&rows);
         change(&mut rows);
+        // A new row looks like the one beside it, but is not in its controls.
+        let new = rows.iter_mut().flatten().filter(|c| c.origin.new_cell);
+        for p in new.flat_map(|c| &mut c.paragraphs) {
+            p.format.control_locked = false;
+            for run in &mut p.runs {
+                run.format.control_locked = false;
+            }
+        }
+        held.is_in(&rows)?;
         let known = self.all_lists(&self.styles());
         self.place_text(&mut rows)?;
         for cell in rows.iter_mut().flatten().filter(|c| c.origin.new_cell) {

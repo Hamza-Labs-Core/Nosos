@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use nosos_core::merge::{letters, marker, Recipients};
+use nosos_core::merge::{discover, letters, letters_odt, marker, Place, Recipients};
 use std::collections::HashSet;
 
 const PDF_FAILED: &str = "could not render merged PDF";
@@ -24,6 +24,56 @@ impl Session {
             .collect();
         list.addresses(&rows, arabic)
     }
+}
+
+/// The fields of a template and the places each one is in, in a line. A field
+/// that is no column of the list is told apart.
+fn fields_told(fields: &[(String, Vec<Place>)], list: &Recipients, ar: bool) -> String {
+    let place = |place: &Place| match (place, ar) {
+        (Place::Body, true) => "النص",
+        (Place::Header, true) => "الترويسة",
+        (Place::Footer, true) => "التذييل",
+        (Place::Body, false) => "text",
+        (Place::Header, false) => "header",
+        (Place::Footer, false) => "footer",
+    };
+    let told = fields.iter().map(|(key, places)| {
+        let known = matches!(key.as_str(), "NososGreeting" | "NososAddress")
+            || list.headers.iter().any(|h| h.eq_ignore_ascii_case(key));
+        let places: Vec<_> = places.iter().map(place).collect();
+        let missing = match (known, ar) {
+            (true, _) => "",
+            (false, true) => " ✕ ليس في القائمة",
+            (false, false) => " ✕ not in the list",
+        };
+        let and = if ar { "، " } else { ", " };
+        format!("{key} ({}){missing}", places.join(and))
+    });
+    let title = if ar { "الحقول:" } else { "Fields:" };
+    let told: Vec<_> = told.collect();
+    format!("{title} {}", told.join(" · "))
+}
+
+/// The words of a merged letter with what is at the top and the foot of its
+/// pages, each of them once.
+fn letter_text(doc: &Document) -> String {
+    let words = |all: &[Paragraph]| -> Vec<String> {
+        all.iter()
+            .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            .filter(|line| !line.trim().is_empty())
+            .collect()
+    };
+    let mut aside: Vec<String> = vec![];
+    let mut names: Vec<_> = doc.running.keys().collect();
+    names.sort();
+    let running = names.into_iter().flat_map(|name| words(&doc.running[name]));
+    let first = words(&doc.header).into_iter().chain(words(&doc.footer));
+    for line in first.chain(running) {
+        if !aside.contains(&line) {
+            aside.push(line)
+        }
+    }
+    aside.join("\n")
 }
 
 fn draft(address: &str, subject: &str, body: &str) -> Result<String> {
@@ -58,6 +108,7 @@ impl EditorController {
         let ar = ui.get_ui_rtl();
         let msg = |en: &str, arabic: &str| SharedString::from(if ar { arabic } else { en });
         ui.set_merge_status("".into());
+        ui.set_merge_fields("".into());
         ui.set_merge_preview("".into());
         if action.is_empty() && self.merge.list.is_none() {
             ui.set_merge_arabic(ar);
@@ -206,7 +257,7 @@ impl EditorController {
             return Err("invalid merge template");
         }
         let template = write_docx(self.edit.document())?;
-        if matches!(action, "docx" | "pdf" | "each") {
+        if matches!(action, "docx" | "odt" | "pdf" | "each") {
             if included.is_empty() {
                 return Err("invalid merge template");
             }
@@ -237,8 +288,13 @@ impl EditorController {
                     write(&p, &letters(&template, list, &[*i], arabic)?)?
                 }
             } else {
-                let bytes = letters(&template, list, &included, arabic)?;
                 let path = base.with_extension(action);
+                if action == "odt" {
+                    write(&path, &letters_odt(&template, list, &included, arabic)?)?;
+                    ui.set_merge_status(if ar { "تم الحفظ" } else { "Saved" }.into());
+                    return Ok(());
+                }
+                let bytes = letters(&template, list, &included, arabic)?;
                 if action == "pdf" {
                     let job = crate::print::to_pdf(nosos_core::parse(&bytes)?, "")
                         .map_err(|_| PDF_FAILED)?;
@@ -253,9 +309,32 @@ impl EditorController {
             ui.set_merge_status(if ar { "تم الحفظ" } else { "Saved" }.into());
             return Ok(());
         }
-        let merged = letters(&template, list, &[row], arabic)?;
-        let text = EditSession::open(&merged)?.full_text();
-        ui.set_merge_preview(format!("{recipient}\n\n{text}").into());
+        let fields = discover(&template)?;
+        if !fields.is_empty() {
+            ui.set_merge_fields(fields_told(&fields, list, ar).into());
+        }
+        let merged = EditSession::open(&letters(&template, list, &[row], arabic)?)?;
+        let text = merged.full_text();
+        let aside = letter_text(merged.document());
+        let aside = if aside.is_empty() {
+            aside
+        } else {
+            let title = if ar {
+                "الترويسة والتذييل"
+            } else {
+                "Header and footer"
+            };
+            format!("\n\n— {title} —\n{aside}")
+        };
+        ui.set_merge_preview(format!("{recipient}\n\n{text}{aside}").into());
+        tracing::info!(
+            fields = fields.len(),
+            in_headers = fields
+                .iter()
+                .filter(|(_, all)| all.iter().any(|place| *place != Place::Body))
+                .count(),
+            "previewed a merged letter"
+        );
         if action == "email" {
             if !selected {
                 return Err("invalid merge template");

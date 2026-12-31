@@ -3,8 +3,8 @@
 //! read again.
 use nosos_core::{
     edit::{
-        digits, DocPos, DocRange, EditSession, PageSetup, ParaFormatPatch, StoryAt, EVEN, EVERY,
-        FIRST, NO_ROOM,
+        digits, DocPos, DocRange, EditSession, PageSetup, ParaFormatPatch, StoryAt, TextMatch,
+        EVEN, EVERY, FIRST, NO_ROOM,
     },
     parse, story_layout, Block, DocumentLayout, PageField,
 };
@@ -947,6 +947,43 @@ fn section_options_preserve_other_sections_and_restart_dynamic_fields() {
     assert_eq!(layout.pages().len(), 3);
     assert!(layout.pages()[1].text.is_empty());
     assert!(layout.pages()[2].text.contains("Page i of iii"));
+}
+
+#[test]
+fn a_header_that_is_not_searched_to_its_end_stops_every_replacement() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    let (text, revision) = (edit.full_text(), edit.revision());
+    let file = save(&edit);
+    let found = [TextMatch {
+        at: (0, None),
+        start: 0,
+        end: 4,
+    }];
+    assert!(edit.can_replace(&found[0]));
+    let plain = edit.replace_everywhere(&found, |_| Err("cut"), |_, _| "Item".into());
+    assert_eq!(plain.err(), Some("cut"));
+    let dressed = edit.replace_and_format(
+        &found,
+        |_| Err("cut"),
+        |_, _| "Item".into(),
+        |_, _, _| Ok(()),
+    );
+    assert_eq!(dressed.err(), Some("cut"));
+    assert_eq!((edit.full_text(), edit.revision()), (text, revision));
+    assert!(!edit.can_undo());
+    assert_eq!(save(&edit), file);
+    // The search that ends replaces, and sees the paragraph around a match.
+    edit.replace_everywhere(
+        &found,
+        |_| Ok(vec![]),
+        |text, range| {
+            assert_eq!(&text[range.clone()], "Part");
+            text[range.end..].trim().to_uppercase()
+        },
+    )
+    .unwrap();
+    assert!(edit.full_text().starts_with("ONE one"));
+    assert!(edit.undo() && !edit.can_undo());
 }
 
 #[test]

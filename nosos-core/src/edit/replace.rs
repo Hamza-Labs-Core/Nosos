@@ -44,7 +44,11 @@ pub(super) fn paragraph_at_mut(doc: &mut Document, at: ParagraphAt) -> Option<&m
 /// mark, a picture, a page number, or text a tracked change deleted.
 fn writable(run: &Run) -> bool {
     let f = &run.format;
-    lends_format(f) && !f.generated_marker && f.field.is_none() && run.picture.is_none()
+    lends_format(f)
+        && !f.generated_marker
+        && !f.control_locked
+        && f.field.is_none()
+        && run.picture.is_none()
 }
 
 /// The part of `old` that `new` changes. Letters that are the same at either
@@ -346,16 +350,27 @@ impl EditSession {
         found: &[TextMatch],
         with: impl Fn(&str) -> String,
     ) -> Result<Vec<(TextMatch, Range<usize>)>> {
-        self.ensure_editable()?;
-        self.write_matches(found.iter().map(|m| (m, ())).collect(), |old, ()| with(old))
+        self.replace_in_text(found, |text, range| with(&text[range]))
     }
 
-    /// Replace each piece with what `with` makes of its text and of what came
-    /// with it.
+    /// The same, and `with` also sees the paragraph around the piece: it gets
+    /// all its text and where the piece is in it.
+    pub fn replace_in_text(
+        &mut self,
+        found: &[TextMatch],
+        with: impl Fn(&str, Range<usize>) -> String,
+    ) -> Result<Vec<(TextMatch, Range<usize>)>> {
+        self.ensure_editable()?;
+        let found = found.iter().map(|m| (m, ())).collect();
+        self.write_matches(found, |text, range, ()| with(text, range))
+    }
+
+    /// Replace each piece with what `with` makes of the paragraph, of where the
+    /// piece is in it and of what came with it.
     pub(super) fn write_matches<T: Copy>(
         &mut self,
         mut found: Vec<(&TextMatch, T)>,
-        with: impl Fn(&str, T) -> String,
+        with: impl Fn(&str, Range<usize>, T) -> String,
     ) -> Result<Vec<(TextMatch, Range<usize>)>> {
         found.retain(|(m, _)| self.can_replace(m));
         found.sort_by_key(|(m, _)| *m);
@@ -372,7 +387,7 @@ impl EditSession {
             let mut shift = 0isize;
             for (m, value) in matches {
                 let old = text.get(m.start..m.end).ok_or("invalid selection")?;
-                let new = with(old, *value);
+                let new = with(&text, m.start..m.end, *value);
                 let start = m.start.saturating_add_signed(shift);
                 done.push(((*m).clone(), start..start + new.len()));
                 shift += new.len() as isize - old.len() as isize;

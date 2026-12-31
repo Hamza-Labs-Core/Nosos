@@ -2,6 +2,8 @@
 //! The document source list is a Word bibliography custom XML data store.
 use super::*;
 use std::fmt::Write as _;
+mod entry;
+pub(super) use entry::ITALIC;
 const NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/bibliography";
 const DS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/customXml";
 
@@ -12,17 +14,151 @@ pub enum CitationStyle {
     Mla,
     Chicago,
     Ieee,
+    Harvard,
+    Vancouver,
+    Iso690,
+    Nature,
 }
 impl CitationStyle {
-    pub const ALL: [Self; 4] = [Self::Apa, Self::Mla, Self::Chicago, Self::Ieee];
+    pub const ALL: [Self; 8] = [
+        Self::Apa,
+        Self::Mla,
+        Self::Chicago,
+        Self::Ieee,
+        Self::Harvard,
+        Self::Vancouver,
+        Self::Iso690,
+        Self::Nature,
+    ];
+    /// The name in the file, and the style sheet that Word knows it by.
     fn names(self) -> (&'static str, &'static str) {
         match self {
             Self::Apa => ("APA", "APASixthEditionOfficeOnline.xsl"),
             Self::Mla => ("MLA", "MLASeventhEditionOfficeOnline.xsl"),
             Self::Chicago => ("Chicago", "CHICAGOOfficeOnline.xsl"),
             Self::Ieee => ("IEEE", "IEEEOfficeOnline.xsl"),
+            Self::Harvard => ("Harvard", "HarvardAnglia2008OfficeOnline.xsl"),
+            Self::Vancouver => ("Vancouver", "Vancouver.XSL"),
+            Self::Iso690 => ("ISO 690", "ISO690.XSL"),
+            Self::Nature => ("Nature", "Nature.XSL"),
         }
     }
+    /// The sources have numbers, in the order they are cited in.
+    pub(super) fn numbered(self) -> bool {
+        matches!(self, Self::Ieee | Self::Vancouver | Self::Nature)
+    }
+    /// The number stands above the line.
+    pub(super) fn raised(self) -> bool {
+        self == Self::Nature
+    }
+}
+
+/// What a source is. Word has a type of its own for most of them. A thesis is
+/// a report that says which one it is, and a standard says so too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceKind {
+    #[default]
+    Book,
+    Article,
+    Report,
+    Website,
+    Other,
+    BookSection,
+    Conference,
+    Thesis,
+    Patent,
+    Standard,
+}
+impl SourceKind {
+    /// The first five are where they were before there were more.
+    pub const ALL: [Self; 10] = [
+        Self::Book,
+        Self::Article,
+        Self::Report,
+        Self::Website,
+        Self::Other,
+        Self::BookSection,
+        Self::Conference,
+        Self::Thesis,
+        Self::Patent,
+        Self::Standard,
+    ];
+    const STANDARD: &'static str = "Standard";
+
+    pub fn of(source: &Source) -> Self {
+        match source.kind.as_str() {
+            "" | "Book" => Self::Book,
+            "BookSection" => Self::BookSection,
+            "JournalArticle" | "ArticleInAPeriodical" => Self::Article,
+            "ConferenceProceedings" => Self::Conference,
+            "Report" if !source.genre.is_empty() => Self::Thesis,
+            "Report" => Self::Report,
+            "InternetSite" | "DocumentFromInternetSite" => Self::Website,
+            "Patent" => Self::Patent,
+            _ if source.genre == Self::STANDARD => Self::Standard,
+            _ => Self::Other,
+        }
+    }
+
+    /// Make this source one of this kind. One that is keeps its type of Word,
+    /// which can say more.
+    pub fn give(self, source: &mut Source) {
+        if Self::of(source) == self && !source.kind.is_empty() {
+            return;
+        }
+        source.kind = match self {
+            Self::Book => "Book",
+            Self::BookSection => "BookSection",
+            Self::Article => "JournalArticle",
+            Self::Conference => "ConferenceProceedings",
+            Self::Report | Self::Thesis => "Report",
+            Self::Website => "InternetSite",
+            Self::Patent => "Patent",
+            Self::Standard | Self::Other => "Misc",
+        }
+        .into();
+        source.genre = match self {
+            Self::Standard => Self::STANDARD.into(),
+            Self::Thesis if source.arabic() => "أطروحة دكتوراه".into(),
+            Self::Thesis => "Doctoral dissertation".into(),
+            _ => String::new(),
+        };
+    }
+}
+
+/// The elements that can name the larger work a source is in.
+const CONTAINERS: [&str; 6] = [
+    "JournalName",
+    "BookTitle",
+    "ConferenceName",
+    "InternetSiteTitle",
+    "PublicationTitle",
+    "PeriodicalTitle",
+];
+const PUBLISHERS: [&str; 2] = ["Publisher", "Institution"];
+const NUMBERS: [&str; 2] = ["StandardNumber", "PatentNumber"];
+const GENRES: [&str; 2] = ["ThesisType", "Type"];
+
+/// The element of a source that has a value, of several that can: the usual one
+/// of its type first.
+fn held(n: Node<'_>, usual: &'static str, all: &[&'static str]) -> Option<&'static str> {
+    std::iter::once(usual)
+        .chain(all.iter().copied())
+        .find(|k| !field(n, k).is_empty())
+}
+fn usual_names(kind: &str) -> [&'static str; 4] {
+    let container = match kind {
+        "BookSection" => "BookTitle",
+        "ConferenceProceedings" => "ConferenceName",
+        "InternetSite" | "DocumentFromInternetSite" => "InternetSiteTitle",
+        "ArticleInAPeriodical" => "PeriodicalTitle",
+        "Misc" => "PublicationTitle",
+        _ => "JournalName",
+    };
+    let publisher = PUBLISHERS[usize::from(kind == "Report")];
+    let number = NUMBERS[usize::from(kind == "Patent")];
+    let genre = GENRES[usize::from(kind != "Report")];
+    [container, publisher, number, genre]
 }
 
 /// Author names use BibTeX's "Last, First and Last, First" convention.
@@ -39,6 +175,19 @@ pub struct Source {
     pub issue: String,
     pub pages: String,
     pub url: String,
+    /// Written as the author is.
+    pub editor: String,
+    pub edition: String,
+    pub city: String,
+    pub month: String,
+    pub day: String,
+    /// The day a page was read, as year-month-day.
+    pub accessed: String,
+    pub doi: String,
+    /// Of a patent, a standard or a report.
+    pub number: String,
+    /// Which thesis a report is, or "Standard".
+    pub genre: String,
 }
 fn field(n: Node<'_>, k: &str) -> String {
     find(n, k).and_then(|v| v.text()).unwrap_or_default().into()
@@ -93,35 +242,60 @@ pub(super) fn key(s: &str) -> String {
         .collect()
 }
 impl Source {
-    fn read(n: Node<'_>) -> Self {
-        let author = find(n, "Author").and_then(|a| find(a, "Author"));
-        let mut authors = vec![];
-        if let Some(a) = author {
+    /// The people with a role, such as `Author` or `Editor`.
+    fn people(n: Node<'_>, role: &str) -> String {
+        let mut people = vec![];
+        if let Some(a) = find(n, "Author").and_then(|a| find(a, role)) {
             for person in a.descendants().filter(|v| name(*v) == "Person") {
                 let last = field(person, "Last");
                 let first = field(person, "First");
-                authors.push(if first.is_empty() {
+                people.push(if first.is_empty() {
                     last
                 } else {
                     format!("{last}, {first}")
                 });
             }
-            if authors.is_empty() {
-                authors.push(field(a, "Corporate"));
+            if people.is_empty() {
+                people.push(field(a, "Corporate"));
             }
         }
+        people.join(" and ")
+    }
+    fn read(n: Node<'_>) -> Self {
+        let kind = field(n, "SourceType");
+        let [container, publisher, number, genre] = usual_names(&kind);
+        let value = |usual, all: &[&'static str]| {
+            held(n, usual, all).map_or_else(String::new, |k| field(n, k))
+        };
+        let mut accessed = field(n, "YearAccessed");
+        for part in ["MonthAccessed", "DayAccessed"] {
+            let part = field(n, part);
+            if accessed.is_empty() || part.is_empty() {
+                break;
+            }
+            write!(accessed, "-{part}").unwrap();
+        }
         Self {
-            author: authors.join(" and "),
+            author: Self::people(n, "Author"),
+            editor: Self::people(n, "Editor"),
             tag: field(n, "Tag"),
-            kind: field(n, "SourceType"),
             title: field(n, "Title"),
             year: field(n, "Year"),
-            publisher: field(n, "Publisher"),
-            journal: field(n, "JournalName"),
+            month: field(n, "Month"),
+            day: field(n, "Day"),
+            publisher: value(publisher, &PUBLISHERS),
+            journal: value(container, &CONTAINERS),
+            number: value(number, &NUMBERS),
+            genre: value(genre, &GENRES),
             volume: field(n, "Volume"),
             issue: field(n, "Issue"),
             pages: field(n, "Pages"),
             url: field(n, "URL"),
+            edition: field(n, "Edition"),
+            city: field(n, "City"),
+            doi: field(n, "DOI"),
+            accessed,
+            kind,
         }
     }
     pub(super) fn validate(&self) -> Result<()> {
@@ -143,6 +317,15 @@ impl Source {
                 &self.issue,
                 &self.pages,
                 &self.url,
+                &self.editor,
+                &self.edition,
+                &self.city,
+                &self.month,
+                &self.day,
+                &self.accessed,
+                &self.doi,
+                &self.number,
+                &self.genre,
             ]
             .into_iter()
             .any(|s| s.len() > 2048 || s.chars().any(char::is_control))
@@ -170,15 +353,87 @@ impl Source {
         if let Some(ident) = old.and_then(|n| find(n, "Guid")) {
             out.push_str(contents(ident));
         }
-        // Keep middle names, corporate authors and additional contributor roles.
-        if let Some(author) = old
-            .filter(|n| Self::read(*n).author == self.author)
-            .and_then(|n| find(n, "Author"))
-        {
-            out.push_str(contents(author));
-        } else if !self.author.is_empty() {
-            out.push_str("<b:Author><b:Author><b:NameList>");
-            for (last, first) in names(&self.author) {
+        out.push_str(&self.contributors(old));
+        let [container, publisher, number, genre] = usual_names(kind);
+        // A value stays in the element it was read from while the type is the
+        // same.
+        let own = |usual: &'static str, all: &[&'static str]| {
+            old.filter(|n| field(*n, "SourceType") == kind)
+                .and_then(|n| held(n, usual, all))
+                .unwrap_or(usual)
+        };
+        let mut day = self.accessed.splitn(3, '-');
+        let [year_read, month_read, day_read] = [(); 3].map(|()| day.next().unwrap_or(""));
+        let values: [(&str, &str); 18] = [
+            ("Title", self.title.as_str()),
+            ("Year", &self.year),
+            ("Month", &self.month),
+            ("Day", &self.day),
+            ("City", &self.city),
+            (own(publisher, &PUBLISHERS), &self.publisher),
+            (own(container, &CONTAINERS), &self.journal),
+            ("Volume", &self.volume),
+            ("Issue", &self.issue),
+            ("Edition", &self.edition),
+            ("Pages", &self.pages),
+            (own(number, &NUMBERS), &self.number),
+            (own(genre, &GENRES), &self.genre),
+            ("YearAccessed", year_read),
+            ("MonthAccessed", month_read),
+            ("DayAccessed", day_read),
+            ("URL", &self.url),
+            ("DOI", &self.doi),
+        ];
+        for (k, v) in values {
+            if !v.is_empty() {
+                write!(out, "<b:{k}>{}</b:{k}>", escaped(v)).unwrap();
+            }
+        }
+        if let Some(n) = old {
+            // The elements these values were read from.
+            let [container, publisher, number, genre] = usual_names(&field(n, "SourceType"));
+            let read = [
+                held(n, container, &CONTAINERS),
+                held(n, publisher, &PUBLISHERS),
+                held(n, number, &NUMBERS),
+                held(n, genre, &GENRES),
+            ];
+            for extra in n.children().filter(|c| {
+                let k = name(*c);
+                c.is_element()
+                    && !matches!(k, "Tag" | "SourceType" | "Guid" | "Author")
+                    && !values.iter().any(|(own, _)| *own == k)
+                    && !read.contains(&Some(k))
+            }) {
+                out.push_str(contents(extra));
+            }
+        }
+        out + "</b:Source>"
+    }
+    /// The people of a source. Middle names, corporate authors and other roles
+    /// stay as the file has them.
+    fn contributors(&self, old: Option<Node<'_>>) -> String {
+        let before = old.map(Self::read).unwrap_or_default();
+        let kept = old.and_then(|n| find(n, "Author"));
+        if let Some(kept) = kept {
+            if before.author == self.author && before.editor == self.editor {
+                return contents(kept).to_owned();
+            }
+        }
+        let mut out = String::new();
+        for (role, now, then) in [
+            ("Author", &self.author, &before.author),
+            ("Editor", &self.editor, &before.editor),
+        ] {
+            if let Some(same) = kept.filter(|_| now == then).and_then(|n| find(n, role)) {
+                out.push_str(contents(same));
+                continue;
+            }
+            if now.is_empty() {
+                continue;
+            }
+            write!(out, "<b:{role}><b:NameList>").unwrap();
+            for (last, first) in names(now) {
                 write!(
                     out,
                     "<b:Person><b:Last>{}</b:Last><b:First>{}</b:First></b:Person>",
@@ -187,45 +442,24 @@ impl Source {
                 )
                 .unwrap();
             }
-            out.push_str("</b:NameList></b:Author></b:Author>");
+            write!(out, "</b:NameList></b:{role}>").unwrap();
         }
-        for (k, v) in [
-            ("Title", &self.title),
-            ("Year", &self.year),
-            ("Publisher", &self.publisher),
-            ("JournalName", &self.journal),
-            ("Volume", &self.volume),
-            ("Issue", &self.issue),
-            ("Pages", &self.pages),
-            ("URL", &self.url),
-        ] {
-            if !v.is_empty() {
-                write!(out, "<b:{k}>{}</b:{k}>", escaped(v)).unwrap();
+        for other in kept.into_iter().flat_map(|n| n.children()) {
+            if other.is_element() && !matches!(name(other), "Author" | "Editor") {
+                out.push_str(contents(other));
             }
         }
-        if let Some(n) = old {
-            for extra in n.children().filter(|c| {
-                c.is_element()
-                    && !matches!(
-                        name(*c),
-                        "Tag"
-                            | "SourceType"
-                            | "Guid"
-                            | "Author"
-                            | "Title"
-                            | "Year"
-                            | "Publisher"
-                            | "JournalName"
-                            | "Volume"
-                            | "Issue"
-                            | "Pages"
-                            | "URL"
-                    )
-            }) {
-                out.push_str(contents(extra));
-            }
+        if out.is_empty() {
+            out
+        } else {
+            format!("<b:Author>{out}</b:Author>")
         }
-        out + "</b:Source>"
+    }
+    /// What this source looks like in a style, in the text and in the list,
+    /// for somebody who is writing it down.
+    pub fn preview(&self, style: CitationStyle, index: usize) -> (String, String) {
+        let listed = self.entry(style, index).replace(ITALIC, "");
+        (self.citation(style, index), listed)
     }
     pub(super) fn arabic(&self) -> bool {
         self.author
@@ -233,110 +467,6 @@ impl Source {
             .chain(self.title.chars())
             .find(|c| c.is_alphabetic())
             .is_some_and(crate::is_arabic)
-    }
-    pub(super) fn citation(&self, style: CitationStyle, index: usize) -> String {
-        let ar = self.arabic();
-        let last: Vec<_> = names(&self.author).map(|(s, _)| s.to_owned()).collect();
-        let label = if last.is_empty() {
-            self.title.clone()
-        } else if last.len() >= 3 && (style != CitationStyle::Chicago || last.len() > 3) {
-            format!("{} {}", last[0], if ar { "وآخرون" } else { "et al." })
-        } else {
-            join(&last, ar, style == CitationStyle::Apa)
-        };
-        let year = if self.year.is_empty() {
-            if ar {
-                "د.ت."
-            } else {
-                "n.d."
-            }
-        } else {
-            &self.year
-        };
-        let comma = if ar { "،" } else { "," };
-        match style {
-            CitationStyle::Apa => format!("({label}{comma} {year})"),
-            CitationStyle::Mla => format!("({label})"),
-            CitationStyle::Chicago => format!("({label} {year})"),
-            CitationStyle::Ieee => format!("[{index}]"),
-        }
-    }
-    pub(super) fn entry(&self, style: CitationStyle, index: usize) -> String {
-        let ar = self.arabic();
-        let comma = if ar { "، " } else { ", " };
-        let people: Vec<_> = names(&self.author)
-            .enumerate()
-            .map(|(i, (last, first))| {
-                let given = if !ar && matches!(style, CitationStyle::Apa | CitationStyle::Ieee) {
-                    first
-                        .split_whitespace()
-                        .filter_map(|w| w.chars().next())
-                        .map(|c| format!("{c}."))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                } else {
-                    first.to_owned()
-                };
-                if first.is_empty() {
-                    last.to_owned()
-                } else if ar
-                    || style == CitationStyle::Ieee
-                    || (i > 0 && style != CitationStyle::Apa)
-                {
-                    format!("{given} {last}")
-                } else {
-                    format!("{last}{comma}{given}")
-                }
-            })
-            .collect();
-        let mut author = join(&people, ar, style == CitationStyle::Apa);
-        if !author.is_empty() && !author.ends_with('.') {
-            author.push('.');
-        }
-        let mut venue = self.journal.clone();
-        if !self.volume.is_empty() {
-            write!(venue, "{comma}{}", self.volume).unwrap();
-        }
-        if !self.issue.is_empty() {
-            write!(venue, "({})", self.issue).unwrap();
-        }
-        let venue = [venue.as_str(), &self.publisher, &self.pages]
-            .into_iter()
-            .filter(|v| !v.is_empty())
-            .collect::<Vec<_>>()
-            .join(comma);
-        let year = if self.year.is_empty() {
-            if ar {
-                "د.ت."
-            } else {
-                "n.d."
-            }
-        } else {
-            &self.year
-        };
-        let title = self.title.trim_end_matches('.');
-        let mut out = match style {
-            CitationStyle::Apa => format!("{author} ({year}). {title}. {venue}"),
-            CitationStyle::Mla => format!(
-                "{author} {title}. {venue}{}{year}",
-                if venue.is_empty() { "" } else { comma }
-            ),
-            CitationStyle::Chicago => format!("{author} {year}. {title}. {venue}"),
-            CitationStyle::Ieee => format!(
-                "[{index}] {}{comma}“{title}”{comma}{venue}{}{year}",
-                author.trim_end_matches('.'),
-                if venue.is_empty() { "" } else { comma }
-            ),
-        }
-        .trim()
-        .to_owned();
-        if !out.ends_with('.') {
-            out.push('.');
-        }
-        if !self.url.is_empty() {
-            write!(out, " {}", self.url).unwrap();
-        }
-        out
     }
 }
 fn store(parts: &Parts) -> Option<(&str, roxmltree::Document<'_>)> {
@@ -455,6 +585,7 @@ impl EditSession {
             }
             data.push_str("</b:Sources>");
             xml(data.as_bytes())?;
+            tracing::info!(count = sources.len(), ?style, "saved the source list");
             pkg.changed.insert(path, data.into_bytes());
             Ok(())
         })
@@ -531,9 +662,17 @@ pub fn bibtex(text: &str) -> Result<Vec<Source>> {
                 "article" => "JournalArticle",
                 "incollection" | "inbook" => "BookSection",
                 "inproceedings" | "conference" | "proceedings" => "ConferenceProceedings",
-                "techreport" | "phdthesis" | "mastersthesis" => "Report",
-                "online" => "InternetSite",
+                "techreport" | "phdthesis" | "mastersthesis" | "thesis" | "report" => "Report",
+                "online" | "electronic" | "www" => "InternetSite",
+                "patent" => "Patent",
                 _ => "Misc",
+            }
+            .into(),
+            genre: match kind.as_str() {
+                "phdthesis" | "thesis" => "Doctoral dissertation",
+                "mastersthesis" => "Master’s thesis",
+                "standard" => SourceKind::STANDARD,
+                _ => "",
             }
             .into(),
             ..Default::default()
@@ -558,12 +697,24 @@ pub fn bibtex(text: &str) -> Result<Vec<Source>> {
                 "author" => source.author = value,
                 "year" => source.year = value,
                 "publisher" | "institution" | "school" => source.publisher = value,
-                "journal" | "booktitle" => source.journal = value,
+                "journal" | "journaltitle" | "booktitle" | "organization" => source.journal = value,
                 "volume" => source.volume = value,
-                "number" => source.issue = value,
+                // The number of an article is its issue.
+                "number" if kind == "article" => source.issue = value,
+                "number" => source.number = value,
+                "issue" => source.issue = value,
+                "editor" => source.editor = value,
+                "edition" => source.edition = value,
+                "address" | "location" => source.city = value,
+                "month" => source.month = value,
+                "day" => source.day = value,
+                "type" if matches!(kind.as_str(), "thesis" | "phdthesis" | "mastersthesis") => {
+                    source.genre = value
+                }
+                "urldate" => source.accessed = value,
                 "pages" => source.pages = value.replace("--", "–"),
                 "url" => source.url = value,
-                "doi" if source.url.is_empty() => source.url = format!("https://doi.org/{value}"),
+                "doi" => source.doi = value,
                 _ => (),
             }
             if input.0.starts_with(',') {
@@ -581,6 +732,7 @@ pub fn bibtex(text: &str) -> Result<Vec<Source>> {
     if entries.is_empty() {
         return Err(BIB);
     }
+    tracing::info!(count = entries.len(), "read sources from BibTeX");
     Ok(entries)
 }
 

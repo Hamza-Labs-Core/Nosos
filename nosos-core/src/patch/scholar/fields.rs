@@ -3,7 +3,7 @@
 //! here. Index and authority marks have no visible placeholder in the text.
 use super::*;
 use crate::parse::{field_tokens, Token};
-use bibliography::key;
+use bibliography::{key, ITALIC};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -70,11 +70,18 @@ fn run(text: &str, heading: bool, rtl: bool) -> String {
 fn citation(source: &Source, style: CitationStyle, index: usize) -> String {
     let locale = if source.arabic() { 1025 } else { 1033 };
     let code = format!(r"CITATION {} \l {locale}", source.tag);
-    format!(
-        "{}{SEP}{}{END}",
-        begin(&code, false),
-        run(&source.citation(style, index), false, source.arabic())
-    )
+    let shown = run(&source.citation(style, index), false, source.arabic());
+    let field = format!("{}{SEP}{shown}{END}", begin(&code, false));
+    in_style(field, style)
+}
+/// The field of a citation, whose result stands above the line in some styles.
+fn in_style(field: String, style: CitationStyle) -> String {
+    if !style.raised() {
+        return field;
+    }
+    let result = format!("{SEP}<w:r><w:rPr>");
+    let raised = format!(r#"{result}<w:vertAlign w:val="superscript"/>"#);
+    field.replacen(&result, &raised, 1)
 }
 struct Field<'a> {
     first: Node<'a>,
@@ -347,7 +354,7 @@ fn lines(
                     Some((number, s))
                 })
                 .collect();
-            if style == CitationStyle::Ieee {
+            if style.numbered() {
                 refs.sort_by_key(|v| v.0);
             } else {
                 refs.sort_by_cached_key(|(_, s)| (key(&s.author), key(&s.year), key(&s.title)));
@@ -436,6 +443,19 @@ fn section(s: &Section, columns: u8) -> String {
         r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="{w}" w:h="{h}"/><w:pgMar w:top="{top}" w:right="{right}" w:bottom="{bottom}" w:left="{left}" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="{columns}" w:space="360"/>{bidi}</w:sectPr>"#
     )
 }
+/// The runs of a line, with the titles of works in italics.
+fn line(text: &str, heading: bool, rtl: bool) -> String {
+    let mut out = String::new();
+    for (part, words) in text.split(ITALIC).enumerate() {
+        let shown = run(words, heading, rtl);
+        if part % 2 == 1 {
+            out.push_str(&shown.replacen("<w:rPr>", "<w:rPr><w:i/><w:iCs/>", 1));
+        } else if part == 0 || !words.is_empty() {
+            out.push_str(&shown);
+        }
+    }
+    out
+}
 fn block(code: &str, list: Listing, rows: &[Line], s: &Section, insert: bool) -> String {
     let mut out = String::new();
     if insert && matches!(list, Listing::Index(_)) {
@@ -464,7 +484,7 @@ fn block(code: &str, list: Listing, rows: &[Line], s: &Section, insert: bool) ->
             out.push_str(&begin(code, false));
             out.push_str(SEP);
         }
-        out.push_str(&run(text, *heading, *rtl));
+        out.push_str(&line(text, *heading, *rtl));
         if i + 1 == rows.len() {
             out.push_str(END);
         }
@@ -543,10 +563,11 @@ impl EditSession {
                     };
                     let number = marks.cited[&tag.to_lowercase()];
                     // Keep Word's switches (locators, prefix, suffix and locale).
-                    let change =
+                    let (range, field) =
                         f.update_citation(&source.citation(style, number), source.arabic())?;
-                    budget = budget.checked_sub(change.1.len()).ok_or("entry limit")?;
-                    pkg.edits.push(change);
+                    let field = in_style(field, style);
+                    budget = budget.checked_sub(field.len()).ok_or("entry limit")?;
+                    pkg.edits.push((range, field));
                     continue;
                 }
                 let Some(existing) = f.listing() else {
@@ -586,7 +607,7 @@ impl EditSession {
                 } else if first == last {
                     let result = rows
                         .iter()
-                        .map(|Line(t, b, r)| run(t, *b, *r))
+                        .map(|Line(t, b, r)| line(t, *b, *r))
                         .collect::<Vec<_>>()
                         .join("<w:r><w:br/></w:r>");
                     (

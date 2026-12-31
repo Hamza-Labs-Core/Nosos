@@ -2,12 +2,14 @@
 //! Reference dialogs never log source text, file names or formulas.
 use super::*;
 use crate::ResearchForm;
-use nosos_core::scholar::{bibtex, equation_preview, CitationStyle, Listing, NoteOptions, Source};
+use nosos_core::edit::ParagraphAt;
+use nosos_core::scholar::{
+    bibtex, equation_preview, CitationStyle, Listing, NoteOptions, Source, SourceKind,
+};
 
 const BAD: &str = "invalid reference or equation";
 const BIB: &str = "invalid bibliography";
-const KINDS: [&str; 5] = ["Book", "JournalArticle", "Report", "InternetSite", "Misc"];
-const GALLERY: [&str; 18] = [
+const GALLERY: [&str; 36] = [
     r"\frac{a}{b}",
     r"\sqrt{x}",
     "x^2",
@@ -26,6 +28,24 @@ const GALLERY: [&str; 18] = [
     "لو(س)",
     "نها_{س→0} س",
     "س",
+    r"\sqrt[n]{x}",
+    r"\binom{n}{k}",
+    r"\cases(x&x≥0@-x&x<0)",
+    r"\lim_{x→0} x",
+    r"\prod_{i=1}^n x_i",
+    "x_i^2",
+    r"\hat{x}",
+    r"\bar{x}",
+    r"\vec{x}",
+    r"\tilde{x}",
+    r"\dot{x}",
+    r"\overline{AB}",
+    r"\left(\frac{a}{b}\right)",
+    r"\bmatrix(a&b@c&d)",
+    r"\left|x\right|",
+    r"\overbrace{x+y}^{n}",
+    r"\bigcup_{i=1}^n A_i",
+    r"\iint_D x",
 ];
 
 fn sources(ui: &EditorWindow, form: &mut ResearchForm, entries: &[Source]) {
@@ -46,17 +66,83 @@ fn sources(ui: &EditorWindow, form: &mut ResearchForm, entries: &[Source]) {
         .get((form.choice - 1) as usize)
         .cloned()
         .unwrap_or_default();
+    let kind = SourceKind::of(&s);
+    form.source_kind = SourceKind::ALL
+        .iter()
+        .position(|k| *k == kind)
+        .unwrap_or_default() as i32;
+    form.editor = s.editor.into();
+    form.edition = s.edition.into();
+    form.city = s.city.into();
+    form.month = s.month.into();
+    form.day = s.day.into();
+    form.volume = s.volume.into();
+    form.issue = s.issue.into();
+    form.pages = s.pages.into();
+    form.doi = s.doi.into();
+    form.url = s.url.into();
+    form.accessed = s.accessed.into();
+    form.number = s.number.into();
+    form.genre = if kind == SourceKind::Thesis {
+        s.genre.into()
+    } else {
+        "".into()
+    };
     form.author = s.author.into();
     form.title = s.title.into();
     form.tag = s.tag.into();
     form.year = s.year.into();
     form.publisher = s.publisher.into();
     form.journal = s.journal.into();
-    form.source_kind = if s.kind.is_empty() {
-        0
-    } else {
-        KINDS.iter().position(|&k| k == s.kind).unwrap_or(4) as i32
+}
+fn kind_of(form: &ResearchForm) -> Result<SourceKind> {
+    let kind = SourceKind::ALL.get(form.source_kind as usize);
+    kind.copied().ok_or(BIB)
+}
+/// Write what is in the form into a source. What it does not show stays.
+fn fill(kind: SourceKind, form: &ResearchForm, source: &mut Source) {
+    for (own, typed) in [
+        (&mut source.tag, form.tag.to_string()),
+        (&mut source.author, form.author.replace('،', ",")),
+        (&mut source.editor, form.editor.replace('،', ",")),
+        (&mut source.title, form.title.to_string()),
+        (&mut source.year, form.year.to_string()),
+        (&mut source.month, form.month.to_string()),
+        (&mut source.day, form.day.to_string()),
+        (&mut source.publisher, form.publisher.to_string()),
+        (&mut source.journal, form.journal.to_string()),
+        (&mut source.edition, form.edition.to_string()),
+        (&mut source.city, form.city.to_string()),
+        (&mut source.volume, form.volume.to_string()),
+        (&mut source.issue, form.issue.to_string()),
+        (&mut source.pages, form.pages.to_string()),
+        (&mut source.doi, form.doi.to_string()),
+        (&mut source.url, form.url.to_string()),
+        (&mut source.accessed, form.accessed.to_string()),
+        (&mut source.number, form.number.to_string()),
+    ] {
+        *own = typed.trim().to_owned();
+    }
+    kind.give(source);
+    if kind == SourceKind::Thesis && !form.genre.trim().is_empty() {
+        source.genre = form.genre.trim().into();
+    }
+}
+/// Show how the chosen style writes the source in the form.
+pub(super) fn source_preview(ui: &EditorWindow) {
+    let form = ui.get_research();
+    let mut source = Source::default();
+    let style = CitationStyle::ALL.get(form.style as usize).copied();
+    let shown = match (kind_of(&form), style) {
+        (Ok(kind), Some(style)) if !form.title.trim().is_empty() => {
+            fill(kind, &form, &mut source);
+            source.preview(style, form.choice.max(1) as usize)
+        }
+        _ => Default::default(),
     };
+    tracing::trace!(shown = !shown.1.is_empty(), ?style, "previewed a citation");
+    ui.set_source_cited(shown.0.into());
+    ui.set_source_listed(shown.1.into());
 }
 fn note_list(edit: &EditSession, end: bool) -> Vec<(&str, String)> {
     let d = edit.document();
@@ -139,7 +225,27 @@ pub(super) fn preview(ui: &EditorWindow, add: bool) {
     ui.set_math_preview(image);
 }
 
+/// Where the mark of this note is, in the text or in a table: the paragraph
+/// and the place after the mark.
+fn mark_of(edit: &EditSession, id: &str) -> Option<(ParagraphAt, usize)> {
+    edit.selection_paragraphs().find_map(|(at, p)| {
+        let mut end = 0;
+        let mut runs = p.runs.iter();
+        let found = runs.any(|r| {
+            end += r.text.len();
+            r.format.note.as_deref() == Some(id)
+        });
+        found.then_some((at, end))
+    })
+}
+
 impl EditorController {
+    /// The note whose mark is beside the caret.
+    fn note_here(&self) -> Option<std::sync::Arc<str>> {
+        let pos = self.cursor.range.focus;
+        let note = self.edit.note_at((pos.block, self.cursor.cell), pos.offset);
+        note.map(|(id, _)| id)
+    }
     fn note_choices(&self, ui: &EditorWindow, form: &mut ResearchForm) {
         let pos = self.cursor.range.focus;
         let end = form.note_kind == 1;
@@ -155,7 +261,7 @@ impl EditorController {
             .unwrap_or_default() as i32;
         form.place = i32::from(matches!(opt.position, "sectEnd" | "beneathText"));
         let notes = note_list(&self.edit, end);
-        let active = self.run().ok().and_then(|f| f.note);
+        let active = self.note_here();
         form.choice = notes
             .iter()
             .position(|(id, _)| Some(*id) == active.as_deref())
@@ -188,12 +294,8 @@ impl EditorController {
             };
             match action {
                 "notes" => {
-                    form.note_kind = i32::from(
-                        self.run()
-                            .ok()
-                            .and_then(|f| f.note)
-                            .is_some_and(|id| id.starts_with("end:")),
-                    );
+                    let end = self.note_here().is_some_and(|id| id.starts_with("end:"));
+                    form.note_kind = i32::from(end);
                     self.note_choices(ui, &mut form);
                 }
                 "sources" => {
@@ -224,8 +326,10 @@ impl EditorController {
                 _ => return Err(BAD),
             }
             ui.set_research(form);
-            if action == "equation" {
-                preview(ui, false);
+            match action {
+                "equation" => preview(ui, false),
+                "sources" => source_preview(ui),
+                _ => {}
             }
             ui.set_dialog("research".into());
             return Ok(());
@@ -236,9 +340,30 @@ impl EditorController {
         let before = self.text()?.len();
         match action {
             "note-type" => {
+                form.note = "".into();
                 self.note_choices(ui, &mut form);
                 keep = true;
             }
+            "note-edit" => {
+                let notes = note_list(&self.edit, end);
+                let id = notes.get(form.choice as usize).ok_or(BAD)?.0;
+                form.title = self.edit.note_text(id).ok_or(BAD)?.into();
+                form.note = id.into();
+                keep = true;
+            }
+            "note-go" => {
+                let notes = note_list(&self.edit, end);
+                let id = notes.get(form.choice as usize).ok_or(BAD)?.0;
+                let ((block, cell), offset) = mark_of(&self.edit, id).ok_or(BAD)?;
+                self.layout.ensure_all(self.edit.document())?;
+                self.caret_at(DocPos::new(block, offset));
+                self.cursor.cell = cell;
+                self.viewed = None;
+                self.edit.break_typing_coalesce();
+                ui.set_dialog("".into());
+                return Ok(());
+            }
+            "note-save" => self.edit.set_note(&form.note, &form.title)?,
             "note-format" => self.edit.set_note_options(end, options(&form)?)?,
             "note-insert" => self.edit.edit_together(|e| {
                 e.set_note_options(end, options(&form)?)?;
@@ -266,16 +391,7 @@ impl EditorController {
                 match action {
                     "source-save" => {
                         let mut source = entries.get(index).cloned().unwrap_or_default();
-                        source.tag = form.tag.trim().to_owned();
-                        source.author = form.author.trim().replace('،', ",");
-                        source.title = form.title.trim().into();
-                        source.year = form.year.trim().into();
-                        source.publisher = form.publisher.trim().into();
-                        source.journal = form.journal.trim().into();
-                        if form.source_kind != 4 || source.kind.is_empty() {
-                            source.kind =
-                                KINDS.get(form.source_kind as usize).ok_or(BIB)?.to_string();
-                        }
+                        fill(kind_of(&form)?, &form, &mut source);
                         if let Some(old) = entries.get_mut(index) {
                             *old = source;
                         } else {
@@ -341,6 +457,9 @@ impl EditorController {
         }
         if keep {
             ui.set_research(form);
+            if action.starts_with("source-") {
+                source_preview(ui);
+            }
         } else {
             ui.set_dialog("".into());
         }
@@ -349,7 +468,7 @@ impl EditorController {
         while !after.is_char_boundary(offset) {
             offset -= 1;
         }
-        if !keep || !matches!(action, "source-select" | "note-type") {
+        if !keep || !matches!(action, "source-select" | "note-type" | "note-edit") {
             self.caret_at(DocPos::new(
                 pos.block.min(self.edit.block_count() - 1),
                 offset,

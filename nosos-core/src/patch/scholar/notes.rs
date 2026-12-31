@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::edit::notes::{difference, steps, typed_lines, Step, SOFT};
 use std::fmt::Write as _;
+
+const UNSAFE: &str = "the document uses markup that cannot be edited safely";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteOptions {
@@ -318,7 +321,396 @@ fn append_notes(raw: &str, added: &str) -> Result<String> {
     }
 }
 
+/// The elements that are text in a paragraph, each with what it shows.
+fn leaves<'a>(p: Node<'a>) -> Vec<(Node<'a>, String)> {
+    let inside = |n: &Node<'a>| n.parent_element().is_some_and(|r| name(r) == "r");
+    let shows = |n: Node<'a>| {
+        Some(match name(n) {
+            "t" => n.text().unwrap_or_default().to_owned(),
+            "tab" => "\t".into(),
+            "noBreakHyphen" => "\u{2011}".into(),
+            "softHyphen" => "\u{ad}".into(),
+            "br" | "cr" => match attribute(n, "type") {
+                "page" => "\u{c}".into(),
+                "column" => "\u{b}".into(),
+                _ => SOFT.into(),
+            },
+            _ => return None,
+        })
+    };
+    let all = p.descendants().filter(|n| n.is_element()).filter(inside);
+    all.filter_map(|n| Some((n, shows(n)?))).collect()
+}
+/// The same, when it is all that this text of a note says. The tab after the
+/// number is not a part of the text.
+fn leaves_of<'a>(p: Node<'a>, text: &str) -> Option<Vec<(Node<'a>, String)>> {
+    let mut all = leaves(p);
+    let says = |all: &[(Node<'a>, String)]| {
+        let mut rest = text;
+        all.iter().all(|(_, s)| {
+            let next = rest.strip_prefix(s.as_str());
+            rest = next.unwrap_or(rest);
+            next.is_some()
+        }) && rest.is_empty()
+    };
+    if says(&all) {
+        return Some(all);
+    }
+    if all.first().is_some_and(|(n, _)| name(*n) == "tab") {
+        all.remove(0);
+    }
+    says(&all).then_some(all)
+}
+/// The paragraphs of a note are these and nothing else.
+pub(crate) fn says(note: Node<'_>, lines: &[String]) -> bool {
+    let all: Vec<Node<'_>> = note.children().filter(|n| n.is_element()).collect();
+    all.len() == lines.len()
+        && all
+            .iter()
+            .zip(lines)
+            .all(|(p, line)| name(*p) == "p" && leaves_of(*p, line).is_some())
+}
+/// Text as the elements of a run.
+pub(crate) fn run_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let at = rest.find(['\t', '\n', SOFT]).unwrap_or(rest.len());
+        if at > 0 {
+            let _ = write!(
+                out,
+                r#"<w:t xml:space="preserve">{}</w:t>"#,
+                escaped(&rest[..at])
+            );
+        }
+        rest = &rest[at..];
+        if let Some(c) = rest.chars().next() {
+            out.push_str(if c == '\t' { "<w:tab/>" } else { "<w:br/>" });
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+pub(crate) fn is_object(n: Node<'_>) -> bool {
+    matches!(
+        name(n),
+        "drawing"
+            | "pict"
+            | "object"
+            | "AlternateContent"
+            | "fldChar"
+            | "fldSimple"
+            | "oMath"
+            | "sdt"
+            | "ins"
+            | "del"
+            | "moveFrom"
+            | "moveTo"
+            | "footnoteReference"
+            | "endnoteReference"
+            | "commentReference"
+    )
+}
+/// The look of a paragraph or of a run without its place among the changes.
+fn look(n: Node<'_>) -> String {
+    let start = n.range().start;
+    let gone = |x: &Node<'_>| {
+        matches!(
+            name(*x),
+            "pPrChange" | "rPrChange" | "sectPr" | "ins" | "del" | "moveFrom" | "moveTo"
+        )
+    };
+    let edits = n
+        .descendants()
+        .filter(|x| gone(x) && !x.ancestors().skip(1).any(|a| gone(&a)))
+        .map(|x| {
+            let range = x.range();
+            (range.start - start..range.end - start, String::new())
+        })
+        .collect();
+    splice(contents(n), edits)
+}
+/// How the last words of a paragraph look.
+fn last_look(p: Node<'_>) -> String {
+    let words = p.descendants().rfind(|n| name(*n) == "t");
+    let run = words.and_then(|t| t.parent_element());
+    run.and_then(|r| find(r, "rPr"))
+        .map_or_else(String::new, look)
+}
+/// How a run of this text looks.
+fn props<'a>(n: Node<'a>) -> Option<Node<'a>> {
+    find(n.parent_element()?, "rPr")
+}
+/// A content control in a paragraph.
+struct Control {
+    /// Its place in the file, and that of its words in the paragraph.
+    file: Range<usize>,
+    text: Range<usize>,
+    /// It only says what to write there.
+    asks: bool,
+    /// Another one is right before it, and right after it.
+    follows: bool,
+    leads: bool,
+}
+impl Control {
+    /// Whether text that is put here is beside the control and not in it: at
+    /// the edge of a prompt, or between this control and another one. At any
+    /// other edge it goes on with what the control says.
+    fn stays(&self, at: usize) -> bool {
+        let (begins, ends) = (self.text.start == at, self.text.end == at);
+        begins && (self.asks || self.follows) || ends && (self.asks || self.leads)
+    }
+}
+/// The controls of a paragraph with these texts, the outer ones first. While a
+/// note is changed, the mark of a prompt has a number in its name: see
+/// [`Said`].
+fn controls_of(p: Node<'_>, all: &[(Node<'_>, String)], places: &[Range<usize>]) -> Vec<Control> {
+    let is_mark = |own: &str| {
+        let own = own.as_bytes();
+        own.len() == 13 && own.starts_with(b"promp") && own[6..].iter().all(u8::is_ascii_digit)
+    };
+    let asks = |n: Node<'_>| {
+        let words = n.tag_name().namespace();
+        find(n, "sdtPr").is_some_and(|pr| {
+            let mut all = pr.children();
+            all.any(|c| is_mark(name(c)) && c.tag_name().namespace() == words)
+        })
+    };
+    let end = places.last().map_or(0, |place| place.end);
+    let mut controls: Vec<Control> = p
+        .descendants()
+        .filter(|n| name(*n) == "sdt")
+        .map(|n| {
+            let file = n.range();
+            let index = |at: usize| all.partition_point(|(t, _)| t.range().start < at);
+            let (first, next) = (index(file.start), index(file.end));
+            let start = places.get(first).map_or(end, |place| place.start);
+            let text = if first < next {
+                start..places[next - 1].end
+            } else {
+                start..start
+            };
+            Control {
+                file,
+                text,
+                asks: asks(n),
+                follows: false,
+                leads: false,
+            }
+        })
+        .collect();
+    // For each place in the text, where the last control that begins there
+    // begins in the file, and where the first one that ends there ends. One
+    // that is in another is neither before it nor after it.
+    let mut begin: HashMap<usize, usize> = HashMap::new();
+    let mut finish: HashMap<usize, usize> = HashMap::new();
+    for c in &controls {
+        let last = begin.entry(c.text.start).or_insert(c.file.start);
+        *last = c.file.start.max(*last);
+        let first = finish.entry(c.text.end).or_insert(c.file.end);
+        *first = c.file.end.min(*first);
+    }
+    for c in &mut controls {
+        let (before, after) = (finish.get(&c.text.start), begin.get(&c.text.end));
+        c.follows = before.is_some_and(|end| *end <= c.file.start);
+        c.leads = after.is_some_and(|start| *start >= c.file.end);
+    }
+    controls
+}
+/// What goes and what comes in its place, with as few of the prompts changed
+/// as can be, and then as few of the other controls. The same change can be
+/// told in more than one way: "Yes, " before "Your name" is also "es, Y" after
+/// its first letter.
+fn least_change<'a>(old: &str, new: &'a str, controls: &[Control]) -> (Range<usize>, &'a str) {
+    let mut best = difference(old, new);
+    let head = best.0.start;
+    let short = old.len().min(new.len());
+    let ends = old.chars().rev().zip(new.chars().rev());
+    let tail: usize = ends
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let changed = |gone: &Range<usize>| {
+        let (at, mut prompts, mut others) = (gone.start, 0, 0);
+        for c in controls {
+            let own = &c.text;
+            let goes = at < own.end && own.start < gone.end;
+            let touches = gone.is_empty() && (own.start..=own.end).contains(&at);
+            if goes || touches && !c.stays(at) {
+                prompts += usize::from(c.asks);
+                others += usize::from(!c.asks);
+            }
+        }
+        (prompts, others)
+    };
+    for c in controls.iter().filter(|c| c.asks || c.follows) {
+        // Where the control begins now, when all from there on is the same.
+        let Some(now) = (new.len() + c.text.start).checked_sub(old.len()) else {
+            continue;
+        };
+        let start = head.min(c.text.start).min(now);
+        if !old.is_char_boundary(start) {
+            continue;
+        }
+        let tail = tail.min(short - start);
+        let gone = start..old.len() - tail;
+        if changed(&gone) < changed(&best.0) {
+            best = (gone, &new[start..new.len() - tail]);
+        }
+    }
+    best
+}
+/// The look for text beside a control: that of the nearest words before it, or
+/// else after it. When there are none, it is the look of the prompt without
+/// the style that shows it as one.
+fn look_beside(all: &[(Node<'_>, String)], controls: &[Control], i: usize) -> String {
+    let asks = |n: Node<'_>| {
+        let at = n.range().start;
+        controls.iter().any(|c| c.asks && c.file.contains(&at))
+    };
+    let mut near = all[..i].iter().rev().chain(&all[i..]);
+    let words = |n: Node<'_>, text: &str| name(n) == "t" && !text.is_empty() && !asks(n);
+    if let Some((n, _)) = near.find(|(n, text)| words(*n, text)) {
+        return props(*n).map_or_else(String::new, look);
+    }
+    let Some(own) = props(all[i].0) else {
+        return String::new();
+    };
+    let style = find(own, "rStyle").map_or("", contents);
+    look(own).replacen(style, "", 1)
+}
+fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
+    let all = leaves_of(p, old).ok_or(UNSAFE)?;
+    let mut end = 0;
+    let places: Vec<Range<usize>> = all
+        .iter()
+        .map(|(_, text)| {
+            let start = end;
+            end += text.len();
+            start..end
+        })
+        .collect();
+    let controls = controls_of(p, &all, &places);
+    let (gone, typed) = least_change(old, new, &controls);
+    // The outer control with this text, when what is new is only beside it.
+    let beside = |i: usize| {
+        let at = all[i].0.range().start;
+        controls
+            .iter()
+            .find(|c| c.file.contains(&at) && c.stays(gone.start))
+    };
+    // What comes in the place of some text goes where that text was, and not
+    // after the words before it: those can be outside of a content control
+    // that has the text. Only what is put between two goes on after the first,
+    // or before the second, but not in a control that it is only beside.
+    let words = |i: usize| name(all[i].0) == "t";
+    let goes = |i: usize| places[i].start.max(gone.start) < places[i].end.min(gone.end);
+    let touches = |i: usize| (places[i].start..=places[i].end).contains(&gone.start);
+    let first = |fits: &dyn Fn(usize) -> bool| (0..all.len()).find(|i| fits(*i));
+    let here = first(&|i| words(i) && goes(i))
+        .or_else(|| first(&goes))
+        .or_else(|| first(&|i| words(i) && touches(i) && beside(i).is_none()))
+        .filter(|_| !typed.is_empty());
+    for (i, ((n, text), place)) in all.iter().zip(&places).enumerate() {
+        let from = gone.start.clamp(place.start, place.end) - place.start;
+        let to = gone.end.clamp(place.start, place.end) - place.start;
+        if from == to && here != Some(i) {
+            continue;
+        }
+        let typed = if here == Some(i) { typed } else { "" };
+        edits.push((
+            n.range(),
+            run_text(&format!("{}{typed}{}", &text[..from], &text[to..])),
+        ));
+    }
+    if here.is_some() || typed.is_empty() {
+        return Ok(());
+    }
+    // Beside a control, between a tab and a break, or where there are no words
+    // yet.
+    let last = places.iter().rposition(|place| place.end == gone.start);
+    let next = (gone.start == 0 && !all.is_empty()).then_some(0);
+    if let Some(i) = last.or(next) {
+        let (file, text, own) = match beside(i) {
+            Some(c) => {
+                let look = look_beside(&all, &controls, i);
+                let run = format!("<w:r>{look}{}</w:r>", run_text(typed));
+                (c.file.clone(), &c.text, run)
+            }
+            None => (all[i].0.range(), &places[i], run_text(typed)),
+        };
+        // A control can begin with an element that has no text.
+        let after = text.end == gone.start;
+        let at = if after { file.end } else { file.start };
+        edits.push((at..at, own));
+        return Ok(());
+    }
+    let run = format!("<w:r>{}{}</w:r>", last_look(p), run_text(typed));
+    if contents(p).ends_with("/>") {
+        let (open, end) = (start_tag(contents(p)), end_tag(contents(p)));
+        edits.push((p.range(), format!("{open}{run}{end}")));
+    } else {
+        let at = close(p)?;
+        edits.push((at..at, run));
+    }
+    Ok(())
+}
+/// What to change in a note so that its paragraphs become the new ones. Those
+/// that stay are not touched, nor is the look of the rest.
+pub(crate) fn rewritten(note: Node<'_>, old: &[String], new: &[String]) -> Result<Edits> {
+    let all: Vec<Node<'_>> = note.children().filter(|n| n.is_element()).collect();
+    if all.is_empty() || all.len() != old.len() || all.iter().any(|n| name(*n) != "p") {
+        return Err(UNSAFE);
+    }
+    let mut edits = vec![];
+    let mut used = vec![false; all.len()];
+    let mut last = 0;
+    for step in steps(old, new) {
+        match step {
+            Step::Keep(i) => (last, used[i]) = (i, true),
+            Step::Change(i, j) => {
+                (last, used[i]) = (i, true);
+                retyped(all[i], &old[i], &new[j], &mut edits)?;
+            }
+            Step::Add(i, j) => {
+                let at = all[last].range().end;
+                let ppr = find(all[i], "pPr").map_or_else(String::new, look);
+                let mut words = String::new();
+                if !new[j].is_empty() {
+                    words = format!("<w:r>{}{}</w:r>", last_look(all[i]), run_text(&new[j]));
+                }
+                edits.push((at..at, format!("<w:p>{ppr}{words}</w:p>")));
+            }
+        }
+    }
+    for (p, _) in all.iter().zip(used).filter(|(_, used)| !used) {
+        if p.descendants().any(is_object) {
+            return Err(UNSAFE);
+        }
+        edits.push((p.range(), String::new()));
+    }
+    edits.sort_by_key(|e| (e.0.start, e.0.end));
+    Ok(edits)
+}
+
 impl EditSession {
+    /// Change the paragraphs of a note in its own part of the package.
+    pub(crate) fn patch_note(&mut self, id: &str, old: &[String], new: &[String]) -> Result<()> {
+        self.research(|pkg| {
+            let number = id.strip_prefix("end:");
+            let kind = tag(number.is_some());
+            let (source, _) = existing(pkg, kind)?;
+            let (raw, said) = Said::of(&source)?;
+            let tree = xml(raw.as_bytes())?;
+            let mut notes = tree.root_element().children();
+            let note = notes
+                .find(|n| name(*n) == kind && attribute(*n, "id") == number.unwrap_or(id))
+                .ok_or(BAD)?;
+            let next = checked(&raw, rewritten(note, old, new)?)?;
+            let next = said.settle(next, pkg.parts, &mut pkg.changed)?;
+            pkg.word_part(&format!("{kind}s"), next)
+        })
+    }
     pub fn set_note_options(&mut self, end: bool, opt: NoteOptions) -> Result<()> {
         let opt = NoteOptions::new(opt.format, opt.start, opt.restart, opt.position)?;
         if end != matches!(opt.position, "sectEnd" | "docEnd") {
@@ -345,9 +737,10 @@ impl EditSession {
         })
     }
     pub fn insert_note(&mut self, pos: DocPos, end: bool, text: &str) -> Result<()> {
-        if text.trim().is_empty() || text.len() > 65536 {
-            return Err(BAD);
-        }
+        let mut lines = typed_lines(text.trim_matches(['\n', '\r']))
+            .map_err(|_| "invalid reference or equation")?;
+        lines[0].insert(0, ' ');
+        tracing::info!(endnote = end, paragraphs = lines.len(), "inserting a note");
         self.research(|pkg| {
             let kind = tag(end);
             let (raw, id) = existing(pkg, kind)?;
@@ -356,17 +749,21 @@ impl EditSession {
             } else {
                 ""
             };
-            let note = format!(
-                concat!(
-                    r#"<w:{0} w:id="{1}"><w:p>{2}<w:r><w:rPr>"#,
-                    r#"<w:vertAlign w:val="superscript"/></w:rPr><w:{0}Ref/></w:r>"#,
-                    r#"<w:r><w:t xml:space="preserve"> {3}</w:t></w:r></w:p></w:{0}>"#
-                ),
-                kind,
-                id,
-                bidi,
-                escaped(text)
-            );
+            let mut note = format!(r#"<w:{kind} w:id="{id}">"#);
+            for (i, line) in lines.iter().enumerate() {
+                let _ = write!(note, "<w:p>{bidi}");
+                if i == 0 {
+                    let _ = write!(
+                        note,
+                        r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Ref/></w:r>"#
+                    );
+                }
+                if !line.is_empty() {
+                    let _ = write!(note, "<w:r>{}</w:r>", run_text(line));
+                }
+                note.push_str("</w:p>");
+            }
+            let _ = write!(note, "</w:{kind}>");
             pkg.word_part(&format!("{kind}s"), append_notes(&raw, &note)?)?;
             pkg.inline(pos, reference(kind, id), false)
         })
@@ -436,10 +833,18 @@ impl EditSession {
             }
             let key = format!("{from}Reference");
             for n in pkg.root.descendants().filter(|n| name(*n) == key) {
-                if let Some(id) = moved.get(attribute(n, "id")) {
-                    pkg.edits
-                        .push((n.range(), format!(r#"<w:{to}Reference w:id="{id}"/>"#)));
+                let Some(id) = moved.get(attribute(n, "id")) else {
+                    continue;
+                };
+                // What else it says stays, such as that its mark follows as text.
+                let raw = n.document().input_text();
+                let mut own = String::new();
+                for a in n.attributes().filter(|a| a.name() != "id") {
+                    own.push(' ');
+                    own.push_str(&raw[a.range()]);
                 }
+                pkg.edits
+                    .push((n.range(), format!(r#"<w:{to}Reference{own} w:id="{id}"/>"#)));
             }
             if !rels.added.is_empty() {
                 pkg.changed.insert(

@@ -8,6 +8,7 @@ use super::*;
 use crate::{package, patch::pages, PageField, Story};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 /// The size and the margins of a page do not leave room for text.
 pub const NO_ROOM: &str = "the margins leave no room for text";
@@ -26,7 +27,16 @@ pub struct StoryAt {
 }
 
 /// What was replaced in the body, and where the new text is.
-pub type Replaced = Vec<(TextMatch, std::ops::Range<usize>)>;
+pub type Replaced = Vec<(TextMatch, Range<usize>)>;
+
+/// What was found in the headers and footers that are shown.
+#[derive(Default)]
+struct InHeaders {
+    /// Each by its name, with the matches in it.
+    stories: Vec<(String, Arc<Story>, Vec<TextMatch>)>,
+    /// How many matches are in those that can't be opened.
+    closed: usize,
+}
 
 /// The paper and the margins, in points. The margins are top, right, bottom
 /// and left.
@@ -200,20 +210,62 @@ impl EditSession {
         self.last_change = None;
     }
 
-    /// Replace text in the body, as [`replace_matches`](Self::replace_matches)
+    /// Replace text in the body, as [`replace_in_text`](Self::replace_in_text)
     /// does, and in the headers and footers that are shown, all in one step.
-    /// `find` gives the matches in a header. Also gives how many matches there
-    /// were in headers, and how many of them were replaced.
+    /// `find` gives the matches in a header. It looks at all of them before
+    /// anything changes, and nothing does when it fails. Also gives how many
+    /// matches there were in headers, and how many of them were replaced.
     pub fn replace_everywhere(
         &mut self,
         found: &[TextMatch],
-        find: impl Fn(&Document) -> Vec<TextMatch>,
-        with: impl Fn(&str) -> String,
+        find: impl Fn(&Document) -> Result<Vec<TextMatch>>,
+        with: impl Fn(&str, Range<usize>) -> String,
     ) -> Result<(Replaced, [usize; 2])> {
-        let body = self.replace_matches(found, &with)?;
-        let mut now = Pages::of(&self.doc);
+        let headers = self.find_in_headers(find)?;
+        let body = self.replace_in_text(found, &with)?;
+        let counts = self.replace_in_headers(headers, with, |_, _| Ok(()));
+        if counts[1] > 0 && !body.is_empty() {
+            self.join_steps()
+        }
+        Ok((body, counts))
+    }
+
+    /// The same, and `dress` then gives a look to what was replaced, in the
+    /// body and in each header by itself. The last argument says that it is in
+    /// a header. All of it is one step to undo.
+    pub fn replace_and_format(
+        &mut self,
+        found: &[TextMatch],
+        find: impl Fn(&Document) -> Result<Vec<TextMatch>>,
+        with: impl Fn(&str, Range<usize>) -> String,
+        dress: impl Fn(&mut EditSession, &Replaced, bool) -> Result<()>,
+    ) -> Result<(Replaced, [usize; 2])> {
+        let headers = self.find_in_headers(find)?;
+        let mut out = Default::default();
+        self.edit_together(|edit| {
+            let body = edit.replace_in_text(found, &with)?;
+            dress(edit, &body, false)?;
+            let dress = |own: &mut EditSession, done: &Replaced| dress(own, done, true);
+            let counts = edit.replace_in_headers(headers, with, dress);
+            out = (body, counts);
+            Ok(())
+        })?;
+        tracing::info!(
+            replaced = out.0.len(),
+            in_headers = out.1[1],
+            "text replaced with a look"
+        );
+        Ok(out)
+    }
+
+    /// The headers and footers that are shown and have a match. Nothing is
+    /// changed.
+    fn find_in_headers(
+        &self,
+        find: impl Fn(&Document) -> Result<Vec<TextMatch>>,
+    ) -> Result<InHeaders> {
         let mut seen = std::collections::BTreeSet::new();
-        let mut counts = [0; 2];
+        let mut out = InHeaders::default();
         // Unpacking a large file for each of its headers would take long.
         let parts = OnceCell::new();
         for section in 0..=self.doc.sections.len() {
@@ -234,8 +286,11 @@ impl EditSession {
                 text.blocks = shown
                     .map(|p| Block::Paragraph(Box::new(p.clone())))
                     .collect();
-                let there = find(&text).len();
-                if !seen.insert(name.clone()) || there == 0 {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                let there = find(&text)?.len();
+                if there == 0 {
                     continue;
                 }
                 let at = StoryAt {
@@ -243,36 +298,51 @@ impl EditSession {
                     header,
                     which,
                 };
-                // The body has changed by now: a header that can't be changed
-                // is left as it is, and counted.
+                // One that can't be opened is left as it is, and counted.
                 let Ok((name, story)) = self.open_story_from(&parts, at, 1, 1, 1) else {
-                    counts[0] += there;
+                    out.closed += there;
                     continue;
                 };
-                let mut own = Self::from_document(story.doc.clone());
-                let matches = find(own.document());
-                counts[0] += matches.len();
-                if own.ensure_editable().is_err() {
-                    continue;
-                }
-                let done = match own.replace_matches(&matches, &with) {
-                    Ok(done) if !done.is_empty() => done,
-                    _ => continue,
-                };
-                counts[1] += done.len();
-                let doc = own.document().clone();
-                now.running.insert(name.clone(), paragraphs(&doc));
-                let base = story.base.clone();
-                now.stories.insert(name, Arc::new(Story { base, doc }));
+                let matches = find(&story.doc)?;
+                out.stories.push((name, story, matches));
             }
+        }
+        Ok(out)
+    }
+
+    /// The body has changed by now: a header that can't be changed is left as
+    /// it is, and counted.
+    fn replace_in_headers(
+        &mut self,
+        headers: InHeaders,
+        with: impl Fn(&str, Range<usize>) -> String,
+        dress: impl Fn(&mut EditSession, &Replaced) -> Result<()>,
+    ) -> [usize; 2] {
+        let mut now = Pages::of(&self.doc);
+        let mut counts = [headers.closed, 0];
+        for (name, story, matches) in headers.stories {
+            counts[0] += matches.len();
+            let mut own = Self::from_document(story.doc.clone());
+            if own.ensure_editable().is_err() {
+                continue;
+            }
+            let done = match own.replace_in_text(&matches, &with) {
+                Ok(done) if !done.is_empty() => done,
+                _ => continue,
+            };
+            if dress(&mut own, &done).is_err() {
+                continue;
+            }
+            counts[1] += done.len();
+            let doc = own.document().clone();
+            now.running.insert(name.clone(), paragraphs(&doc));
+            let base = story.base.clone();
+            now.stories.insert(name, Arc::new(Story { base, doc }));
         }
         if counts[1] > 0 {
             self.change_pages(now);
-            if !body.is_empty() {
-                self.join_steps()
-            }
         }
-        Ok((body, counts))
+        counts
     }
 
     /// Apply a document-wide background without changing the text selection.
@@ -786,6 +856,9 @@ impl EditSession {
             || paragraph_text_bytes(para) + result.len() > MAX_PARAGRAPH_BYTES
         {
             return Err("inserted text exceeds size limit");
+        }
+        if locks::touches(para, pos.offset..pos.offset) {
+            return Err(locks::LOCKED);
         }
         let (left, right) = split_runs_at(para, pos.offset);
         let control = |r: Option<&Run>| r.map_or(0, |r| r.format.control);

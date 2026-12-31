@@ -35,6 +35,23 @@ fn child<'a>(n: Node<'a>, k: &str) -> Option<Node<'a>> {
 fn value<'a>(n: Node<'a>, k: &str) -> &'a str {
     child(n, k).map_or("", |c| attr(c, "val"))
 }
+/// A content control that says that what is in it stays as it is.
+pub(crate) fn keeps_content(n: Node<'_>) -> bool {
+    let lock = || child(n, "sdtPr").map_or("", |pr| value(pr, "lock"));
+    tag(n) == "sdt" && matches!(lock(), "contentLocked" | "sdtContentLocked")
+}
+/// A choice that is bound to data of the file. Word shows that data, so text
+/// typed over the choice would be gone there: it is only picked.
+fn only_picked(n: Node<'_>) -> bool {
+    let has = |pr, key| child(pr, key).is_some();
+    tag(n) == "sdt"
+        && child(n, "sdtPr").is_some_and(|pr| {
+            has(pr, "dataBinding")
+                && ["date", "dropDownList", "checkbox"]
+                    .iter()
+                    .any(|key| has(pr, key))
+        })
+}
 /// A border named by reading direction is stored with the physical name that
 /// a left-to-right table gives it. Mirrored tables swap the pair afterwards.
 fn edge<'a>(borders: Node<'a>, side: &str) -> Option<Node<'a>> {
@@ -1301,6 +1318,9 @@ struct Reader<'a> {
     objects: Vec<usize>,
     /// The text itself is being read, not its headers or notes.
     in_text: bool,
+    /// Where the controls begin whose text could not be written to the data
+    /// they show.
+    unwritable: std::collections::HashSet<usize>,
     default_style: &'a str,
     /// What tables say of the text in their cells, by the style of the table
     /// and its parts that are for the cell.
@@ -1378,6 +1398,12 @@ pub(crate) struct TraceUnit {
     pub blocks: Range<usize>,
 }
 impl<'a> Reader<'a> {
+    /// Whether text in this control stays as it is.
+    fn holds(&self, n: Node<'_>) -> bool {
+        keeps_content(n)
+            || only_picked(n)
+            || tag(n) == "sdt" && self.unwritable.contains(&n.range().start)
+    }
     /// A run without text for a field of the body that shows nothing yet, so
     /// that it is there to be updated. `n` ends the field, or is a simple one.
     fn empty_field(
@@ -2539,9 +2565,18 @@ impl<'a> Reader<'a> {
                             .unwrap_or(0)
                             .saturating_add(1);
                         f.note = Some(format!("{prefix}{number}").into());
-                        // One with more paragraphs was gone on with elsewhere.
-                        let authored =
-                            paragraphs.len() == 1 && attr(n, "id").starts_with("NososFootnote");
+                        // One with more paragraphs may have been gone on with
+                        // elsewhere, and then it has a look of its own.
+                        let plain = |r: &Run| {
+                            let f = &r.format;
+                            r.picture.is_none()
+                                && f.link.is_none()
+                                && f.equation.is_none()
+                                && !(f.bold || f.italic || f.underline || f.strike)
+                        };
+                        let authored = attr(n, "id").starts_with("NososFootnote")
+                            && (paragraphs.len() == 1
+                                || paragraphs.iter().all(|p| p.runs.iter().all(plain)));
                         for mut note in paragraphs {
                             note.format.note = f.note.clone();
                             if authored {
@@ -2635,6 +2670,7 @@ impl<'a> Reader<'a> {
                                     ))
                             })
                         });
+                    f.control_locked |= self.holds(n);
                     if f.control == 0 {
                         self.control += 1;
                         f.control = self.control;
@@ -3764,6 +3800,7 @@ impl<'a> Reader<'a> {
         }
         f.indent_set = [false; 3];
         f.mark = None;
+        f.control_locked = self.word && n.ancestors().any(|a| self.holds(a));
         let ends = prop
             .and_then(|pr| child(pr, "rPr"))
             .and_then(|r| {
@@ -5257,6 +5294,9 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             }
         }
     }
+    if word {
+        reader.unwritable = crate::controls::unwritable(&parts, main.root_element());
+    }
     reader.main = word;
     reader.in_text = true;
     let read = reader.comment_ranges(main.root_element());
@@ -5268,6 +5308,8 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         }
     }
     (reader.main, reader.in_text) = (false, false);
+    // The places of controls in the parts after this are others.
+    reader.unwritable.clear();
     reader.comment_edges.clear();
     reader.comments_here.clear();
     reader.commented_here = None;
@@ -5419,7 +5461,10 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                         p.format.numbered_note = name == "word/footnotes.xml"
                             && n.descendants()
                                 .any(|x| tag(x) == "pStyle" && attr(x, "val") == "NososFootnote");
-                        if p.format.numbered_note && p.runs.first().is_some_and(|r| r.text == "\t")
+                        // The tab after the number, in the first paragraph.
+                        if p.format.numbered_note
+                            && n.prev_siblings().skip(1).all(|s| tag(s) != "p")
+                            && p.runs.first().is_some_and(|r| r.text == "\t")
                         {
                             p.runs.remove(0);
                         }

@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-import { Button, CheckBox, ComboBox, LineEdit, SpinBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
 import { Tokens, Field } from "@maktab-kit/kit.slint";
 
 export struct ResearchForm {
     mode: string, choice: int, note-kind: int, number-style: int, start: int, restart: int, place: int,
     tag: string, author: string, title: string, year: string, publisher: string,
     journal: string, source-kind: int, style: int, bib-file: string,
+    editor: string, edition: string, city: string, month: string, day: string,
+    volume: string, issue: string, pages: string, doi: string, url: string,
+    accessed: string, number: string, genre: string,
     subentry: string, cross: string, columns: int, category: int,
     formula: string, caret: int, anchor: int, rtl: bool, display: bool, gallery: int,
+    // The note whose text is being changed, or none for a new one.
+    note: string,
 }
 
 component Label inherits Text {
@@ -23,10 +28,13 @@ component MathInput inherits VerticalLayout {
     in property <string> description;
     callback run(string);
     private property <bool> ar: Tokens.rtl;
-    private property <[string]> samples: ["a⁄b", "√x", "x²", "xᵢ", "∑", "∫", "▦", "π", "∞", "±", "≤", "≥", "جا", "جتا", "ظا", "لو", "نها", "س"];
+    private property <[string]> samples: ["a⁄b", "√x", "x²", "xᵢ", "∑", "∫", "▦", "π", "∞", "±", "≤", "≥", "جا", "جتا", "ظا", "لو", "نها", "س",
+        "ⁿ√x", "(n k)", "{ ⋮", "lim", "∏", "xᵢ²", "x̂", "x̄", "x⃗", "x̃", "ẋ", "A̅B̅", "(a⁄b)", "[▦]", "|x|", "⏞", "⋃", "∬"];
     private property <[string]> labels: root.ar
-        ? ["كسر", "جذر تربيعي", "أس", "مؤشر سفلي", "مجموع", "تكامل", "مصفوفة", "باي", "ما لا نهاية", "زائد أو ناقص", "أصغر أو يساوي", "أكبر أو يساوي", "جيب", "جيب التمام", "ظل", "لوغاريتم", "نهاية", "سين"]
-        : ["Fraction", "Square root", "Power", "Subscript", "Sum", "Integral", "Matrix", "Pi", "Infinity", "Plus or minus", "Less than or equal", "Greater than or equal", "Arabic sine", "Arabic cosine", "Arabic tangent", "Arabic logarithm", "Arabic limit", "Arabic x"];
+        ? ["كسر", "جذر تربيعي", "أس", "مؤشر سفلي", "مجموع", "تكامل", "مصفوفة", "باي", "ما لا نهاية", "زائد أو ناقص", "أصغر أو يساوي", "أكبر أو يساوي", "جيب", "جيب التمام", "ظل", "لوغاريتم", "نهاية", "سين",
+            "جذر نوني", "معامل ذات الحدين", "دالة بحالات", "نهاية لاتينية", "حاصل ضرب", "مؤشر وأس", "قبعة", "خط فوق حرف", "متجه", "مدّة", "نقطة", "خط فوق تعبير", "قوسان يكبران", "مصفوفة بين معقوفين", "قيمة مطلقة", "قوس أفقي مع ملاحظة", "اتحاد", "تكامل مزدوج"]
+        : ["Fraction", "Square root", "Power", "Subscript", "Sum", "Integral", "Matrix", "Pi", "Infinity", "Plus or minus", "Less than or equal", "Greater than or equal", "Arabic sine", "Arabic cosine", "Arabic tangent", "Arabic logarithm", "Arabic limit", "Arabic x",
+            "N-th root", "Binomial", "Cases", "Limit", "Product", "Subscript and power", "Hat", "Bar", "Vector", "Tilde", "Dot", "Line above", "Growing brackets", "Matrix in brackets", "Absolute value", "Brace with a note", "Union", "Double integral"];
     function add(index: int) {
         root.form.gallery = index;
         root.form.caret = input.cursor-position-byte-offset;
@@ -76,20 +84,30 @@ component MathInput inherits VerticalLayout {
             let prev = root.ar ? Key.RightArrow : Key.LeftArrow;
             if e.text == next || e.text == prev || e.text == Key.DownArrow || e.text == Key.UpArrow {
                 root.form.gallery = clamp(pick + (e.text == next ? 1 : e.text == prev ? -1 : e.text == Key.DownArrow ? 6 : -6), 0, root.samples.length - 1);
+                let top = floor(root.form.gallery / 6) * 40px;
+                if top + shelf.content-y < 0px { shelf.content-y = -top; }
+                else if top + 40px + shelf.content-y > shelf.height { shelf.content-y = shelf.height - top - 40px; }
                 return accept;
             }
             return reject;
         }
-        for sample[i] in root.samples: Rectangle {
-            x: (root.ar ? 5 - mod(i,6) : mod(i,6)) * parent.width / 6; y: floor(i / 6) * 40px;
-            width: parent.width / 6 - 4px; height: 36px; border-radius: 6px;
-            border-color: Tokens.focus; border-width: gallery.has-focus && root.form.gallery == i ? 2px : 0px;
-            background: root.form.gallery == i || tap.has-hover ? Tokens.accent-soft : Tokens.base;
-            accessible-role: list-item; accessible-label: root.labels[i]; accessible-item-index: i;
-            accessible-item-selectable: true; accessible-item-selected: root.form.gallery == i;
-            accessible-action-default => { root.add(i); }
-            Text { text: sample; color: Tokens.ink; font-size: 18px; vertical-alignment: center; horizontal-alignment: center; }
-            tap := TouchArea { clicked => { root.add(i); } }
+        shelf := ScrollView {
+            width: parent.width; height: parent.height;
+            content-width: self.width; content-height: ceil(root.samples.length / 6) * 40px;
+            sheet := Rectangle {
+                x: 0px; y: 0px; width: shelf.width - 14px; height: shelf.content-height;
+                for sample[i] in root.samples: Rectangle {
+                    x: (root.ar ? 5 - mod(i,6) : mod(i,6)) * sheet.width / 6; y: floor(i / 6) * 40px;
+                    width: sheet.width / 6 - 4px; height: 36px; border-radius: 6px;
+                    border-color: Tokens.focus; border-width: gallery.has-focus && root.form.gallery == i ? 2px : 0px;
+                    background: root.form.gallery == i || tap.has-hover ? Tokens.accent-soft : Tokens.base;
+                    accessible-role: list-item; accessible-label: root.labels[i]; accessible-item-index: i;
+                    accessible-item-selectable: true; accessible-item-selected: root.form.gallery == i;
+                    accessible-action-default => { root.add(i); }
+                    Text { text: sample; color: Tokens.ink; font-size: 18px; vertical-alignment: center; horizontal-alignment: center; }
+                    tap := TouchArea { clicked => { root.add(i); } }
+                }
+            }
         }
     }
     Label { text: root.labels[root.form.gallery]; }
@@ -116,7 +134,7 @@ export component ResearchDialog inherits FocusScope {
         TouchArea { clicked => { root.run("cancel"); } }
         Rectangle {
             width: min(600px, parent.width - 20px);
-            height: min(parent.height - 10px, root.mode == "equation" ? 546px : root.mode == "sources" ? 496px : 400px);
+            height: min(parent.height - 10px, root.mode == "equation" ? 546px : root.mode == "notes" ? 480px : 400px);
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             background: Tokens.popover; border-radius: 10px;
             accessible-role: groupbox; accessible-label: heading.text;
@@ -127,7 +145,6 @@ export component ResearchDialog inherits FocusScope {
                     font-weight: 600; color: Tokens.ink; font-size: 15px;
                     text: root.mode == "equation" ? (root.ar ? "إدراج معادلة أو تحريرها" : "Insert or edit an equation")
                         : root.mode == "notes" ? (root.ar ? "الحواشي السفلية والختامية" : "Footnotes and endnotes")
-                        : root.mode == "sources" ? (root.ar ? "إدارة المصادر والاستشهادات" : "Sources and citations")
                         : root.legal ? (root.ar ? "جدول المراجع القانونية" : "Table of authorities") : (root.ar ? "فهرس الموضوعات" : "Index");
                 }
                 if root.mode == "equation": MathInput {
@@ -157,53 +174,24 @@ export component ResearchDialog inherits FocusScope {
                     Button { text: root.ar ? "تطبيق على المستند" : "Apply to document"; clicked => { root.run("note-format"); } }
                     HorizontalLayout {
                         spacing: 8px;
-                        LineEdit { text <=> root.form.title; placeholder-text: root.ar ? "نص الحاشية الجديدة" : "New note text"; accessible-label: self.placeholder-text; }
-                        Button { text: root.ar ? "إدراج" : "Insert note"; clicked => { root.run("note-insert"); } }
+                        TextEdit {
+                            height: 76px; wrap: word-wrap; horizontal-alignment: root.ar ? right : left;
+                            text <=> root.form.title;
+                            accessible-label: root.form.note != "" ? (root.ar ? "نص الحاشية" : "Note text") : (root.ar ? "نص الحاشية الجديدة" : "New note text");
+                        }
+                        Button { text: root.form.note != "" ? (root.ar ? "حفظ النص" : "Save text") : (root.ar ? "إدراج" : "Insert note"); clicked => { root.run(root.form.note != "" ? "note-save" : "note-insert"); } }
                     }
-                    ComboBox { accessible-label: root.ar ? "الحاشية المطلوب تحويلها" : "Note to convert";
-                        model: root.choices; current-index <=> root.form.choice; enabled: root.choices.length > 0; }
                     HorizontalLayout {
                         spacing: 8px;
+                        ComboBox { accessible-label: root.ar ? "الحاشية المطلوب تحويلها أو تحريرها" : "Note to convert or edit";
+                            model: root.choices; current-index <=> root.form.choice; enabled: root.choices.length > 0; }
+                        Button { enabled: root.choices.length > 0; text: root.ar ? "الانتقال إلى المرجع" : "Go to reference"; clicked => { root.run("note-go"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { enabled: root.choices.length > 0; text: root.ar ? "تحرير النص" : "Edit text"; clicked => { root.run("note-edit"); } }
                         Button { enabled: root.choices.length > 0; text: root.endnotes ? (root.ar ? "تحويل إلى سفلية" : "Convert to footnote") : (root.ar ? "تحويل إلى ختامية" : "Convert to endnote"); clicked => { root.run("note-one"); } }
                         Button { enabled: root.choices.length > 0; text: root.ar ? "تحويل الكل" : "Convert all"; clicked => { root.run("note-all"); } }
-                    }
-                }
-                if root.mode == "sources": VerticalLayout {
-                    spacing: 8px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        ComboBox { init => { self.focus(); } model: root.choices; current-index <=> root.form.choice;
-                            accessible-label: root.ar ? "المصادر" : "Sources"; selected(v) => { root.run("source-select"); } }
-                        ComboBox { model: ["APA", "MLA", "Chicago", "IEEE"]; current-index <=> root.form.style; accessible-label: root.ar ? "نمط الاستشهاد" : "Citation style"; }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit { text <=> root.form.tag; enabled: root.form.choice == 0; placeholder-text: root.ar ? "معرّف المصدر" : "Source tag"; accessible-label: self.placeholder-text; }
-                        ComboBox { accessible-label: root.ar ? "نوع المصدر" : "Source type"; current-index <=> root.form.source-kind;
-                            model: root.ar ? ["كتاب", "مقالة", "تقرير", "موقع", "آخر"] : ["Book", "Journal article", "Report", "Website", "Other"]; }
-                        LineEdit { text <=> root.form.year; placeholder-text: root.ar ? "السنة" : "Year"; accessible-label: self.placeholder-text; }
-                    }
-                    LineEdit { text <=> root.form.author; placeholder-text: root.ar ? "المؤلف (اللقب، الاسم)" : "Author (Last, First and Last, First)"; accessible-label: self.placeholder-text; }
-                    LineEdit { text <=> root.form.title; placeholder-text: root.ar ? "العنوان" : "Title"; accessible-label: self.placeholder-text; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit { text <=> root.form.publisher; placeholder-text: root.ar ? "الناشر" : "Publisher"; accessible-label: self.placeholder-text; }
-                        LineEdit { text <=> root.form.journal; placeholder-text: root.ar ? "المجلة" : "Journal"; accessible-label: self.placeholder-text; }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Button { text: root.ar ? "حفظ المصدر" : "Save source"; clicked => { root.run("source-save"); } }
-                        Button { enabled: root.form.choice > 0; text: root.ar ? "حذف المصدر" : "Delete source"; clicked => { root.run("source-delete"); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit { text <=> root.form.bib-file; placeholder-text: root.ar ? "مسار ملف ‎.bib" : "Path to a .bib file"; accessible-label: self.placeholder-text; }
-                        Button { text: root.ar ? "استيراد BibTeX" : "Import BibTeX"; clicked => { root.run("source-import"); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Button { enabled: root.form.choice > 0; text: root.ar ? "إدراج استشهاد" : "Insert citation"; clicked => { root.run("cite"); } }
-                        Button { text: root.ar ? "إنشاء المراجع أو تحديثها" : "Build or update bibliography"; clicked => { root.run("bibliography"); } }
                     }
                 }
                 if root.mode == "index" || root.legal: VerticalLayout {

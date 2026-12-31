@@ -28,6 +28,7 @@ pub(crate) mod definition;
 pub(crate) mod design;
 pub(crate) mod glossary;
 pub(crate) mod odt_review;
+pub mod organizer;
 pub(crate) mod pages;
 pub(crate) mod revisions;
 pub mod scholar;
@@ -586,7 +587,7 @@ fn on(n: Node<'_>) -> bool {
     !matches!(attribute(n, "val"), "0" | "false" | "off")
 }
 /// The start tag at the beginning of `raw`, as one that has content.
-fn start_tag(raw: &str) -> String {
+pub(crate) fn start_tag(raw: &str) -> String {
     let mut quote = None;
     for (i, b) in raw.bytes().enumerate() {
         match (quote, b) {
@@ -602,7 +603,7 @@ fn start_tag(raw: &str) -> String {
     raw.to_owned()
 }
 /// The end tag that closes the element at the beginning of `raw`.
-fn end_tag(raw: &str) -> String {
+pub(crate) fn end_tag(raw: &str) -> String {
     let name = raw[1..]
         .split(|c: char| c.is_whitespace() || matches!(c, '/' | '>'))
         .next()
@@ -4347,8 +4348,10 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
     let parts = unpack(&origin.0)?;
     let path = main_part(&parts)?.unwrap_or_else(|| "word/document.xml".to_owned());
     let data = parts.get(&path).ok_or("missing document")?;
-    let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
-    let tree = xml(data)?;
+    let source = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
+    let (marked, said) = scholar::Said::of(source)?;
+    let raw: &str = &marked;
+    let tree = xml(raw.as_bytes())?;
     let root = tree.root_element();
     let namespace = root
         .tag_name()
@@ -4562,6 +4565,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
     } = saver;
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let main = splice(raw, outermost(edits));
+    let main = said.settle(main, &parts, &mut changed)?;
     if main.len() > MAX_XML_ENTRY_BYTES {
         return Err("serialized document.xml exceeds reader 24 MiB part limit");
     }

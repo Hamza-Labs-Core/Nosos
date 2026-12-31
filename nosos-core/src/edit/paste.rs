@@ -23,7 +23,10 @@ impl EditSession {
                     p.runs.insert(0, mark)
                 }
             }
+            // A copy of locked text is not in the control that locks it.
+            p.format.control_locked = false;
             for run in &mut p.runs {
+                run.format.control_locked = false;
                 if run.picture.is_some()
                     || run.format.field.is_some()
                     || run.format.field_code.is_some()
@@ -120,6 +123,7 @@ impl EditSession {
         else {
             return Err("invalid selection");
         };
+        self.unlocked(range)?;
         for block in &self.doc.blocks[start.block..=end.block] {
             let Block::Paragraph(p) = block else {
                 return Err("paste as text here");

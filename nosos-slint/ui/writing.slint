@@ -167,6 +167,14 @@ export component WritingDialog inherits Rectangle {
                     text: root.ar ? "إزالة البيانات الشخصية" : "Remove personal details";
                     clicked => { root.finish("remove-personal"); }
                 }
+                if root.grammar: Button {
+                    enabled: !root.locked; text: root.ar ? "تجاهل" : "Ignore";
+                    clicked => { root.finish("suggestion-ignore"); }
+                }
+                if root.grammar: Button {
+                    enabled: !root.locked; text: root.ar ? "تجاهل القاعدة" : "Ignore rule";
+                    clicked => { root.finish("suggestion-ignore-rule"); }
+                }
                 if root.grammar: Button { text: root.ar ? "التالي" : "Next"; clicked => { root.finish("grammar"); } }
                 Button {
                     text: root.counting ? (root.ar ? "إغلاق" : "Close") : (root.ar ? "إلغاء" : "Cancel");

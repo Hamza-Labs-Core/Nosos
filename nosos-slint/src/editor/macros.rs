@@ -206,6 +206,8 @@ impl EditorController {
                 None => Step::set(cmd, arg),
             },
             "style" => self.style_step(arg),
+            // A step has words alone, and not a pattern or a look.
+            "replace-all" if !Self::plain_search(ui) => None,
             "replace-all" => Step::replace(
                 &ui.get_find_text(),
                 &ui.get_replace_text(),
@@ -377,8 +379,8 @@ impl EditorController {
         }
         let (done, _) = self.edit.replace_everywhere(
             &found,
-            |doc| replace::matches_in(query, doc),
-            |old| query.replacement(old, with),
+            |doc| Ok(replace::matches_in(query, doc)),
+            |text, range| query.replacement(text, range, with),
         )?;
         if !done.is_empty() {
             self.viewed = None;

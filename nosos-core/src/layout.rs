@@ -5612,14 +5612,18 @@ impl DocumentLayout {
         let resume_page = self.pages.len();
         let mut notes = std::collections::BTreeMap::<String, Vec<&Paragraph>>::new();
         for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
-            if p.format.numbered_note && p.runs.first().is_none_or(|r| r.text.is_empty()) {
-                continue;
-            }
             let key = p
                 .format
                 .note
                 .as_deref()
                 .map_or_else(|| (i + 1).to_string(), str::to_owned);
+            // Only the first paragraph of a note has its number.
+            if p.format.numbered_note
+                && p.runs.first().is_none_or(|r| r.text.is_empty())
+                && !notes.contains_key(&key)
+            {
+                continue;
+            }
             notes.entry(key).or_default().push(p);
         }
         let mut ending = std::collections::BTreeMap::<usize, Vec<&str>>::new();

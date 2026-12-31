@@ -43,6 +43,17 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("invalid merge template", ErrorKind::Other),
     ("unsupported editing restriction", ErrorKind::Unsupported),
     ("invalid form control", ErrorKind::Unsupported),
+    ("invalid content control", ErrorKind::Other),
+    (
+        "built-in styles cannot be renamed or deleted",
+        ErrorKind::Other,
+    ),
+    ("the content control is locked", ErrorKind::Other),
+    (
+        "the data of the content control cannot be written",
+        ErrorKind::Unsupported,
+    ),
+    ("the list of this style cannot be copied", ErrorKind::Other),
     ("protected settings require Word", ErrorKind::Unsupported),
     ("invalid document comment", ErrorKind::Other),
     ("invalid reference or equation", ErrorKind::Other),

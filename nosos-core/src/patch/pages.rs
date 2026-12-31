@@ -60,7 +60,7 @@ const ORDER: [&str; 21] = [
     "sectPrChange",
 ];
 /// The settings that come before the one for even pages.
-const BEFORE_EVEN: [&str; 47] = [
+pub(super) const BEFORE_EVEN: [&str; 47] = [
     "writeProtection",
     "view",
     "zoom",
@@ -154,6 +154,16 @@ fn reachable(parts: &Parts, mut own: BTreeMap<String, Vec<u8>>) -> Result<Vec<u8
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut left: Vec<String> = own.keys().cloned().collect();
+    // Controls that show data of the file are read with it.
+    let bound = |data: &Vec<u8>| std::str::from_utf8(data).is_ok_and(|t| t.contains("dataBinding"));
+    if own.values().any(bound) {
+        left.extend(
+            parts
+                .keys()
+                .filter(|p| p.starts_with("customXml/"))
+                .cloned(),
+        );
+    }
     left.extend([TYPES.to_owned(), "_rels/.rels".to_owned()]);
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(name) = left.pop() {
@@ -1627,8 +1637,9 @@ pub(crate) fn tracking(package: &[u8], enabled: bool) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-/// Only replace the single-paragraph notes authored here. Leave other notes,
-/// separator definitions, relationships and embedded objects in their parts.
+/// Only write the notes authored here, and of those only the paragraphs that
+/// changed. Leave other notes, separator definitions, relationships and
+/// embedded objects in their parts.
 pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     if !doc.footnotes.iter().any(|p| p.format.numbered_note) {
         return Ok(package);
@@ -1654,10 +1665,14 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     let empty = format!(
         r#"<w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>{side}</w:pPr><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:pPr>{side}</w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"#
     );
-    let raw = parts.get(part).map_or(Ok(empty.as_str()), |data| {
-        std::str::from_utf8(data).map_err(|_| "XML encoding")
-    })?;
+    let source = parts
+        .get(part)
+        .map_or(Ok(empty), |data| with_prefix(data))?;
+    let (raw, said) = scholar::Said::of(&source)?;
     let tree = xml(raw.as_bytes())?;
+    // The document as the package has it, when it takes a closer look.
+    let mut before = None;
+    let mut seen = HashSet::new();
     let mut edits = vec![];
     let mut additions = String::new();
     let mut existing = HashMap::new();
@@ -1671,6 +1686,11 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     for note in doc.footnotes.iter().filter(|p| p.format.numbered_note) {
         let id = note.format.note.as_deref().ok_or(UNSAFE)?;
         let number = id.parse::<i32>().map_err(|_| UNSAFE)?;
+        // The first paragraph has the number, and the others go with it.
+        if !seen.insert(id) {
+            continue;
+        }
+        let lines = crate::edit::notes::lines_of(doc, id);
         let mut value = String::new();
         if note.runs.first().is_some_and(|r| !r.text.is_empty()) {
             let bidi = if note.format.bidi == Some(true) {
@@ -1678,13 +1698,25 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
             } else {
                 ""
             };
-            let mut body = String::new();
-            for r in note.runs.iter().skip(1) {
-                escape_xml_text(&r.text, &mut body);
+            value = format!(r#"<w:footnote xmlns:w="{ns}" w:id="{number}">"#);
+            for (i, line) in lines.iter().enumerate() {
+                let _ = write!(
+                    value,
+                    r#"<w:p><w:pPr><w:pStyle w:val="NososFootnote"/>{bidi}</w:pPr>"#
+                );
+                if i == 0 {
+                    value.push_str(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:tab/></w:r>"#);
+                }
+                if !line.is_empty() {
+                    let _ = write!(
+                        value,
+                        r#"<w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>{}</w:r>"#,
+                        scholar::run_text(line)
+                    );
+                }
+                value.push_str("</w:p>");
             }
-            value = format!(
-                r#"<w:footnote xmlns:w="{ns}" w:id="{number}"><w:p><w:pPr><w:pStyle w:val="NososFootnote"/>{bidi}</w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:tab/></w:r><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">{body}</w:t></w:r></w:p></w:footnote>"#
-            );
+            value.push_str("</w:footnote>");
         }
         if let Some(old) = existing.get(id) {
             if !old
@@ -1693,41 +1725,25 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
             {
                 return Err(UNSAFE);
             }
-            // Preserve Word's run formatting and other markup on an unrelated edit.
-            let previous: String = old
-                .descendants()
-                .filter(|n| name(*n) == "t")
-                .filter_map(|n| n.text())
-                .collect();
-            if !value.is_empty()
-                && note
-                    .runs
-                    .iter()
-                    .skip(1)
-                    .map(|r| r.text.as_str())
-                    .collect::<String>()
-                    == previous
-            {
+            if value.is_empty() {
+                // Its mark is gone. What cannot be taken out stays unused.
+                if !old.descendants().any(scholar::is_object) {
+                    edits.push((old.range(), value));
+                }
                 continue;
             }
-            if old.children().filter(|n| name(*n) == "p").count() != 1
-                || old.descendants().any(|n| {
-                    matches!(
-                        name(n),
-                        "drawing"
-                            | "pict"
-                            | "fldChar"
-                            | "fldSimple"
-                            | "bookmarkStart"
-                            | "hyperlink"
-                            | "ins"
-                            | "del"
-                    )
-                })
-            {
-                return Err(UNSAFE);
+            // Preserve Word's run formatting and other markup on an unrelated edit.
+            if scholar::says(*old, &lines) {
+                continue;
             }
-            edits.push((old.range(), value));
+            if before.is_none() {
+                before = Some(crate::parse::parse_traced(&package)?.0);
+            }
+            let known = before.as_ref().ok_or(UNSAFE)?;
+            let known = crate::edit::notes::lines_of(known, id);
+            if known != lines {
+                edits.extend(scholar::rewritten(*old, &known, &lines)?);
+            }
         } else {
             additions.push_str(&value);
         }
@@ -1735,8 +1751,14 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     if edits.is_empty() && additions.is_empty() {
         return Ok(package);
     }
-    let updated = splice(raw, edits);
+    tracing::debug!(
+        changes = edits.len(),
+        added = !additions.is_empty(),
+        "wrote the notes of the document"
+    );
+    let updated = splice(&raw, edits);
     let updated = append(updated.as_bytes(), &additions.replace("{}", "&#123;&#125;"))?;
+    let updated = said.settle(updated, &parts, &mut changed)?;
     changed.insert(part.into(), updated.into_bytes());
     if !parts.contains_key(part) {
         let rel = part_rels(&path);

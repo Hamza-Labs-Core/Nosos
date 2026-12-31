@@ -52,6 +52,7 @@ fn detach(f: &mut Format) {
     f.object = 0;
     f.control = 0;
     f.control_fixed = false;
+    f.control_locked = false;
     f.control_in_link = false;
     f.control_lines = false;
     f.complex_field = 0;
