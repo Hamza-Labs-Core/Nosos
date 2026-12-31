@@ -652,3 +652,186 @@ fn a_selection_takes_in_the_result_at_its_start() {
         assert_eq!(now, range(2, 2), "{empty}");
     }
 }
+
+/// The main part of the file this is saved as.
+fn main_part(edit: &EditSession) -> String {
+    use std::io::{Cursor, Read};
+    let bytes = write_docx(edit.document()).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    let mut part = zip.by_name("word/document.xml").unwrap();
+    part.read_to_string(&mut xml).unwrap();
+    xml
+}
+/// This text, or no run at all.
+fn text_run(text: &str) -> String {
+    match text {
+        "" => String::new(),
+        _ => run(text),
+    }
+}
+/// A part of the first paragraph.
+fn part(from: usize, to: usize) -> DocRange {
+    DocRange::new(DocPos::new(0, from), DocPos::new(0, to))
+}
+
+/// Text that reads as the old result did is not the old result.
+#[test]
+fn text_like_the_old_result_stays_out_of_the_field() {
+    let code = r#"IF 1 = 1 "2" "x""#;
+    let simple = format!(
+        r#"<w:fldSimple w:instr="{}">{}</w:fldSimple>"#,
+        code.replace('"', "&quot;"),
+        run("3")
+    );
+    for field in [stored(code, "3"), simple] {
+        for (left, right) in [("a", "b"), ("", "b"), ("a", ""), ("", "")] {
+            for update_first in [true, false] {
+                for (after, whole) in [(1, "23"), (0, "32")] {
+                    let body = paragraph(text_run(left) + &field + &text_run(right));
+                    let mut edit = EditSession::open(&file(&body)).unwrap();
+                    let at = left.len();
+                    if update_first {
+                        edit.update_fields(part(0, at + 1), "", false).unwrap();
+                    }
+                    edit.insert_text(DocPos::new(0, at + after), "3", None, false)
+                        .unwrap();
+                    let line = format!("{left}{whole}{right}");
+                    updated_both_ways(edit, &[&line], &["2"], &field);
+                }
+            }
+        }
+    }
+}
+
+/// A result that is deleted takes its field with it, also where the file had
+/// none. The next update does not bring it back.
+#[test]
+fn a_deleted_result_takes_its_field_with_it() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        for (left, right) in [("a", "b"), ("", "b"), ("a", ""), ("", "")] {
+            let body = paragraph(text_run(left) + &empty + &text_run(right));
+            let mut edit = EditSession::open(&file(&body)).unwrap();
+            let at = left.len();
+            let end = at + right.len();
+            edit.update_fields(part(0, end), "", false).unwrap();
+            edit.delete_range(part(at, at + 1)).unwrap();
+            let xml = main_part(&edit);
+            assert!(!xml.contains("IF 1 = 1"), "{empty}: {xml}");
+            let bytes = write_docx(edit.document()).unwrap();
+            let mut again = EditSession::open(&bytes).unwrap();
+            again.update_fields(part(0, end), "", false).unwrap();
+            let caret = DocRange::collapsed(DocPos::new(0, at));
+            assert_eq!(again.field_code(caret), None, "{empty}");
+            let line = format!("{left}{right}");
+            updated_both_ways(edit, &[&line], &[], &empty);
+        }
+    }
+}
+
+/// So does the deletion of the text around a field that shows nothing.
+#[test]
+fn a_field_without_a_result_goes_with_the_text_around_it() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        let body = paragraph(run("za") + &empty + &run("by"));
+        let mut edit = EditSession::open(&file(&body)).unwrap();
+        edit.delete_range(part(1, 3)).unwrap();
+        assert!(!main_part(&edit).contains("IF 1 = 1"), "{empty}");
+        updated_both_ways(edit, &["zy"], &[], &empty);
+        let body = paragraph(run("a")) + &paragraph(run("b") + &empty) + &paragraph(run("c"));
+        let mut edit = EditSession::open(&file(&body)).unwrap();
+        let range = DocRange::new(DocPos::new(0, 1), DocPos::new(2, 0));
+        edit.delete_range(range).unwrap();
+        assert!(!main_part(&edit).contains("IF 1 = 1"), "{empty}");
+        updated_both_ways(edit, &["ac"], &[], &empty);
+    }
+}
+
+/// Text typed after other text was deleted there is where it was typed, and
+/// text that replaces other text is where that was.
+#[test]
+fn a_field_without_a_result_keeps_its_place_among_new_text() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        let open = || {
+            let body = paragraph(run("a") + &empty + &run("b"));
+            EditSession::open(&file(&body)).unwrap()
+        };
+        let mut edit = open();
+        edit.delete_range(part(1, 2)).unwrap();
+        edit.insert_text(DocPos::new(0, 1), "c", None, false)
+            .unwrap();
+        updated_both_ways(edit, &["ac2"], &["2"], &empty);
+        let mut edit = open();
+        edit.replace_selection(part(1, 2), "c", None).unwrap();
+        updated_both_ways(edit, &["a2c"], &["2"], &empty);
+    }
+}
+
+/// It stays when its paragraph is joined to the one before.
+#[test]
+fn a_field_without_a_result_stays_when_paragraphs_are_joined() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        for (before, line) in [("b", "ab2c"), ("", "a2c")] {
+            let second = text_run(before) + &empty + &run("c");
+            let body = paragraph(run("a")) + &paragraph(second);
+            let mut edit = EditSession::open(&file(&body)).unwrap();
+            let range = DocRange::new(DocPos::new(0, 1), DocPos::new(1, 0));
+            edit.delete_range(range).unwrap();
+            updated_both_ways(edit, &[line], &["2"], &empty);
+        }
+    }
+}
+
+/// New text for a cell that has nothing but such a field goes before it.
+#[test]
+fn a_field_without_a_result_stays_in_a_cell_that_gets_text() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        let cells = [paragraph(empty.clone()), paragraph(run("y"))];
+        let mut edit = EditSession::open(&file(&(tabled(&cells) + "<w:p/>"))).unwrap();
+        edit.set_cell_text(0, 0, 0, "x").unwrap();
+        let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+        for mut edit in [edit, again] {
+            let range = DocRange::new(DocPos::new(0, 0), DocPos::new(1, 0));
+            edit.update_fields(range, "", false).unwrap();
+            assert_eq!(all_text(&edit), ["x2", "y", ""], "{empty}");
+        }
+    }
+}
+
+/// A field the editor does not show, before a page break of its paragraph, was
+/// not deleted: the file still has it when other text changes.
+#[test]
+fn a_field_that_is_not_shown_stays_in_the_file() {
+    for empty in without_result(r#"IF 1 = 1 "2" "x""#) {
+        let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+        let body = paragraph(empty.clone() + page + &run("text"));
+        let mut edit = EditSession::open(&file(&body)).unwrap();
+        let last = edit.document().blocks.len() - 1;
+        edit.insert_text(DocPos::new(last, 4), "s", None, false)
+            .unwrap();
+        let xml = main_part(&edit);
+        assert_eq!(xml.matches("IF 1 = 1").count(), 1, "{empty}: {xml}");
+    }
+}
+
+/// Text typed after a field at the end of a content control is in the control,
+/// but not in the field.
+#[test]
+fn text_typed_after_a_field_stays_in_its_control() {
+    let field = stored(r#"IF 1 = 1 "3" "x""#, "3");
+    let control = format!("<w:sdt><w:sdtPr/><w:sdtContent>{field}</w:sdtContent></w:sdt>");
+    let body = paragraph(control + &run("b"));
+    let mut edit = EditSession::open(&file(&body)).unwrap();
+    edit.insert_text(DocPos::new(0, 1), "c", None, false)
+        .unwrap();
+    let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+    for edit in [edit, again] {
+        let Block::Paragraph(p) = &edit.document().blocks[0] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(edit.paragraph_text(0).unwrap(), "3cb");
+        let typed = p.runs.iter().find(|r| r.text == "c").unwrap();
+        assert_ne!(typed.format.control, 0);
+        assert!(typed.format.field_code.is_none());
+    }
+}
