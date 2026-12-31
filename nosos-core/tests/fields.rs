@@ -339,3 +339,129 @@ fn neighbouring_fields_are_updated_when_only_their_border_moves() {
     assert!(edit.undo());
     assert_eq!(results(&edit), ["12", "3"]);
 }
+
+/// The pieces of text of a paragraph, and whether each is of a field.
+fn pieces(edit: &EditSession) -> Vec<(bool, String)> {
+    let Block::Paragraph(p) = &edit.document().blocks[0] else {
+        panic!("a paragraph")
+    };
+    let shown = p.runs.iter().filter(|r| !r.text.is_empty());
+    let piece = |r: &nosos_core::Run| (r.format.field_code.is_some(), r.text.clone());
+    shown.map(piece).collect()
+}
+fn of(pieces: &[(bool, &str)]) -> Vec<(bool, String)> {
+    let owned = pieces
+        .iter()
+        .map(|(field, text)| (*field, text.to_string()));
+    owned.collect()
+}
+/// Fields with this instruction that show nothing, as files have them.
+fn without_result(code: &str) -> Vec<String> {
+    let mark = |kind: &str| format!(r#"<w:fldChar w:fldCharType="{kind}"/>"#);
+    let (begin, middle, end) = (mark("begin"), mark("separate"), mark("end"));
+    let instruction = format!(r#"<w:instrText xml:space="preserve"> {code} </w:instrText>"#);
+    let simple = format!(
+        r#"<w:fldSimple w:instr=" {} ""#,
+        code.replace('"', "&quot;")
+    );
+    vec![
+        stored(code, ""),
+        format!("<w:r>{begin}</w:r><w:r>{instruction}</w:r><w:r>{middle}</w:r><w:r>{end}</w:r>"),
+        format!("<w:r>{begin}</w:r><w:r>{instruction}</w:r><w:r>{end}</w:r>"),
+        format!("<w:r>{begin}{instruction}{middle}{end}</w:r>"),
+        format!("<w:r>{begin}{instruction}{end}</w:r>"),
+        format!("{simple}/>"),
+        format!("{simple}></w:fldSimple>"),
+        format!("{simple}><w:r><w:rPr><w:b/></w:rPr></w:r></w:fldSimple>"),
+        format!("{simple}><w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r></w:fldSimple>"),
+    ]
+}
+
+/// The new result goes into the field, also where the file has no place for it.
+#[test]
+fn a_field_without_a_result_gets_one() {
+    let (one, two) = (r#"IF 1 = 1 "1" "x""#, r#"IF 1 = 1 "2" "x""#);
+    for empty in without_result(two) {
+        let body = stored(one, "12") + &empty + &run(" end");
+        let mut edit = EditSession::open(&file(&paragraph(body))).unwrap();
+        let before = of(&[(true, "12"), (false, " end")]);
+        let after = of(&[(true, "1"), (true, "2"), (false, " end")]);
+        assert_eq!(pieces(&edit), before, "{empty}");
+        let range = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 2));
+        edit.update_fields(range, "", false).unwrap();
+        assert_eq!(pieces(&edit), after, "{empty}");
+        let mut again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+        assert_eq!(pieces(&again), after, "{empty}");
+        let bold = |edit: &EditSession| {
+            let Block::Paragraph(p) = &edit.document().blocks[0] else {
+                panic!("a paragraph")
+            };
+            p.runs.iter().any(|r| r.format.bold && r.text == "2")
+        };
+        assert_eq!(bold(&again), empty.contains("<w:b/>"), "{empty}");
+        // They are up to date now.
+        again.update_fields(range, "", false).unwrap();
+        assert!(!again.undo(), "{empty}");
+        assert!(edit.undo());
+        assert_eq!(pieces(&edit), before, "{empty}");
+        let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+        assert_eq!(pieces(&again), before, "{empty}");
+    }
+}
+
+/// Typing beside such a field neither fills it nor takes it away.
+#[test]
+fn a_field_without_a_result_stays_when_text_is_typed() {
+    let code = r#"IF 1 = 1 "2" "x""#;
+    for empty in without_result(code) {
+        let body = run("a") + &empty + &run("b");
+        let mut edit = EditSession::open(&file(&paragraph(body))).unwrap();
+        edit.insert_text(DocPos::new(0, 2), "c", None, false)
+            .unwrap();
+        let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+        for mut edit in [edit, again] {
+            assert_eq!(edit.paragraph_text(0).unwrap(), "abc", "{empty}");
+            edit.update_fields(DocRange::collapsed(DocPos::new(0, 1)), "", false)
+                .unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), "a2bc", "{empty}");
+            let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+            assert_eq!(again.paragraph_text(0).unwrap(), "a2bc", "{empty}");
+            assert!(pieces(&again).contains(&(true, "2".into())), "{empty}");
+        }
+    }
+}
+
+/// Marks of an index and the like never show anything, and a result that is
+/// still empty changes nothing.
+#[test]
+fn fields_that_show_nothing_stay_so() {
+    let codes = [
+        r#"XE "word""#,
+        r#"TC "word""#,
+        r#"TA \s "word""#,
+        r#"SET a "word""#,
+        r#"IF 1 = 1 "" "x""#,
+    ];
+    for code in codes {
+        for empty in without_result(code) {
+            let bytes = file(&paragraph(run("a") + &empty + &run("b")));
+            let mut edit = EditSession::open(&bytes).unwrap();
+            let caret = DocRange::collapsed(DocPos::new(0, 1));
+            let found = edit.field_code(caret);
+            assert_eq!(found.is_some(), code.starts_with("IF"), "{empty}");
+            let whole = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 2));
+            edit.update_fields(whole, "", false).unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), "ab", "{empty}");
+            assert!(!edit.undo(), "{empty}");
+        }
+    }
+    // Nothing is added after a page break either.
+    for empty in without_result("FILENAME") {
+        let page = r#"<w:r><w:br w:type="page"/></w:r>"#.to_owned();
+        let blocks = |content: String| {
+            let edit = EditSession::open(&file(&paragraph(content))).unwrap();
+            edit.document().blocks.len()
+        };
+        assert_eq!(blocks(page.clone() + &empty), blocks(page), "{empty}");
+    }
+}

@@ -710,7 +710,8 @@ fn all_fields_are_updated_with_those_in_tables() {
     send(&ui, "block", "1");
     send(&ui, "all", "");
     send(&ui, "field-update", "");
-    assert_eq!(ui.get_notice(), "");
+    // It went well, so this still says what is selected.
+    assert_eq!(ui.get_notice(), "Paragraphs selected across tables: 2");
     assert_eq!(words(&editor), ["new"]);
     assert_eq!(editor.borrow().session().paragraph_text(1).unwrap(), "new");
     send(&ui, "undo", "");

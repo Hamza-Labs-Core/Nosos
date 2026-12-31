@@ -900,3 +900,110 @@ fn a_cell_still_to_be_decided_keeps_its_column() {
         assert!(!tracked(&xml), "{xml}");
     }
 }
+
+/// How many rows each cell in the first column covers.
+fn covered(doc: &Document) -> Vec<usize> {
+    let table = doc.blocks.iter().find_map(|b| match b {
+        Block::Table(rows) => Some(rows),
+        _ => None,
+    });
+    let first = table.unwrap().iter().map(|row| &row[0]);
+    first
+        .map(|c| if c.continuation { 0 } else { c.rows })
+        .collect()
+}
+
+/// Two groups of merged cells follow each other, and the second one loses the
+/// row it began in. What is left of it does not go on from the first one.
+#[test]
+fn a_merge_that_lost_its_first_row_does_not_join_the_one_above() {
+    let begins = r#"<w:vMerge w:val="restart"/>"#;
+    let goes_on = "<w:vMerge/>";
+    let kept = |text: &str, merge: &str| row("", &[cell(text, merge), cell("x", "")]);
+    let gone = |tag: &str, merge: &str| {
+        let first = changed("gone", tag, 21).replace("</w:tcPr>", &format!("{merge}</w:tcPr>"));
+        row(&mark(tag, 20), &[first, changed("y", tag, 23)])
+    };
+    for (accept, tag, view) in [(true, "del", View::Final), (false, "ins", View::Original)] {
+        for (name, rows, left) in [
+            (
+                "alone",
+                vec![
+                    kept("a", begins),
+                    kept("b", goes_on),
+                    gone(tag, begins),
+                    kept("c", goes_on),
+                ],
+                vec![2, 0, 1],
+            ),
+            (
+                "two",
+                vec![
+                    kept("a", begins),
+                    kept("b", goes_on),
+                    gone(tag, begins),
+                    kept("c", goes_on),
+                    kept("d", goes_on),
+                ],
+                vec![2, 0, 2, 0],
+            ),
+            (
+                "more-gone",
+                vec![
+                    kept("a", begins),
+                    gone(tag, begins),
+                    gone(tag, goes_on),
+                    kept("c", goes_on),
+                    gone(tag, begins),
+                    kept("d", goes_on),
+                ],
+                vec![1, 1, 1],
+            ),
+            // The row that goes is in the middle of a group.
+            (
+                "middle",
+                vec![
+                    kept("a", begins),
+                    gone(tag, goes_on),
+                    kept("b", goes_on),
+                    kept("c", goes_on),
+                ],
+                vec![3, 0, 0],
+            ),
+        ] {
+            let mut edit = open(&table(grid(2, ""), &rows));
+            let shown = Review::new(edit.document(), view);
+            assert_eq!(covered(&shown.document), left, "{name} {view:?}");
+            edit.decide_changes(None, accept).unwrap();
+            let xml = saved(&edit, &format!("groups-{name}-{tag}"));
+            let again = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+            assert_eq!(covered(again.document()), left, "{name} {view:?}: {xml}");
+        }
+    }
+}
+
+/// The columns of before are put back, and the cell that was added does not say
+/// how wide it is. Its column keeps the width it had.
+#[test]
+fn a_column_without_a_width_in_its_cells_keeps_its_own() {
+    let change = r#"<w:tblGridChange w:id="9"><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/></w:tblGrid></w:tblGridChange>"#;
+    let new = cell("new", &mark("cellIns", 1)).replace(r#"<w:tcW w:w="2000" w:type="dxa"/>"#, "");
+    assert!(!new.contains("tcW"));
+    let body = table(
+        wide_grid(&[1000, 2000, 3000], change),
+        &[row(
+            "",
+            &[new, wide_cell("a", 2000, ""), wide_cell("b", 3000, "")],
+        )],
+    );
+    let mut edit = open(&body);
+    assert_eq!(kinds(&edit), [Kind::Formatting, Kind::Insertion]);
+    edit.decide_changes(Some(0), false).unwrap();
+    let xml = saved(&edit, "no-width-restored");
+    assert_eq!(column_widths(&xml), [1000, 2000, 3000], "{xml}");
+    edit.decide_changes(None, true).unwrap();
+    let xml = saved(&edit, "no-width-kept");
+    assert_eq!(column_widths(&xml), [1000, 2000, 3000], "{xml}");
+    assert_eq!(texts(&edit), ["new|a|b"]);
+    assert!(!tracked(&xml), "{xml}");
+}
