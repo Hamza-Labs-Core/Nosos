@@ -1037,6 +1037,9 @@ impl EditorController {
                     | "goto-run" | "chapter-up" | "chapter-down" | "chapter-drop"
                     | "chapter-raise" | "chapter-lower" | "restore" | "forget" | "author" => true,
                     "file-tools" => arg == "clean",
+                    // A field can go into a header. The letters are made of
+                    // the whole document.
+                    "mail-merge" => !matches!(arg, "" | "load" | "insert" | "greeting" | "address"),
                     "write" => !ui.get_dialog().starts_with("picture"),
                     "drop" => document(),
                     "undo" => !self.edit.can_undo(),

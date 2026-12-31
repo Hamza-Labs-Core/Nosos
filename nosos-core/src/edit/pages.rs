@@ -211,6 +211,45 @@ impl EditSession {
         with: impl Fn(&str) -> String,
     ) -> Result<(Replaced, [usize; 2])> {
         let body = self.replace_matches(found, &with)?;
+        let counts = self.replace_in_headers(find, with, |_, _| Ok(()))?;
+        if counts[1] > 0 && !body.is_empty() {
+            self.join_steps()
+        }
+        Ok((body, counts))
+    }
+
+    /// The same, and `dress` then gives a look to what was replaced, in the
+    /// body and in each header by itself. The last argument says that it is in
+    /// a header. All of it is one step to undo.
+    pub fn replace_and_format(
+        &mut self,
+        found: &[TextMatch],
+        find: impl Fn(&Document) -> Vec<TextMatch>,
+        with: impl Fn(&str) -> String,
+        dress: impl Fn(&mut EditSession, &Replaced, bool) -> Result<()>,
+    ) -> Result<(Replaced, [usize; 2])> {
+        let mut out = Default::default();
+        self.edit_together(|edit| {
+            let body = edit.replace_matches(found, &with)?;
+            dress(edit, &body, false)?;
+            let counts = edit.replace_in_headers(find, with, |own, done| dress(own, done, true))?;
+            out = (body, counts);
+            Ok(())
+        })?;
+        tracing::info!(
+            replaced = out.0.len(),
+            in_headers = out.1[1],
+            "text replaced with a look"
+        );
+        Ok(out)
+    }
+
+    fn replace_in_headers(
+        &mut self,
+        find: impl Fn(&Document) -> Vec<TextMatch>,
+        with: impl Fn(&str) -> String,
+        dress: impl Fn(&mut EditSession, &Replaced) -> Result<()>,
+    ) -> Result<[usize; 2]> {
         let mut now = Pages::of(&self.doc);
         let mut seen = std::collections::BTreeSet::new();
         let mut counts = [0; 2];
@@ -259,6 +298,9 @@ impl EditSession {
                     Ok(done) if !done.is_empty() => done,
                     _ => continue,
                 };
+                if dress(&mut own, &done).is_err() {
+                    continue;
+                }
                 counts[1] += done.len();
                 let doc = own.document().clone();
                 now.running.insert(name.clone(), paragraphs(&doc));
@@ -268,11 +310,8 @@ impl EditSession {
         }
         if counts[1] > 0 {
             self.change_pages(now);
-            if !body.is_empty() {
-                self.join_steps()
-            }
         }
-        Ok((body, counts))
+        Ok(counts)
     }
 
     /// Apply a document-wide background without changing the text selection.

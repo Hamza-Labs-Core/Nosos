@@ -16,6 +16,7 @@ mod accessibility;
 mod outline;
 pub use accessibility::{Finding, Problem};
 mod captions;
+pub(crate) mod notes;
 pub(crate) mod references;
 pub(crate) use captions::note_index;
 mod cells;

@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: MPL-2.0
+// The calm, dense panels of the tools for long documents: hairlines, small
+// labels over their fields, one dark button for the main action. Everything
+// here has a place for both reading directions, and its colours come from the
+// kit, so it follows the light and the dark theme.
+import { ListView } from "std-widgets.slint";
+import { Tokens, Field } from "@maktab-kit/kit.slint";
+
+// Where something stands that begins `offset` from the leading side.
+export global Lead {
+    public pure function at(offset: length, span: length, room: length) -> length {
+        return Tokens.rtl ? room - offset - span : offset;
+    }
+}
+
+export component Caption inherits Text {
+    color: Tokens.ink-body; font-size: 11.5px;
+    vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
+    overflow: elide;
+}
+
+// One line to type in, with what it is for in it while it is empty.
+export component Slim inherits Rectangle {
+    in property <string> hint;
+    in property <bool> enabled: true;
+    in-out property <string> text <=> input.text;
+    callback edited();
+    callback accepted();
+    forward-focus: input;
+    height: 27px; border-radius: 5px; border-width: 1px;
+    background: root.enabled ? Tokens.card : Tokens.surface;
+    border-color: input.has-focus ? Tokens.focus : Tokens.border-control;
+    if root.text == "" && root.hint != "": Caption {
+        x: 8px; width: parent.width - 16px; height: parent.height;
+        text: root.hint; font-size: 12px; accessible-role: none;
+    }
+    input := Field {
+        x: 8px; width: parent.width - 16px; height: parent.height;
+        enabled: root.enabled; font-size: 12px;
+        accessible-role: text-input; accessible-label: root.hint;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+    }
+}
+
+// The same with its label above it, which stays when it is filled.
+export component Entry inherits Rectangle {
+    in property <string> label;
+    // The keyboard is in it.
+    out property <bool> focused: input.has-focus;
+    in property <bool> enabled: true;
+    in-out property <string> text <=> input.text;
+    callback edited();
+    callback accepted();
+    forward-focus: input;
+    height: 45px;
+    Caption { y: 0px; width: parent.width; height: 16px; text: root.label; accessible-role: none; }
+    Rectangle {
+        y: 18px; width: parent.width; height: 27px; border-radius: 5px; border-width: 1px;
+        background: root.enabled ? Tokens.card : Tokens.surface;
+        border-color: input.has-focus ? Tokens.focus : Tokens.border-control;
+        input := Field {
+            x: 8px; width: parent.width - 16px; height: parent.height;
+            enabled: root.enabled; font-size: 12px;
+            accessible-role: text-input; accessible-label: root.label;
+            edited => { root.edited(); }
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+export component PushButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    callback clicked();
+    forward-focus: scope;
+    height: 27px; border-radius: 5px; border-width: scope.has-focus ? 2px : 1px;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.primary ? (area.pressed ? Tokens.ink-secondary : Tokens.ink) : area.pressed ? Tokens.surface : Tokens.card;
+    border-color: scope.has-focus ? Tokens.focus : root.primary || area.has-hover ? Tokens.ink : Tokens.border-control;
+    accessible-role: button; accessible-label: root.text; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    Text {
+        x: 6px; width: parent.width - 12px; height: parent.height;
+        text: root.text; font-size: 12px; overflow: elide;
+        color: root.primary ? Tokens.popover : Tokens.ink;
+        horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+    }
+    area := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// One of a few, all in view.
+export component Segments inherits Rectangle {
+    in property <[string]> names;
+    in property <string> label;
+    in-out property <int> chosen;
+    callback changed-to(int);
+    forward-focus: scope;
+    height: 28px; border-radius: 6px; background: Tokens.surface;
+    border-width: scope.has-focus ? 2px : 0px; border-color: Tokens.focus;
+    accessible-role: list; accessible-label: root.label;
+    function pick(at: int) {
+        root.chosen = clamp(at, 0, root.names.length - 1);
+        root.changed-to(root.chosen);
+    }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                root.pick(root.chosen + ((e.text == Key.RightArrow) == Tokens.rtl ? -1 : 1));
+                return accept;
+            }
+            return reject;
+        }
+    }
+    for name[i] in root.names: Rectangle {
+        private property <length> cell: (root.width - 4px) / max(1, root.names.length);
+        x: 2px + Lead.at(i * self.cell, self.cell, root.width - 4px); y: 2px;
+        width: self.cell; height: root.height - 4px; border-radius: 5px;
+        background: root.chosen == i ? Tokens.card : transparent;
+        accessible-role: list-item; accessible-label: name; accessible-item-index: i;
+        accessible-item-selectable: true; accessible-item-selected: root.chosen == i;
+        accessible-action-default => { root.pick(i); }
+        Text {
+            width: parent.width; height: parent.height; text: name; font-size: 12px; overflow: elide;
+            font-weight: root.chosen == i ? 700 : 400; color: Tokens.ink;
+            horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+        }
+        TouchArea { clicked => { root.pick(i); } }
+    }
+}
+
+// A condition that does not count (0), has to be so (1) or must not be (2).
+export component Chip inherits Rectangle {
+    in property <string> sign;
+    in property <string> name;
+    in-out property <int> state;
+    in property <bool> bold; in property <bool> slanted; in property <bool> lined;
+    callback changed-state();
+    forward-focus: scope;
+    width: 27px; height: 27px; border-radius: 5px;
+    border-width: scope.has-focus ? 2px : 1px; border-color: scope.has-focus ? Tokens.focus : Tokens.border-control;
+    background: root.state == 1 ? Tokens.accent-soft : root.state == 2 ? Tokens.surface : Tokens.card;
+    accessible-role: button; accessible-label: root.name;
+    accessible-value: Tokens.rtl ? ["لا يهم", "نعم", "لا"][root.state] : ["Any", "Yes", "No"][root.state];
+    accessible-action-default => { root.turn(); }
+    function turn() {
+        root.state = root.state == 2 ? 0 : root.state + 1;
+        root.changed-state();
+    }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.turn(); return accept; }
+            return reject;
+        }
+    }
+    Text {
+        width: parent.width; height: parent.height; text: root.sign; font-size: 12px; color: Tokens.ink;
+        font-weight: root.bold ? 700 : 400; font-italic: root.slanted;
+        horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+    }
+    if root.lined: Rectangle { x: 9px; y: 20px; width: 9px; height: 1px; background: Tokens.ink; }
+    if root.state == 2: Rectangle { x: 4px; y: 13px; width: parent.width - 8px; height: 1.5px; background: Tokens.ink; }
+    TouchArea { clicked => { root.turn(); } }
+}
+
+// A short list to choose one row of.
+export component MiniList inherits Rectangle {
+    in property <[string]> rows;
+    in property <string> label;
+    in property <string> empty;
+    in-out property <int> chosen;
+    callback picked(int);
+    forward-focus: scope;
+    border-radius: 9px; border-width: scope.has-focus ? 2px : 1px;
+    border-color: scope.has-focus ? Tokens.focus : Tokens.border-card;
+    background: Tokens.card; clip: true;
+    accessible-role: list; accessible-label: root.label;
+    accessible-value: root.chosen >= 0 && root.chosen < root.rows.length ? root.rows[root.chosen] : "";
+    function pick(at: int) {
+        if root.rows.length > 0 {
+            root.chosen = clamp(at, 0, root.rows.length - 1);
+            root.picked(root.chosen);
+        }
+    }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                root.pick(root.chosen + (e.text == Key.DownArrow ? 1 : -1));
+                let top = root.chosen * 26px;
+                if top + list.content-y < 0px { list.content-y = -top; }
+                else if top + 26px + list.content-y > list.height { list.content-y = list.height - top - 26px; }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if root.rows.length == 0: Caption {
+        x: 10px; width: parent.width - 20px; height: 30px; text: root.empty;
+    }
+    list := ListView {
+        x: 2px; y: 3px; width: parent.width - 4px; height: parent.height - 6px;
+        for row[i] in root.rows: Rectangle {
+            height: 26px;
+            background: root.chosen == i ? Tokens.accent-soft : transparent;
+            accessible-role: list-item; accessible-label: row; accessible-item-index: i;
+            accessible-item-selectable: true; accessible-item-selected: root.chosen == i;
+            accessible-action-default => { root.pick(i); }
+            Text {
+                x: 9px; width: parent.width - 18px; height: parent.height - 1px; text: row; font-size: 12px;
+                font-weight: root.chosen == i ? 700 : 400; color: Tokens.ink; overflow: elide;
+                vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left; accessible-role: none;
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.border-card; }
+            TouchArea { clicked => { scope.focus(); root.pick(i); } }
+        }
+    }
+}
+
+// A dialog in the middle of the window: a title, a hairline, what it is about
+// and a line for what happened.
+export component Panel inherits FocusScope {
+    in property <string> title;
+    in property <string> pill;
+    in property <string> notice;
+    in property <length> wide: 560px;
+    in property <length> tall: 420px;
+    // The room for what is in it.
+    out property <length> room: box.width - 28px;
+    callback cancel();
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape { root.cancel(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        background: Tokens.scrim;
+        TouchArea { clicked => { root.cancel(); } }
+        box := Rectangle {
+            width: min(root.wide, parent.width - 20px); height: min(root.tall, parent.height - 10px);
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            background: Tokens.popover; border-radius: 12px; border-width: 1px; border-color: Tokens.border-card;
+            drop-shadow-color: #00000022; drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
+            accessible-role: groupbox; accessible-label: root.title;
+            TouchArea {}
+            Text {
+                x: 14px; y: 0px; width: parent.width - 28px; height: 40px;
+                text: root.title; font-size: 13px; font-weight: 700; color: Tokens.ink;
+                vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left; overflow: elide;
+            }
+            if root.pill != "": Rectangle {
+                x: Tokens.rtl ? 14px : parent.width - self.width - 14px; y: 11px;
+                width: count.preferred-width + 16px; height: 18px; border-radius: 9px; background: Tokens.accent-soft;
+                count := Text { text: root.pill; font-size: 11px; font-weight: 700; color: Tokens.accent-ink; }
+            }
+            Rectangle { y: 40px; height: 1px; width: parent.width; background: Tokens.border-card; }
+            Rectangle {
+                x: 14px; y: 52px; width: parent.width - 28px; height: parent.height - 84px; clip: true;
+                @children
+            }
+            Caption {
+                x: 14px; y: parent.height - 28px; width: parent.width - 28px; height: 24px;
+                text: root.notice; color: Tokens.accent-ink; accessible-role: text; accessible-label: self.text;
+            }
+        }
+    }
+}

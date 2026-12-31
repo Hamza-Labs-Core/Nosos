@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::edit::notes::{difference, steps, typed_lines, Step, SOFT};
 use std::fmt::Write as _;
+
+const UNSAFE: &str = "the document uses markup that cannot be edited safely";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteOptions {
@@ -318,7 +321,222 @@ fn append_notes(raw: &str, added: &str) -> Result<String> {
     }
 }
 
+/// The elements that are text in a paragraph, each with what it shows.
+fn leaves<'a>(p: Node<'a>) -> Vec<(Node<'a>, String)> {
+    let inside = |n: &Node<'a>| n.parent_element().is_some_and(|r| name(r) == "r");
+    let shows = |n: Node<'a>| {
+        Some(match name(n) {
+            "t" => n.text().unwrap_or_default().to_owned(),
+            "tab" => "\t".into(),
+            "noBreakHyphen" => "\u{2011}".into(),
+            "softHyphen" => "\u{ad}".into(),
+            "br" | "cr" => match attribute(n, "type") {
+                "page" => "\u{c}".into(),
+                "column" => "\u{b}".into(),
+                _ => SOFT.into(),
+            },
+            _ => return None,
+        })
+    };
+    let all = p.descendants().filter(|n| n.is_element()).filter(inside);
+    all.filter_map(|n| Some((n, shows(n)?))).collect()
+}
+/// The same, when it is all that this text of a note says. The tab after the
+/// number is not a part of the text.
+fn leaves_of<'a>(p: Node<'a>, text: &str) -> Option<Vec<(Node<'a>, String)>> {
+    let mut all = leaves(p);
+    let says = |all: &[(Node<'a>, String)]| {
+        let mut rest = text;
+        all.iter().all(|(_, s)| {
+            let next = rest.strip_prefix(s.as_str());
+            rest = next.unwrap_or(rest);
+            next.is_some()
+        }) && rest.is_empty()
+    };
+    if says(&all) {
+        return Some(all);
+    }
+    if all.first().is_some_and(|(n, _)| name(*n) == "tab") {
+        all.remove(0);
+    }
+    says(&all).then_some(all)
+}
+/// The paragraphs of a note are these and nothing else.
+pub(crate) fn says(note: Node<'_>, lines: &[String]) -> bool {
+    let all: Vec<Node<'_>> = note.children().filter(|n| n.is_element()).collect();
+    all.len() == lines.len()
+        && all
+            .iter()
+            .zip(lines)
+            .all(|(p, line)| name(*p) == "p" && leaves_of(*p, line).is_some())
+}
+/// Text as the elements of a run.
+pub(crate) fn run_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let at = rest.find(['\t', '\n', SOFT]).unwrap_or(rest.len());
+        if at > 0 {
+            let _ = write!(
+                out,
+                r#"<w:t xml:space="preserve">{}</w:t>"#,
+                escaped(&rest[..at])
+            );
+        }
+        rest = &rest[at..];
+        if let Some(c) = rest.chars().next() {
+            out.push_str(if c == '\t' { "<w:tab/>" } else { "<w:br/>" });
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+pub(crate) fn is_object(n: Node<'_>) -> bool {
+    matches!(
+        name(n),
+        "drawing"
+            | "pict"
+            | "object"
+            | "AlternateContent"
+            | "fldChar"
+            | "fldSimple"
+            | "oMath"
+            | "sdt"
+            | "ins"
+            | "del"
+            | "moveFrom"
+            | "moveTo"
+            | "footnoteReference"
+            | "endnoteReference"
+            | "commentReference"
+    )
+}
+/// The look of a paragraph or of a run without its place among the changes.
+fn look(n: Node<'_>) -> String {
+    let start = n.range().start;
+    let gone = |x: &Node<'_>| {
+        matches!(
+            name(*x),
+            "pPrChange" | "rPrChange" | "sectPr" | "ins" | "del" | "moveFrom" | "moveTo"
+        )
+    };
+    let edits = n
+        .descendants()
+        .filter(|x| gone(x) && !x.ancestors().skip(1).any(|a| gone(&a)))
+        .map(|x| {
+            let range = x.range();
+            (range.start - start..range.end - start, String::new())
+        })
+        .collect();
+    splice(contents(n), edits)
+}
+/// How the last words of a paragraph look.
+fn last_look(p: Node<'_>) -> String {
+    let words = p.descendants().rfind(|n| name(*n) == "t");
+    let run = words.and_then(|t| t.parent_element());
+    run.and_then(|r| find(r, "rPr"))
+        .map_or_else(String::new, look)
+}
+fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
+    let all = leaves_of(p, old).ok_or(UNSAFE)?;
+    let (gone, typed) = difference(old, new);
+    let (mut at, mut placed) = (0, typed.is_empty());
+    let mut before = None;
+    for (n, text) in &all {
+        let start = at;
+        at += text.len();
+        let from = gone.start.clamp(start, at) - start;
+        let to = gone.end.clamp(start, at) - start;
+        let here = !placed && name(*n) == "t" && (start..=at).contains(&gone.start);
+        if at == gone.start {
+            before = Some(n.range().end);
+        }
+        if from == to && !here {
+            continue;
+        }
+        let typed = if here { typed } else { "" };
+        placed |= here;
+        edits.push((
+            n.range(),
+            run_text(&format!("{}{typed}{}", &text[..from], &text[to..])),
+        ));
+    }
+    if placed {
+        return Ok(());
+    }
+    // Between a tab and a break, or where there are no words yet.
+    let at = before.or_else(|| {
+        let first = all.first().filter(|_| gone.start == 0);
+        first.map(|(n, _)| n.range().start)
+    });
+    if let Some(at) = at {
+        edits.push((at..at, run_text(typed)));
+        return Ok(());
+    }
+    let run = format!("<w:r>{}{}</w:r>", last_look(p), run_text(typed));
+    if contents(p).ends_with("/>") {
+        let (open, end) = (start_tag(contents(p)), end_tag(contents(p)));
+        edits.push((p.range(), format!("{open}{run}{end}")));
+    } else {
+        let at = close(p)?;
+        edits.push((at..at, run));
+    }
+    Ok(())
+}
+/// What to change in a note so that its paragraphs become the new ones. Those
+/// that stay are not touched, nor is the look of the rest.
+pub(crate) fn rewritten(note: Node<'_>, old: &[String], new: &[String]) -> Result<Edits> {
+    let all: Vec<Node<'_>> = note.children().filter(|n| n.is_element()).collect();
+    if all.is_empty() || all.len() != old.len() || all.iter().any(|n| name(*n) != "p") {
+        return Err(UNSAFE);
+    }
+    let mut edits = vec![];
+    let mut used = vec![false; all.len()];
+    let mut last = 0;
+    for step in steps(old, new) {
+        match step {
+            Step::Keep(i) => (last, used[i]) = (i, true),
+            Step::Change(i, j) => {
+                (last, used[i]) = (i, true);
+                retyped(all[i], &old[i], &new[j], &mut edits)?;
+            }
+            Step::Add(i, j) => {
+                let at = all[last].range().end;
+                let ppr = find(all[i], "pPr").map_or_else(String::new, look);
+                let mut words = String::new();
+                if !new[j].is_empty() {
+                    words = format!("<w:r>{}{}</w:r>", last_look(all[i]), run_text(&new[j]));
+                }
+                edits.push((at..at, format!("<w:p>{ppr}{words}</w:p>")));
+            }
+        }
+    }
+    for (p, _) in all.iter().zip(used).filter(|(_, used)| !used) {
+        if p.descendants().any(is_object) {
+            return Err(UNSAFE);
+        }
+        edits.push((p.range(), String::new()));
+    }
+    edits.sort_by_key(|e| (e.0.start, e.0.end));
+    Ok(edits)
+}
+
 impl EditSession {
+    /// Change the paragraphs of a note in its own part of the package.
+    pub(crate) fn patch_note(&mut self, id: &str, old: &[String], new: &[String]) -> Result<()> {
+        self.research(|pkg| {
+            let number = id.strip_prefix("end:");
+            let kind = tag(number.is_some());
+            let (raw, _) = existing(pkg, kind)?;
+            let tree = xml(raw.as_bytes())?;
+            let mut notes = tree.root_element().children();
+            let note = notes
+                .find(|n| name(*n) == kind && attribute(*n, "id") == number.unwrap_or(id))
+                .ok_or(BAD)?;
+            let next = checked(&raw, rewritten(note, old, new)?)?;
+            pkg.word_part(&format!("{kind}s"), next)
+        })
+    }
     pub fn set_note_options(&mut self, end: bool, opt: NoteOptions) -> Result<()> {
         let opt = NoteOptions::new(opt.format, opt.start, opt.restart, opt.position)?;
         if end != matches!(opt.position, "sectEnd" | "docEnd") {
@@ -345,9 +563,10 @@ impl EditSession {
         })
     }
     pub fn insert_note(&mut self, pos: DocPos, end: bool, text: &str) -> Result<()> {
-        if text.trim().is_empty() || text.len() > 65536 {
-            return Err(BAD);
-        }
+        let mut lines = typed_lines(text.trim_matches(['\n', '\r']))
+            .map_err(|_| "invalid reference or equation")?;
+        lines[0].insert(0, ' ');
+        tracing::info!(endnote = end, paragraphs = lines.len(), "inserting a note");
         self.research(|pkg| {
             let kind = tag(end);
             let (raw, id) = existing(pkg, kind)?;
@@ -356,17 +575,21 @@ impl EditSession {
             } else {
                 ""
             };
-            let note = format!(
-                concat!(
-                    r#"<w:{0} w:id="{1}"><w:p>{2}<w:r><w:rPr>"#,
-                    r#"<w:vertAlign w:val="superscript"/></w:rPr><w:{0}Ref/></w:r>"#,
-                    r#"<w:r><w:t xml:space="preserve"> {3}</w:t></w:r></w:p></w:{0}>"#
-                ),
-                kind,
-                id,
-                bidi,
-                escaped(text)
-            );
+            let mut note = format!(r#"<w:{kind} w:id="{id}">"#);
+            for (i, line) in lines.iter().enumerate() {
+                let _ = write!(note, "<w:p>{bidi}");
+                if i == 0 {
+                    let _ = write!(
+                        note,
+                        r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Ref/></w:r>"#
+                    );
+                }
+                if !line.is_empty() {
+                    let _ = write!(note, "<w:r>{}</w:r>", run_text(line));
+                }
+                note.push_str("</w:p>");
+            }
+            let _ = write!(note, "</w:{kind}>");
             pkg.word_part(&format!("{kind}s"), append_notes(&raw, &note)?)?;
             pkg.inline(pos, reference(kind, id), false)
         })

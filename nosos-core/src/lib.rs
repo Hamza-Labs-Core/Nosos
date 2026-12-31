@@ -25,7 +25,7 @@ mod numbering;
 mod package;
 mod parse;
 mod patch;
-pub use patch::{controls, scholar};
+pub use patch::{controls, organizer, scholar};
 pub mod plain;
 pub mod properties;
 pub mod review;

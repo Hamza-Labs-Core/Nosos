@@ -206,6 +206,8 @@ impl EditorController {
                 None => Step::set(cmd, arg),
             },
             "style" => self.style_step(arg),
+            // A step has words alone, and not a pattern or a look.
+            "replace-all" if !Self::plain_search(ui) => None,
             "replace-all" => Step::replace(
                 &ui.get_find_text(),
                 &ui.get_replace_text(),

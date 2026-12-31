@@ -28,6 +28,7 @@ pub(crate) mod definition;
 pub(crate) mod design;
 pub(crate) mod glossary;
 pub(crate) mod odt_review;
+pub mod organizer;
 pub(crate) mod pages;
 pub(crate) mod revisions;
 pub mod scholar;
@@ -4561,7 +4562,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         ..
     } = saver;
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let main = splice(raw, outermost(edits));
+    let main = scholar::answered(raw, splice(raw, outermost(edits)))?;
     if main.len() > MAX_XML_ENTRY_BYTES {
         return Err("serialized document.xml exceeds reader 24 MiB part limit");
     }

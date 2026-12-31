@@ -2539,9 +2539,18 @@ impl<'a> Reader<'a> {
                             .unwrap_or(0)
                             .saturating_add(1);
                         f.note = Some(format!("{prefix}{number}").into());
-                        // One with more paragraphs was gone on with elsewhere.
-                        let authored =
-                            paragraphs.len() == 1 && attr(n, "id").starts_with("NososFootnote");
+                        // One with more paragraphs may have been gone on with
+                        // elsewhere, and then it has a look of its own.
+                        let plain = |r: &Run| {
+                            let f = &r.format;
+                            r.picture.is_none()
+                                && f.link.is_none()
+                                && f.equation.is_none()
+                                && !(f.bold || f.italic || f.underline || f.strike)
+                        };
+                        let authored = attr(n, "id").starts_with("NososFootnote")
+                            && (paragraphs.len() == 1
+                                || paragraphs.iter().all(|p| p.runs.iter().all(plain)));
                         for mut note in paragraphs {
                             note.format.note = f.note.clone();
                             if authored {
@@ -5419,7 +5428,10 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                         p.format.numbered_note = name == "word/footnotes.xml"
                             && n.descendants()
                                 .any(|x| tag(x) == "pStyle" && attr(x, "val") == "NososFootnote");
-                        if p.format.numbered_note && p.runs.first().is_some_and(|r| r.text == "\t")
+                        // The tab after the number, in the first paragraph.
+                        if p.format.numbered_note
+                            && n.prev_siblings().skip(1).all(|s| tag(s) != "p")
+                            && p.runs.first().is_some_and(|r| r.text == "\t")
                         {
                             p.runs.remove(0);
                         }

@@ -2191,6 +2191,10 @@ fn write_package(doc: &Document, kind: &str) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
     }
+    let controls = doc.content_control_count();
+    if controls > 0 {
+        tracing::info!(controls, "content controls are written as ordinary text");
+    }
     let Prepared {
         mut parts,
         mut writer,

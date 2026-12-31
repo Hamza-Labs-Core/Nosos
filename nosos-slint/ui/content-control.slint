@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: MPL-2.0
+// The content controls of the document: which one, its settings and what is
+// in it. The first row of the list makes a new one.
+import { CheckBox, SpinBox, TextEdit } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+import { Lead, Caption, Entry, Slim, PushButton, Segments, MiniList, Panel } from "panel.slint";
+
+export struct ContentForm {
+    // Zero for a new one, or its place in the list.
+    choice: int,
+    // Rich text, plain text, a picture, a repeating section, or another kind.
+    kind: int,
+    title: string, tag: string, text: string,
+    // The text only says what to write there.
+    prompt: bool,
+    keep: bool, fixed: bool, lines: bool,
+    file: string,
+    items: int, item: int,
+}
+
+export component ContentDialog inherits Rectangle {
+    in-out property <ContentForm> form;
+    in property <[string]> names;
+    in property <string> notice;
+    callback run(string);
+    private property <bool> ar: Tokens.rtl;
+    private property <bool> fresh: root.form.choice == 0;
+    private property <bool> words: root.form.kind < 2;
+    private property <[string]> kinds: root.ar ? ["نص منسّق", "نص عادي", "صورة", "مقطع متكرر"]
+        : ["Rich text", "Plain text", "Picture", "Repeating section"];
+    Panel {
+        width: root.width; height: root.height;
+        title: root.ar ? "عناصر تحكم المحتوى" : "Content controls";
+        pill: root.fresh ? "" : root.form.kind < 4 ? root.kinds[root.form.kind] : root.ar ? "حقل نموذج" : "Form field";
+        notice: root.notice; wide: 560px; tall: 520px;
+        cancel => { root.run("cancel"); }
+        init => { list.focus(); }
+        body := Rectangle {
+            private property <length> half: (self.width - 8px) / 2;
+            list := MiniList {
+                y: 0px; width: parent.width; height: 86px;
+                label: root.ar ? "عناصر التحكم في المستند" : "Controls in the document"; rows: root.names;
+                chosen <=> root.form.choice; picked(at) => { root.run("select"); }
+            }
+            if root.fresh: Segments {
+                y: 94px; width: parent.width; label: root.ar ? "النوع" : "Kind"; names: root.kinds;
+                chosen <=> root.form.kind;
+            }
+            Entry {
+                x: Lead.at(0px, self.width, body.width); y: root.fresh ? 130px : 94px; width: body.half;
+                label: root.ar ? "العنوان" : "Title"; text <=> root.form.title;
+            }
+            Entry {
+                x: Lead.at(body.half + 8px, self.width, body.width); y: root.fresh ? 130px : 94px; width: body.half;
+                label: root.ar ? "الوسم" : "Tag"; text <=> root.form.tag;
+            }
+            VerticalLayout {
+                y: root.fresh ? 184px : 148px; width: parent.width; height: body.height - self.y - 36px;
+                spacing: 6px; alignment: root.words ? stretch : start;
+                if root.words: TextEdit {
+                    text <=> root.form.text; vertical-stretch: 1; min-height: 40px; wrap: word-wrap;
+                    enabled: !root.form.fixed; horizontal-alignment: root.ar ? right : left;
+                    accessible-label: root.form.prompt ? (root.ar ? "نص الإرشاد" : "Placeholder text") : (root.ar ? "المحتوى" : "Content");
+                }
+                if root.words: CheckBox {
+                    text: root.ar ? "هذا النص إرشاد لما يُكتب هنا" : "This text is a placeholder that says what to write";
+                    checked <=> root.form.prompt;
+                }
+                if root.form.kind == 1: CheckBox {
+                    text: root.ar ? "السماح بأكثر من سطر" : "Allow more than one line"; checked <=> root.form.lines;
+                }
+                if root.form.kind == 2: Caption {
+                    height: 16px; text: root.ar ? "ملف الصورة (اتركه فارغًا لوضع إطار)" : "Picture file (leave empty for a frame to fill later)";
+                }
+                if root.form.kind == 2: HorizontalLayout {
+                    height: 27px; spacing: 7px;
+                    Slim { hint: root.ar ? "مسار الصورة" : "Path to the picture"; text <=> root.form.file; }
+                    if !root.fresh: PushButton {
+                        width: 130px; text: root.ar ? "استبدال الصورة" : "Replace picture"; enabled: !root.form.fixed;
+                        clicked => { root.run("picture"); }
+                    }
+                }
+                if root.form.kind == 3 && root.fresh: Caption {
+                    height: 16px; text: root.ar ? "تصبح الفقرات المحددة العنصر الأول" : "The selected paragraphs become the first item";
+                }
+                CheckBox { text: root.ar ? "لا يمكن حذف عنصر التحكم" : "The control cannot be deleted"; checked <=> root.form.keep; }
+                CheckBox { text: root.ar ? "لا يمكن تحرير المحتوى" : "The contents cannot be edited"; checked <=> root.form.fixed; }
+                if root.form.kind == 3 && !root.fresh: Rectangle { height: 1px; background: Tokens.border-card; }
+                if root.form.kind == 3 && !root.fresh: HorizontalLayout {
+                    spacing: 8px;
+                    Caption { text: root.ar ? "العنصر" : "Item"; horizontal-stretch: 0; }
+                    SpinBox { minimum: 1; maximum: max(1, root.form.items); value <=> root.form.item; accessible-label: root.ar ? "العنصر" : "Item"; }
+                    Caption { text: root.ar ? "من " + root.form.items : "of " + root.form.items; horizontal-stretch: 1; }
+                }
+                if root.form.kind == 3 && !root.fresh: HorizontalLayout {
+                    height: 27px; spacing: 7px;
+                    PushButton { text: root.ar ? "إضافة عنصر" : "Add item"; enabled: !root.form.fixed; clicked => { root.run("item-add"); } }
+                    PushButton { text: root.ar ? "تكرار العنصر" : "Duplicate item"; enabled: !root.form.fixed; clicked => { root.run("item-copy"); } }
+                    PushButton { text: root.ar ? "إزالة العنصر" : "Remove item"; enabled: !root.form.fixed && root.form.items > 1; clicked => { root.run("item-remove"); } }
+                }
+            }
+            HorizontalLayout {
+                y: body.height - 28px; width: parent.width; height: 27px; spacing: 7px;
+                PushButton { text: root.ar ? "إلغاء" : "Cancel"; clicked => { root.run("cancel"); } }
+                if !root.fresh: PushButton {
+                    text: root.ar ? "إزالة وإبقاء المحتوى" : "Remove, keep contents"; enabled: !root.form.keep;
+                    clicked => { root.run("unwrap"); }
+                }
+                PushButton { primary: true; text: root.fresh ? (root.ar ? "إدراج" : "Insert") : (root.ar ? "تطبيق" : "Apply"); clicked => { root.run("apply"); } }
+            }
+        }
+    }
+}

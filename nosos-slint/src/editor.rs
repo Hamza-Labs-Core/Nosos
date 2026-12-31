@@ -47,18 +47,21 @@ mod autocorrect;
 mod caret;
 mod cells;
 mod clipboard;
+mod content;
 mod controls;
 mod file_tools;
 mod flow;
 mod fonts;
 mod formatting;
 mod forms;
+mod grammar;
 mod inks;
 mod leaving;
 mod links;
 mod macros;
 mod merge;
 mod navigation;
+mod organizer;
 mod pages;
 mod paragraphs;
 mod pictures;
@@ -146,6 +149,8 @@ const SAVE_AS: &str = "save as .docx, .docm, .odt, .fodt, .ott, .md, .txt, .rtf,
 /// A document went on as a Markdown or a plain text file.
 const NOW_MARKDOWN: &str = "saved as Markdown";
 const NOW_TEXT: &str = "saved as plain text";
+/// The document went on as an OpenDocument file, without its content controls.
+const NOW_UNCONTROLLED: &str = "saved without the controls";
 
 /// The format of the files with the ending of `path`. Without one that is
 /// known, and for the relatives of `.docx`, that of Word.
@@ -351,6 +356,11 @@ pub struct EditorController {
     interrupted: Option<maktab_kit::store::Recovered>,
     /// The document is signed, and the user was told what an edit does.
     signature_told: bool,
+    /// The rule of the grammar suggestion that is shown, and what was ignored.
+    told: Option<grammar::Rule>,
+    set_aside: grammar::Ignored,
+    /// The styles that the organizer shows.
+    shelf: organizer::Shelf,
     /// The user was told that a save took the signature away.
     signature_removed: bool,
     /// Word's "Restrict editing" is on: the document is read only.
@@ -534,6 +544,18 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تحقق من رمز الحقل والمرجع.",
             "Check the field code and its reference.",
         ),
+        crate::matching::BAD_PATTERN => (
+            "تعذّرت قراءة نمط البحث. تحقق من الأقواس والأقواس المربعة، ومن أن كل تكرار يتبع حرفًا أو مجموعة.",
+            "This search pattern can't be read. Check its brackets, and that each repeat follows a letter or a group.",
+        ),
+        crate::matching::LARGE_PATTERN => (
+            "نمط البحث أطول أو أكثر تكرارًا مما يمكن البحث به. اختصره.",
+            "This search pattern is too long or repeats too much. Make it shorter.",
+        ),
+        replace::CUT => (
+            "النمط معقد على فقرة طويلة، فلم تُفحص إلى آخرها. بسّط النمط ثم ابحث مرة أخرى.",
+            "The pattern is too complex for a long paragraph, which was not searched to its end. Make the pattern simpler and search again.",
+        ),
         "invalid page geometry" => (
             "حجم الصفحة أو هوامشها في هذا المستند غير صالح.",
             "The page size or the margins of this document are not valid.",
@@ -694,6 +716,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         NOW_TEXT => (
             "حُفظ النص وحده. لا يحفظ هذا الملف التنسيق ولا الصور ولا الجداول. للإبقاء عليها، احفظ نسخة ‎.odt أو ‎.docx.",
             "Only the text was saved. The file doesn't keep formatting, pictures or tables. Save an .odt or .docx copy to keep them.",
+        ),
+        NOW_UNCONTROLLED => (
+            "حُفظ النص الذي في عناصر تحكم المحتوى كنص عادي، فلا تعرف ملفات OpenDocument هذه العناصر. للإبقاء عليها، احفظ نسخة ‎.docx.",
+            "The text in the content controls was saved as ordinary text, because OpenDocument files don't have these controls. Save a .docx copy to keep them.",
         ),
         NOT_LAID_OUT => (
             "هذا المستند أطول من أن يُعرض كاملًا، لذلك فُتح للقراءة فقط. لم يتغيّر ملفك.",
@@ -952,6 +978,30 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تحقق من التاريخ أو الخيارات. قد يكون الحقل أو ارتباطه غير مدعوم.",
             "Check the date or options. This field or binding may be unsupported.",
         ),
+        "invalid content control" => (
+            "تحقق من الموضع ومن إعدادات عنصر التحكم. ما فيه جدول أو صورة لا يُستبدل بنص، والعنصر الأخير يبقى.",
+            "Check the place and the settings of the control. One with a table or a picture in it isn't replaced by text, and the last item stays.",
+        ),
+        "the content control is locked" => (
+            "عنصر التحكم مقفل. أزل القفل من إعداداته أولًا.",
+            "This content control is locked. Take the lock off in its settings first.",
+        ),
+        "built-in styles cannot be renamed or deleted" => (
+            "الأنماط المضمّنة في Word لا تُعاد تسميتها ولا تُحذف.",
+            "Word's built-in styles can't be renamed or deleted.",
+        ),
+        organizer::NOT_A_TEMPLATE => (
+            "تعذّرت قراءة الملف. اختر ملف ‎.dotx أو ‎.dotm أو ‎.docx أو ‎.docm.",
+            "This file can't be read. Choose a .dotx, .dotm, .docx or .docm file.",
+        ),
+        organizer::SAME_FILE => (
+            "هذا هو المستند المفتوح. اختر ملفًا آخر.",
+            "This is the open document. Choose another file.",
+        ),
+        organizer::ALL_THERE => (
+            "كل الأنماط المخصصة موجودة هناك.",
+            "All the custom styles are there already.",
+        ),
         "protected settings require Word" => (
             "غيّر قيود التحرير المحمية في Word.",
             "Change password-protected or advanced editing restrictions in Word.",
@@ -1135,6 +1185,9 @@ impl EditorController {
             rtf_answer: None,
             interrupted: None,
             signature_told: false,
+            told: None,
+            set_aside: grammar::Ignored::default(),
+            shelf: organizer::Shelf::default(),
             signature_removed: false,
             restricted: false,
             security: security::Security::default(),
@@ -1935,7 +1988,11 @@ impl EditorController {
                     return;
                 }
                 if cmd == "math-preview" {
-                    research::preview(&ui, arg == "gallery");
+                    if arg == "source" {
+                        research::source_preview(&ui);
+                    } else {
+                        research::preview(&ui, arg == "gallery");
+                    }
                     return;
                 }
                 if cmd == "ruler-preview" {
@@ -2890,18 +2947,17 @@ impl EditorController {
     /// body is selected. One in a header, a footer or a note is only marked on
     /// its page: the caret cannot go there and stays where it was.
     fn find(&mut self, ui: &EditorWindow, words: &str, back: bool) -> Result<()> {
-        let Some(query) = self.query(ui, words) else {
+        let Some(query) = self.query(ui, words)? else {
             ui.set_find_status("".into());
             return Ok(());
         };
         let found = self.found(&query);
         self.step(ui, &found.hits, back);
         self.found = Some(found);
+        if query.is_cut() {
+            self.hint = Some(replace::CUT)
+        }
         Ok(())
-    }
-
-    fn query(&self, ui: &EditorWindow, words: &str) -> Option<Query> {
-        Query::new(words, ui.get_find_exact(), ui.get_find_whole())
     }
 
     /// The matches in the document as it is now.
@@ -2911,15 +2967,15 @@ impl EditorController {
             Some(found) if found.revision == revision && found.query == *query => found,
             _ => Found {
                 revision,
-                hits: self.search(query),
+                // The query is kept as it was before the search.
                 query: query.clone(),
+                hits: self.search(query),
             },
         }
     }
 
     /// Every place the words are at, in reading order.
     fn search(&self, query: &Query) -> Vec<(Spot, usize)> {
-        let matches = |text: &str| query.ranges(text);
         // The pages each paragraph is on, with the offset it reaches them at.
         let mut laid = HashMap::<_, Vec<(usize, usize)>>::new();
         let mut hits: Vec<(Spot, usize)> = vec![];
@@ -2936,8 +2992,9 @@ impl EditorController {
                 let from = page.lines[line].start;
                 line += part.len();
                 let to = page.lines.get(line).map_or(page.text.len(), |l| l.start);
-                if !part[0] {
-                    for found in matches(&page.text[from..to]) {
+                // The page does not say how its text looks in the document.
+                if !part[0] && !query.has_look() {
+                    for found in query.ranges(&page.text[from..to]) {
                         hits.push((self.aside(n, from + found.start), from + found.end));
                     }
                 }
@@ -2952,16 +3009,16 @@ impl EditorController {
             if !laid.contains_key(&(block, cell)) {
                 return;
             }
-            let mut text = String::new();
+            let mut len = 0;
             let mut labels = vec![];
             for r in &p.runs {
-                let start = text.len();
-                text.push_str(&r.text);
+                let start = len;
+                len += r.text.len();
                 if r.format.generated_marker {
-                    labels.push(start..text.len());
+                    labels.push(start..len);
                 }
             }
-            for found in matches(&text) {
+            for found in query.matches(p) {
                 // The number of a list is drawn, not written: nothing can be
                 // typed over it.
                 if labels
@@ -4179,6 +4236,9 @@ impl EditorController {
     /// that is the file being edited.
     fn took(&mut self, path: &Path, bytes: &[u8]) {
         let (before, format) = (self.edit.document().format, format_of(path));
+        let controls = format.is_open_document()
+            && !before.is_open_document()
+            && self.edit.document().content_control_count() > 0;
         self.edit.set_format(format);
         self.saved = Some(path.to_owned());
         self.protection = None;
@@ -4192,6 +4252,7 @@ impl EditorController {
             self.hint = match format {
                 DocumentFormat::Markdown if !before.is_text() => Some(NOW_MARKDOWN),
                 DocumentFormat::PlainText if before != format => Some(NOW_TEXT),
+                _ if controls => Some(NOW_UNCONTROLLED),
                 _ => None,
             }
         }
@@ -4808,10 +4869,17 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
-            "text-language" | "language-save" | "grammar" | "thesaurus" | "suggestion-use"
-            | "word-count" | "properties" | "properties-save" | "remove-personal" => {
-                self.writing(ui, cmd)?
-            }
+            "text-language"
+            | "language-save"
+            | "grammar"
+            | "thesaurus"
+            | "suggestion-use"
+            | "suggestion-ignore"
+            | "suggestion-ignore-rule"
+            | "word-count"
+            | "properties"
+            | "properties-save"
+            | "remove-personal" => self.writing(ui, cmd)?,
             "typography" => self.typography(arg)?,
             "view" => self.choose_view(arg)?,
             "reading-turn" => self.turn_reading(ui, arg == "right")?,
@@ -4931,6 +4999,16 @@ impl EditorController {
                     success = result.is_ok(),
                     "Word reference or equation command"
                 );
+                result?;
+            }
+            "content-control" | "content-action" => {
+                self.content_command(ui, cmd == "content-control", arg)?
+            }
+            "organizer" | "organizer-action" => {
+                let result = self.organizer_command(ui, cmd == "organizer", arg);
+                if arg != "select" {
+                    tracing::info!(action = arg, success = result.is_ok(), "style organizer");
+                }
                 result?;
             }
             "controls" | "control-select" | "control-save" | "control-insert" => {
@@ -5103,6 +5181,7 @@ impl EditorController {
                 self.open(ui, Path::new(path))?;
             }
             "find-next" | "find-previous" => self.find(ui, arg, cmd == "find-previous")?,
+            "find-options" => self.show_find_styles(ui)?,
             "replace" => self.replace_one(ui)?,
             "replace-all" => self.replace_all(ui)?,
             "link" => {
@@ -5118,23 +5197,38 @@ impl EditorController {
                 if self.restricted {
                     return Err(RESTRICTED);
                 }
-                if self.cursor.cell.is_some() {
+                // The text of a note can be changed from a table too.
+                let editing = cmd == "footnote-edit"
+                    || cmd == "footnote-save" && ui.get_dialog() == "footnote-edit";
+                if self.cursor.cell.is_some() && !editing {
                     return Err("invalid selection");
                 }
+                let at = (pos.block, self.cursor.cell);
                 match cmd {
                     "footnote" | "footnote-edit" => {
-                        let text = if cmd == "footnote-edit" {
-                            self.edit.footnote_at(pos).ok_or("invalid selection")?.1
+                        let mut end = false;
+                        let text = if editing {
+                            let note = self.edit.note_at(at, pos.offset);
+                            let (id, text) = note.ok_or("invalid selection")?;
+                            end = id.starts_with("end:");
+                            text
                         } else {
                             String::new()
                         };
+                        ui.set_note_is_end(end);
                         ui.set_field_instruction(text.into());
                         ui.set_dialog(cmd.into());
                     }
+                    _ if editing => {
+                        let note = self.edit.note_at(at, pos.offset);
+                        let (id, _) = note.ok_or("invalid selection")?;
+                        self.edit.set_note(&id, arg)?;
+                        self.viewed = None;
+                        ui.set_dialog("".into());
+                    }
                     _ => {
                         let next = if cmd == "footnote-save" {
-                            self.edit
-                                .footnote(pos, arg, ui.get_dialog() == "footnote-edit")?
+                            self.edit.footnote(pos, arg, false)?
                         } else {
                             self.edit.table_of_contents(pos.block, cmd == "toc")?
                         };
@@ -5527,15 +5621,18 @@ impl EditorController {
                 |n| n.to_string_lossy().as_ref().into(),
             );
         let result = self.update(ui, &mut state);
-        state.footnote_description = if self.cursor.cell.is_none() {
+        state.footnote_description = if !self.in_margin() {
+            let focus = self.cursor.range.focus;
             self.edit
-                .footnote_at(self.cursor.range.focus)
-                .map(|(_, body)| {
-                    if ui.get_ui_rtl() {
-                        format!("حاشية سفلية، {body}")
-                    } else {
-                        format!("Footnote, {body}")
-                    }
+                .note_at((focus.block, self.cursor.cell), focus.offset)
+                .map(|(id, body)| {
+                    let kind = match (id.starts_with("end:"), ui.get_ui_rtl()) {
+                        (false, false) => "Footnote, ",
+                        (true, false) => "Endnote, ",
+                        (false, true) => "حاشية سفلية، ",
+                        (true, true) => "حاشية ختامية، ",
+                    };
+                    format!("{kind}{}", body.replace('\n', " "))
                 })
                 .unwrap_or_default()
                 .into()

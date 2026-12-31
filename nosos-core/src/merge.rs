@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Recipient lists and Word body fields. Never store the list in the template.
+//! Recipient lists and the fields of the body, the headers and the footers.
+//! Never store the list in the template.
+mod aside;
 use crate::{
     package, patch,
     write::{escape_xml_attr, escape_xml_text},
@@ -208,10 +210,77 @@ pub fn marker(key: &str) -> String {
     format!("⟦MERGEFIELD {key}⟧")
 }
 
+/// Where a field of a template stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Body,
+    Header,
+    Footer,
+}
+
+/// The fields of a template, each with the places it is in, in the order of
+/// their names.
+pub fn discover(bytes: &[u8]) -> Result<Vec<(String, Vec<Place>)>> {
+    let parts = package::unpack(bytes)?;
+    let mut found = BTreeMap::<String, Vec<Place>>::new();
+    let mut read = |path: &str, place: Place| -> Result<()> {
+        let tree = package::xml(parts.get(path).ok_or("invalid merge template")?)?;
+        for slot in slots(tree.root(), tree.input_text()) {
+            let places = found.entry(slot.key).or_default();
+            if !places.contains(&place) {
+                places.push(place)
+            }
+        }
+        Ok(())
+    };
+    read(PART, Place::Body)?;
+    for side in aside::sides(&parts)? {
+        let place = if side.header {
+            Place::Header
+        } else {
+            Place::Footer
+        };
+        read(&side.path, place)?;
+    }
+    let count = |place| found.values().filter(|all| all.contains(&place)).count();
+    tracing::debug!(
+        body = count(Place::Body),
+        headers = count(Place::Header),
+        footers = count(Place::Footer),
+        "found the fields of a template"
+    );
+    Ok(found.into_iter().collect())
+}
+
+/// Whether some text has a field in the notation of the editor.
+pub(crate) fn has_marker(text: &str) -> bool {
+    text.contains("⟦MERGEFIELD ")
+}
+
 /// Only the explicit editor notation becomes a field. Leave existing Word fields alone.
 pub(crate) fn fields(bytes: Vec<u8>) -> Result<Vec<u8>> {
     let parts = package::unpack(&bytes)?;
-    let data = parts.get(PART).ok_or("invalid merge template")?;
+    let mut changed = BTreeMap::new();
+    let sides = aside::sides(&parts)?;
+    let paths = std::iter::once(PART).chain(sides.iter().map(|side| side.path.as_str()));
+    for path in paths {
+        let data = parts.get(path).ok_or("invalid merge template")?;
+        if let Some(xml) = marked_fields(data)? {
+            if xml.len() > 24 << 20 {
+                return Err("mail merge limit");
+            }
+            package::xml(xml.as_bytes())?;
+            changed.insert(path.to_owned(), xml.into_bytes());
+        }
+    }
+    if changed.is_empty() {
+        return Ok(bytes);
+    }
+    patch::repack(&bytes, changed, false)
+}
+
+/// A part with fields in place of their markers, if it has any.
+fn marked_fields(data: &[u8]) -> Result<Option<String>> {
     let tree = package::xml(data)?;
     let xml = tree.input_text();
     let mut out = String::new();
@@ -222,7 +291,7 @@ pub(crate) fn fields(bytes: Vec<u8>) -> Result<Vec<u8>> {
     {
         if !r
             .children()
-            .any(|t| t.has_tag_name("t") && t.text().is_some_and(|s| s.contains("⟦MERGEFIELD ")))
+            .any(|t| t.has_tag_name("t") && t.text().is_some_and(has_marker))
         {
             continue;
         }
@@ -271,10 +340,10 @@ pub(crate) fn fields(bytes: Vec<u8>) -> Result<Vec<u8>> {
         }
     }
     if start == 0 {
-        return Ok(bytes);
+        return Ok(None);
     }
     out.push_str(&xml[start..]);
-    replace(&bytes, out)
+    Ok(Some(out))
 }
 
 fn field(code: &str) -> Option<&str> {
@@ -296,28 +365,10 @@ struct Slot {
     props: String,
 }
 
-/// Resolve simple and multi-run complex fields once, then copy the body per recipient.
-pub fn letters(bytes: &[u8], list: &Recipients, rows: &[usize], arabic: bool) -> Result<Vec<u8>> {
-    let parts = package::unpack(bytes)?;
-    let tree = package::xml(parts.get(PART).ok_or("invalid merge template")?)?;
-    let xml = tree.input_text();
-    let body = tree
-        .descendants()
-        .find(|n| n.has_tag_name("body"))
-        .ok_or("invalid merge template")?;
-    let start = body
-        .first_element_child()
-        .ok_or("invalid merge template")?
-        .range()
-        .start;
-    let last = body.last_element_child().ok_or("invalid merge template")?;
-    let end = if last.has_tag_name("sectPr") {
-        last.range().start
-    } else {
-        last.range().end
-    };
+/// The simple and the multi-run complex fields under a node, in order.
+fn slots(root: roxmltree::Node<'_, '_>, xml: &str) -> Vec<Slot> {
     let mut slots = vec![];
-    for p in body.descendants().filter(|n| n.has_tag_name("p")) {
+    for p in root.descendants().filter(|n| n.has_tag_name("p")) {
         let mut begin = None;
         let mut code = String::new();
         let mut props = "";
@@ -371,10 +422,41 @@ pub fn letters(bytes: &[u8], list: &Recipients, rows: &[usize], arabic: bool) ->
             }
         }
     }
-    if slots.is_empty() || rows.is_empty() || rows.iter().any(|i| *i >= list.rows.len()) {
+    slots.sort_by_key(|s| s.span.start);
+    slots
+}
+
+/// Resolve the fields once, then copy the letter for each recipient. Fields in
+/// headers and footers give each letter a section of its own.
+pub fn letters(bytes: &[u8], list: &Recipients, rows: &[usize], arabic: bool) -> Result<Vec<u8>> {
+    if rows.is_empty() || rows.iter().any(|i| *i >= list.rows.len()) {
         return Err("invalid merge template");
     }
-    slots.sort_by_key(|s| s.span.start);
+    let parts = package::unpack(bytes)?;
+    if let Some(merged) = aside::letters(bytes, &parts, list, rows, arabic)? {
+        return Ok(merged);
+    }
+    let tree = package::xml(parts.get(PART).ok_or("invalid merge template")?)?;
+    let xml = tree.input_text();
+    let body = tree
+        .descendants()
+        .find(|n| n.has_tag_name("body"))
+        .ok_or("invalid merge template")?;
+    let start = body
+        .first_element_child()
+        .ok_or("invalid merge template")?
+        .range()
+        .start;
+    let last = body.last_element_child().ok_or("invalid merge template")?;
+    let end = if last.has_tag_name("sectPr") {
+        last.range().start
+    } else {
+        last.range().end
+    };
+    let slots = slots(body, xml);
+    if slots.is_empty() {
+        return Err("invalid merge template");
+    }
     let mut out = xml[..start].to_owned();
     for (i, &row) in rows.iter().enumerate() {
         if i > 0 {
@@ -393,4 +475,17 @@ pub fn letters(bytes: &[u8], list: &Recipients, rows: &[usize], arabic: bool) ->
     }
     out.push_str(&xml[end..]);
     replace(bytes, out)
+}
+
+/// The same letters as an OpenDocument text file.
+pub fn letters_odt(
+    bytes: &[u8],
+    list: &Recipients,
+    rows: &[usize],
+    arabic: bool,
+) -> Result<Vec<u8>> {
+    let merged = crate::parse(&letters(bytes, list, rows, arabic)?)?;
+    let out = crate::write::write_as(&merged, crate::DocumentFormat::OpenDocument)?;
+    tracing::info!(letters = rows.len(), "mail merge written as OpenDocument");
+    Ok(out)
 }

@@ -219,15 +219,7 @@ impl EditSession {
             offset += r.text.len();
             if (start..=offset).contains(&pos.offset) && r.format.numbered_note {
                 let id = r.format.note.clone()?;
-                let note = self
-                    .doc
-                    .footnotes
-                    .iter()
-                    .find(|p| p.format.note.as_ref() == Some(&id))?;
-                return Some((
-                    id,
-                    note.runs.iter().skip(1).map(|r| r.text.as_str()).collect(),
-                ));
+                return Some((id.clone(), self.note_text(&id)?));
             }
         }
         None
@@ -235,9 +227,7 @@ impl EditSession {
 
     pub fn footnote(&mut self, pos: DocPos, text: &str, edit: bool) -> Result<DocPos> {
         self.ensure_editable()?;
-        if text.trim().is_empty() || text.len() > 65536 || text.contains(['\n', '\r']) {
-            return Err("invalid selection");
-        }
+        let lines = notes::typed_lines(text)?;
         let pos = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let rtl = self.direction(pos.block);
         let mut doc = self.doc.clone();
@@ -280,62 +270,14 @@ impl EditSession {
             shift_graphics(p, pos.offset, 1);
             id
         };
-        let mut note = Paragraph::default();
-        note.format.note = Some(id.clone());
-        note.format.numbered_note = true;
-        note.format.bidi = Some(rtl);
-        note.format.rtl = rtl;
-        note.runs.push(run(
-            String::new(),
-            Format {
-                script: Script::Above,
-                rtl,
-                ..Default::default()
-            },
-        ));
-        note.runs.push(run(
-            text.into(),
-            Format {
-                rtl,
-                size: Some(10.),
-                ..Default::default()
-            },
-        ));
-        if let Some(old) = doc
-            .footnotes
-            .iter_mut()
-            .find(|n| n.format.note.as_ref() == Some(&id))
-        {
-            *old = note;
-        } else {
-            doc.footnotes.push(note);
-        }
-        renumber(&mut doc);
-        if doc
-            .sections
-            .iter()
-            .map(|(_, s)| s)
-            .chain([&doc.section])
-            .any(|s| s.notes[0].restart == "eachPage")
-        {
-            crate::scholar::renumber(&mut doc, &mut crate::parse::Trace::default());
-        }
-        if document_text_bytes(&doc) > MAX_DOC_BYTES
-            || doc
-                .footnotes
-                .iter()
-                .map(paragraph_text_bytes)
-                .sum::<usize>()
-                > MAX_DOC_BYTES
-        {
-            return Err("document text exceeds size limit");
-        }
+        notes::put(&mut doc.footnotes, &id, notes::authored(&id, &lines, rtl));
         if paragraph_at(&doc, (pos.block, None))
             .is_some_and(|p| paragraph_text_bytes(p) > MAX_PARAGRAPH_BYTES)
         {
             return Err("paragraph text exceeds 128 KiB layout limit");
         }
-        self.commit_package(Self::from_document(doc))?;
+        self.settle_notes(doc)?;
+        tracing::info!(edit, paragraphs = lines.len(), rtl, "wrote a footnote");
         Ok(pos)
     }
 }
@@ -460,13 +402,13 @@ pub(crate) fn renumber(doc: &mut Document) -> bool {
             .as_ref()
             .is_some_and(|id| seen.insert(id.clone()));
         if let Some((authored, label)) = p.format.note.as_ref().and_then(|id| labels.get(id)) {
-            // Notes of OpenDocument text have no run for their number: the
-            // first one is what they say.
+            // The number is in the first paragraph only. Notes of OpenDocument
+            // text have no run for it: the first one is what they say.
             if !authored && (label.is_empty() || !first_part || !numbered) {
                 continue;
             }
             if let Some(first) = p.runs.first_mut() {
-                let text = if label.is_empty() {
+                let text = if label.is_empty() || !first_part {
                     String::new()
                 } else {
                     format!("{label} ")

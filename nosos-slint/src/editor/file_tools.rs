@@ -58,7 +58,9 @@ impl EditorController {
     }
 
     pub(super) fn browse_exchange(shared: &Rc<RefCell<Self>>, ui: &EditorWindow, field: &str) {
-        if ui.get_dialog() != "file-tools" {
+        let template = field == "template";
+        let dialog = if template { "organizer" } else { "file-tools" };
+        if ui.get_dialog() != dialog {
             return;
         }
         let task = ui.get_file_task();
@@ -69,6 +71,7 @@ impl EditorController {
             "original" if insert => say(ui, "Insert text from file", "إدراج نص من ملف"),
             "original" => say(ui, "Original document", "المستند الأصلي"),
             "revised" => say(ui, "Revised document", "المستند المنقّح"),
+            "template" => say(ui, "Word template or document", "قالب أو مستند Word"),
             _ if extract => say(ui, "Save embedded file", "حفظ الملف المضمّن"),
             _ => say(ui, "Save a new Word document", "حفظ مستند Word جديد"),
         }
@@ -79,7 +82,7 @@ impl EditorController {
         let target = field.to_owned();
         let finish = move |answer| {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_dialog() != "file-tools"
+            if ui.get_dialog() != dialog
                 || ui.get_file_task() != task
                 || controller.borrow().is_update_installing(&ui)
             {
@@ -92,6 +95,12 @@ impl EditorController {
                     match target.as_str() {
                         "original" => ui.set_file_original(path),
                         "revised" => ui.set_file_revised(path),
+                        "template" => {
+                            let mut form = ui.get_organizer();
+                            form.path = path;
+                            ui.set_organizer(form);
+                            ui.invoke_command("organizer-action".into(), "open".into());
+                        }
                         "clean" => {
                             ui.set_file_output(path);
                             let mut e = controller.borrow_mut();
@@ -133,6 +142,8 @@ impl EditorController {
         } else {
             let extensions: &[&str] = if insert {
                 &["docx", "odt", "fodt", "ott", "md", "markdown", "txt"]
+            } else if template {
+                &["dotx", "dotm", "docx", "docm"]
             } else {
                 &["docx", "docm", "dotm"]
             };

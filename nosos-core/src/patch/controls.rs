@@ -389,7 +389,7 @@ pub(crate) fn change(
 
 // Support Word's absolute, indexed element paths. Never silently write a
 // display-only answer when a binding cannot be resolved unambiguously.
-fn bind(
+pub(super) fn bind(
     parts: &Parts,
     b: Node<'_>,
     value: &str,

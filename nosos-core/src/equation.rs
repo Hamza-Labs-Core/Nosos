@@ -47,6 +47,7 @@ impl Equation {
             rtl,
             eastern: f.eastern,
             em: f.size.unwrap_or(12.).clamp(4., 96.),
+            aligned: false,
         };
         let mut b = ctx.build(n);
         if b.width <= 0. || b.cost() == 0 {
@@ -129,6 +130,8 @@ struct Context {
     rtl: bool,
     eastern: bool,
     em: f32,
+    /// In lines that are aligned at their `&`, which is not shown.
+    aligned: bool,
 }
 impl Context {
     fn small(self) -> Self {
@@ -203,6 +206,94 @@ impl Context {
         }
         b
     }
+    /// A sign `width` wide, drawn with lines: a bar, a hat, an arrow, a brace.
+    /// Nothing for one that is a letter of the font.
+    fn sign(self, mark: &str, width: f32) -> Option<Equation> {
+        let em = self.em;
+        let w = width.max(em * 0.3);
+        let (h, lines): (f32, Vec<Vec<[f32; 2]>>) = match mark {
+            "\u{305}" | "\u{304}" | "¯" => (em * 0.12, vec![vec![[0., 0.], [w, 0.]]]),
+            "\u{302}" => {
+                let h = em * 0.2;
+                (h, vec![vec![[0., h], [w / 2., 0.], [w, h]]])
+            }
+            "\u{30c}" => {
+                let h = em * 0.2;
+                (h, vec![vec![[0., 0.], [w / 2., h], [w, 0.]]])
+            }
+            "\u{303}" => {
+                let h = em * 0.16;
+                let wave = [[0., h], [w * 0.3, 0.], [w * 0.7, h], [w, 0.]];
+                (h, vec![wave.to_vec()])
+            }
+            "\u{20d7}" | "→" | "\u{20d6}" | "←" => {
+                let (h, tip) = (em * 0.24, em * 0.16);
+                let ahead = matches!(mark, "\u{20d7}" | "→");
+                let (end, back) = if ahead { (w, w - tip) } else { (0., tip) };
+                let head = vec![[back, 0.], [end, h / 2.], [back, h]];
+                (h, vec![vec![[0., h / 2.], [w, h / 2.]], head])
+            }
+            "⏞" | "⏟" => {
+                let h = em * 0.3;
+                let (outer, inner) = if mark == "⏞" { (h, 0.) } else { (0., h) };
+                let (half, step) = (h / 2., (w * 0.1).min(em * 0.2));
+                let points = vec![
+                    [0., outer],
+                    [step, half],
+                    [w / 2. - step, half],
+                    [w / 2., inner],
+                    [w / 2. + step, half],
+                    [w - step, half],
+                    [w, outer],
+                ];
+                (h, vec![points])
+            }
+            _ => return None,
+        };
+        let mut out = Equation::sized(w, h, h / 2.);
+        for line in lines {
+            for pair in line.windows(2) {
+                out.rules.push((pair[0], pair[1]));
+            }
+        }
+        Some(out)
+    }
+    /// The letter for a mark that is not drawn with lines.
+    fn dots(self, mark: &str) -> Equation {
+        let letter = match mark {
+            "\u{307}" => ".",
+            "\u{308}" => "..",
+            "\u{20db}" => "...",
+            "\u{306}" => "˘",
+            "\u{301}" => "´",
+            "\u{300}" => "`",
+            _ => mark,
+        };
+        let mut out = self.atom(letter);
+        // The ink of a full stop is at the foot of its box.
+        if letter.starts_with('.') {
+            out.height = self.em * 0.25;
+            out.axis = out.height / 2.;
+            for g in &mut out.glyphs {
+                g.y = self.em * 0.18;
+            }
+        }
+        out.words = Default::default();
+        out
+    }
+    /// A body with something above or below it, over the middle of each other.
+    fn stacked(self, body: Equation, mark: Equation, above: bool) -> Equation {
+        let width = body.width.max(mark.width);
+        let gap = self.em * 0.06;
+        let top = if above { mark.height + gap } else { 0. };
+        let foot = top + body.height + gap;
+        let height = body.height + mark.height + gap;
+        let mut out = Equation::sized(width, height, top + body.axis);
+        let (body_x, mark_x) = ((width - body.width) / 2., (width - mark.width) / 2.);
+        out.put(body, body_x, top);
+        out.put(mark, mark_x, if above { 0. } else { foot });
+        out
+    }
     fn row(self, parts: Vec<Equation>) -> Equation {
         let axis = parts.iter().map(|b| b.axis).fold(0., f32::max);
         let below = parts.iter().map(|b| b.height - b.axis).fold(0., f32::max);
@@ -241,7 +332,100 @@ impl Context {
                 .map_or_else(|| default.to_owned(), |p| val(p).to_owned())
         };
         match tag {
+            "t" if self.aligned => self.atom(&n.text().unwrap_or("").replace('&', "")),
             "t" | "mi" | "mn" | "mo" | "mtext" | "ms" => self.atom(n.text().unwrap_or("")),
+            "f" if matches!(prop("type", "").as_str(), "lin" | "skw") => {
+                let mut slash = self.atom("/");
+                slash.words = ["over ".into(), "على ".into()];
+                self.row(vec![get(0, self), slash, get(1, self)])
+            }
+            "f" if prop("type", "") == "noBar" => {
+                let (above, below) = (get(0, self), get(1, self));
+                let mut out = Equation::default();
+                out.say("stack", "رصّة");
+                let first = above.height + em * 0.06;
+                let mut both = self.stacked(Equation::default(), above, true);
+                both.say("over", "على");
+                let mut both = self.stacked(both, below, false);
+                both.axis = first;
+                both.say("end stack", "نهاية الرصّة");
+                (out.width, out.height, out.axis) = (both.width, both.height, both.axis);
+                out.put(both, 0., 0.);
+                out
+            }
+            "acc" | "bar" | "groupChr" => {
+                let body = get(0, self);
+                let (mark, above) = match tag {
+                    "acc" => (prop("chr", "\u{302}"), true),
+                    "bar" => ("¯".to_owned(), prop("pos", "bot") == "top"),
+                    _ => (prop("chr", "⏟"), prop("pos", "bot") == "top"),
+                };
+                let (en, ar) = match (mark.as_str(), above) {
+                    ("\u{302}", _) => ("hat", "عليه قبعة"),
+                    ("\u{303}", _) => ("tilde", "عليه مدّة"),
+                    ("\u{305}" | "\u{304}" | "¯", true) => ("bar", "عليه خط"),
+                    ("¯", false) => ("underlined", "تحته خط"),
+                    ("\u{20d7}" | "→", _) => ("vector", "متجه"),
+                    ("\u{307}", _) => ("dot", "عليه نقطة"),
+                    ("\u{308}", _) => ("double dot", "عليه نقطتان"),
+                    (_, true) => ("with a mark above", "وفوقه علامة"),
+                    (_, false) => ("with a mark below", "وتحته علامة"),
+                };
+                // A hat on one letter is not as wide as the letter.
+                let room = if tag == "acc" {
+                    body.width * 0.8
+                } else {
+                    body.width
+                };
+                let sign = self.sign(&mark, room).unwrap_or_else(|| self.dots(&mark));
+                let mut out = self.stacked(body, sign, above);
+                out.say(en, ar);
+                out
+            }
+            "limLow" | "limUpp" => {
+                let above = tag == "limUpp";
+                let mut body = get(0, self);
+                if above {
+                    body.say("with above it", "وفوقه");
+                } else {
+                    body.say("with below it", "وتحته");
+                }
+                self.stacked(body, get(1, self.small()), above)
+            }
+            "sPre" => {
+                let (low, high) = (get(0, self.small()), get(1, self.small()));
+                let body = get(2, self);
+                let side = low.width.max(high.width);
+                let shift = em * 0.38;
+                let top = (high.height - shift).max(0.);
+                let foot = top + body.height;
+                let height = foot + (low.height - shift).max(0.);
+                let mut out = Equation::sized(side + body.width, height, top + body.axis);
+                // The scripts stand on the side of the text before the body.
+                let x = |w: f32| if self.rtl { body.width } else { side - w };
+                let (low_x, high_x) = (x(low.width), x(high.width));
+                let body_x = if self.rtl { 0. } else { side };
+                out.say("before it below", "قبله من أسفل");
+                out.put(low, low_x, foot - shift);
+                out.say("before it above", "قبله من أعلى");
+                out.put(high, high_x, 0.);
+                out.put(body, body_x, top);
+                out
+            }
+            "borderBox" => {
+                let body = self.row(children.iter().map(|&c| self.build(c)).collect());
+                let pad = em * 0.15;
+                let (w, h) = (body.width + pad * 2., body.height + pad * 2.);
+                let mut out = Equation::sized(w, h, body.axis + pad);
+                out.say("boxed", "في إطار");
+                out.put(body, pad, pad);
+                let corners = [[0., 0.], [w, 0.], [w, h], [0., h], [0., 0.]];
+                for pair in corners.windows(2) {
+                    out.rules.push((pair[0], pair[1]));
+                }
+                out.say("end box", "نهاية الإطار");
+                out
+            }
             "f" | "mfrac" => {
                 let a = get(0, self);
                 let b = get(1, self);
@@ -316,7 +500,8 @@ impl Context {
                 if both || matches!(tag, "sSup" | "msup" | "mover") {
                     high = get(if both && !nary { 2 } else { 1 }, self.small());
                 }
-                let limits = nary || matches!(tag, "munder" | "mover" | "munderover");
+                let limits = (nary && prop("limLoc", "") != "subSup")
+                    || matches!(tag, "munder" | "mover" | "munderover");
                 let side = low.width.max(high.width);
                 let w = if limits {
                     base.width.max(side)
@@ -346,7 +531,7 @@ impl Context {
                     }
                 };
                 if low.width > 0. {
-                    if limits {
+                    if limits || nary {
                         out.say("from", "من")
                     } else {
                         out.say("subscript", "مؤشر سفلي")
@@ -355,7 +540,7 @@ impl Context {
                     out.put(low, x, bottom - shift);
                 }
                 if high.width > 0. {
-                    if limits {
+                    if limits || nary {
                         out.say("to", "إلى")
                     } else {
                         out.say("to the power of", "أس")
@@ -379,19 +564,37 @@ impl Context {
                     .attribute("close")
                     .map(str::to_owned)
                     .unwrap_or_else(|| prop("endChr", ")"));
-                let body = self.row(children.iter().map(|&c| self.build(c)).collect());
+                let between = prop("sepChr", "|");
+                let parts: Vec<_> = children.iter().map(|&c| self.build(c)).collect();
+                let tallest = parts.iter().map(|b| b.height).fold(em, f32::max);
                 let large = Self {
-                    em: body.height.max(em).min(200.),
+                    em: tallest.min(200.),
                     ..self
                 };
-                self.row(vec![large.atom(&open), body, large.atom(&close)])
+                let mut row = vec![large.atom(&open)];
+                for (i, part) in parts.into_iter().enumerate() {
+                    if i > 0 && tag == "d" {
+                        row.push(large.atom(&between));
+                    }
+                    row.push(part);
+                }
+                row.push(large.atom(&close));
+                self.row(row)
             }
             "m" | "mtable" | "eqArr" => {
+                let leading = n
+                    .descendants()
+                    .take_while(|d| !d.has_tag_name("mr"))
+                    .any(|d| d.has_tag_name("mcJc") && val(d) == "left");
                 let rows: Vec<Vec<_>> = children
                     .iter()
                     .map(|r| {
                         if tag == "eqArr" {
-                            vec![self.build(*r)]
+                            let line = Self {
+                                aligned: true,
+                                ..self
+                            };
+                            vec![line.build(*r)]
                         } else {
                             r.children()
                                 .filter(|c| {
@@ -421,7 +624,11 @@ impl Context {
                         } else {
                             x + w / 2.
                         };
-                        let left = center - b.width / 2.;
+                        let left = match (leading, self.rtl) {
+                            (false, _) => center - b.width / 2.,
+                            (true, false) => x + em * 0.3,
+                            (true, true) => out.width - x - em * 0.3 - b.width,
+                        };
                         let y = out.height + axis - b.axis;
                         out.put(b, left, y);
                         x += w;

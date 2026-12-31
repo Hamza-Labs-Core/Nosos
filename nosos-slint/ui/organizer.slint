@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+// The styles of the document beside those of a template or another document:
+// comparing them, copying either way, renaming and deleting.
+import { CheckBox } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+import { Lead, Caption, Slim, PushButton, MiniList, Panel } from "panel.slint";
+
+export struct OrganizerForm {
+    path: string,
+    name: string,
+    // The chosen row of each list. Only one of them has one.
+    own: int, other: int,
+    replace: bool,
+    // The file is open, and the document names it as its template.
+    open: bool, attached: bool,
+}
+
+export component OrganizerDialog inherits Rectangle {
+    in-out property <OrganizerForm> form;
+    in property <[string]> own-styles;
+    in property <[string]> other-styles;
+    in property <string> about;
+    in property <string> notice;
+    callback run(string);
+    callback browse();
+    private property <bool> ar: Tokens.rtl;
+    private property <bool> some: root.form.own >= 0 || root.form.other >= 0;
+    Panel {
+        width: root.width; height: root.height;
+        title: root.ar ? "منظّم الأنماط" : "Style organizer";
+        pill: root.form.attached ? (root.ar ? "قالب المستند" : "Attached template") : "";
+        notice: root.notice; wide: 600px; tall: 460px;
+        cancel => { root.run("cancel"); }
+        init => { own.focus(); }
+        body := Rectangle {
+            private property <length> middle: 74px;
+            private property <length> side: (self.width - self.middle - 14px) / 2;
+            private property <length> lists: self.height - 176px;
+            HorizontalLayout {
+                y: 0px; width: parent.width; height: 27px; spacing: 7px;
+                Slim {
+                    hint: root.ar ? "مسار قالب أو مستند Word" : "Path to a Word template or document";
+                    text <=> root.form.path; accepted => { root.run("open"); }
+                }
+                PushButton { width: 80px; text: root.ar ? "استعراض…" : "Browse…"; clicked => { root.browse(); } }
+                PushButton { width: 60px; text: root.ar ? "فتح" : "Open"; enabled: root.form.path != ""; clicked => { root.run("open"); } }
+            }
+            Caption {
+                x: Lead.at(0px, self.width, body.width); y: 36px; width: body.side; height: 18px;
+                text: root.ar ? "هذا المستند" : "This document";
+            }
+            Caption {
+                x: Lead.at(body.side + body.middle + 14px, self.width, body.width); y: 36px; width: body.side; height: 18px;
+                text: root.ar ? "القالب أو المستند الآخر" : "Template or other document";
+            }
+            own := MiniList {
+                x: Lead.at(0px, self.width, body.width); y: 56px; width: body.side; height: body.lists;
+                label: root.ar ? "أنماط هذا المستند" : "Styles of this document"; rows: root.own-styles;
+                empty: root.ar ? "لا أنماط" : "No styles";
+                chosen <=> root.form.own; picked(at) => { root.form.other = -1; root.run("select"); }
+            }
+            other := MiniList {
+                x: Lead.at(body.side + body.middle + 14px, self.width, body.width); y: 56px; width: body.side; height: body.lists;
+                label: root.ar ? "أنماط القالب" : "Styles of the template"; rows: root.other-styles;
+                empty: root.form.open ? (root.ar ? "لا أنماط" : "No styles") : (root.ar ? "افتح قالبًا" : "Open a template");
+                chosen <=> root.form.other; picked(at) => { root.form.own = -1; root.run("select"); }
+            }
+            VerticalLayout {
+                x: Lead.at(body.side + 7px, self.width, body.width); y: 56px; width: body.middle; height: body.lists;
+                alignment: center; spacing: 6px;
+                PushButton {
+                    // It points at the list that gets the style.
+                    text: (root.ar ? "نسخ " : "Copy ") + ((root.form.other >= 0) == root.ar ? "→" : "←");
+                    enabled: root.some && root.form.open; clicked => { root.run("copy"); }
+                }
+                PushButton {
+                    text: root.ar ? "نسخ الكل" : "Copy all";
+                    enabled: root.some && root.form.open; clicked => { root.run("copy-all"); }
+                }
+                PushButton { text: root.ar ? "تسمية" : "Rename"; enabled: root.some && root.form.name != ""; clicked => { root.run("rename"); } }
+                PushButton { text: root.ar ? "حذف" : "Delete"; enabled: root.some; clicked => { root.run("delete"); } }
+            }
+            Caption { y: body.lists + 60px; width: parent.width; height: 18px; text: root.about; accessible-role: text; accessible-label: self.text; }
+            HorizontalLayout {
+                y: body.lists + 82px; width: parent.width; height: 27px; spacing: 7px;
+                Caption { text: root.ar ? "الاسم الجديد" : "New name"; horizontal-stretch: 0; }
+                Slim { hint: root.ar ? "اسم للنمط المحدد" : "A name for the chosen style"; text <=> root.form.name; accepted => { root.run("rename"); } }
+            }
+            CheckBox {
+                x: Lead.at(0px, self.width, body.width); y: body.lists + 114px; height: 24px;
+                text: root.ar ? "استبدال النمط الذي له الاسم نفسه" : "Replace a style of the same name"; checked <=> root.form.replace;
+            }
+            HorizontalLayout {
+                y: body.height - 28px; width: parent.width; height: 27px; spacing: 7px;
+                PushButton {
+                    text: root.form.attached ? (root.ar ? "فصل القالب" : "Detach template") : (root.ar ? "إرفاق كقالب للمستند" : "Attach as template");
+                    enabled: root.form.open || root.form.attached; clicked => { root.run(root.form.attached ? "detach" : "attach"); }
+                }
+                PushButton { primary: true; text: root.ar ? "إغلاق" : "Close"; clicked => { root.run("cancel"); } }
+            }
+        }
+    }
+}

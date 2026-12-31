@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MPL-2.0
+// The works a document cites: which one, what it is, what is known of it, and
+// how the chosen citation style writes it.
+import { ScrollView } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+import { Lead, Caption, Slim, Entry, PushButton, MiniList, Panel } from "panel.slint";
+import { ResearchForm } from "research.slint";
+
+// One field in the grid of a source. It says when the keyboard is in it, so
+// that the grid can bring it into view.
+component Cell inherits Entry {
+    in property <length> room;
+    in property <int> row;
+    in property <int> column;
+    in property <int> columns: 4;
+    in property <int> span: 1;
+    callback seen(length);
+    private property <length> cell: (root.room - (root.columns - 1) * 8px) / root.columns;
+    width: root.span * self.cell + (root.span - 1) * 8px;
+    x: Lead.at(root.column * (root.cell + 8px), self.width, root.room);
+    y: root.row * 51px;
+    changed focused => { if root.focused { root.seen(self.y); } }
+}
+
+export component SourcesDialog inherits Rectangle {
+    in-out property <ResearchForm> form;
+    in property <[string]> choices;
+    in property <string> cited;
+    in property <string> listed;
+    in property <string> notice;
+    callback run(string);
+    // Something in the form changed: show what it looks like now.
+    callback look();
+    private property <bool> ar: Tokens.rtl;
+    private property <int> kind: root.form.source-kind;
+    private property <string> container: root.kind == 5 ? (root.ar ? "عنوان الكتاب" : "Book title")
+        : root.kind == 6 ? (root.ar ? "المؤتمر أو كتاب الأبحاث" : "Conference or proceedings")
+        : root.kind == 3 ? (root.ar ? "اسم الموقع" : "Website name")
+        : root.kind == 1 ? (root.ar ? "المجلة" : "Journal") : (root.ar ? "العمل الذي يضمه" : "Larger work");
+    private property <string> publisher: root.kind == 7 ? (root.ar ? "الجامعة" : "University")
+        : root.kind == 2 ? (root.ar ? "المؤسسة" : "Institution")
+        : root.kind == 8 ? (root.ar ? "مكتب البراءات" : "Patent office") : (root.ar ? "الناشر" : "Publisher");
+    private property <string> number: root.kind == 8 ? (root.ar ? "رقم البراءة" : "Patent number")
+        : root.kind == 9 ? (root.ar ? "رقم المواصفة" : "Standard number") : (root.ar ? "الرقم" : "Number");
+    Panel {
+        width: root.width; height: root.height;
+        title: root.ar ? "المصادر والاستشهادات" : "Sources and citations";
+        notice: root.notice; wide: 660px; tall: 660px;
+        cancel => { root.run("cancel"); }
+        init => { which.focus(); }
+        body := Rectangle {
+            private property <length> third: (self.width - 16px) / 3;
+            private property <length> grid: 8 * 51px;
+            function see(top: length) {
+                if top + fields.content-y < 0px { fields.content-y = -top; }
+                else if top + 47px + fields.content-y > fields.height { fields.content-y = fields.height - top - 47px; }
+            }
+            Caption { x: Lead.at(0px, self.width, body.width); width: body.third; height: 16px; text: root.ar ? "المصدر" : "Source"; }
+            Caption { x: Lead.at(body.third + 8px, self.width, body.width); width: body.third; height: 16px; text: root.ar ? "نمط الاستشهاد" : "Citation style"; }
+            Caption { x: Lead.at(2 * (body.third + 8px), self.width, body.width); width: body.third; height: 16px; text: root.ar ? "نوع المصدر" : "Source type"; }
+            which := MiniList {
+                x: Lead.at(0px, self.width, body.width); y: 18px; width: body.third; height: 112px;
+                label: root.ar ? "المصادر" : "Sources"; rows: root.choices;
+                chosen <=> root.form.choice; picked(at) => { root.run("source-select"); }
+            }
+            MiniList {
+                x: Lead.at(body.third + 8px, self.width, body.width); y: 18px; width: body.third; height: 112px;
+                label: root.ar ? "نمط الاستشهاد" : "Citation style";
+                rows: ["APA", "MLA", "Chicago", "IEEE", "Harvard", "Vancouver", "ISO 690", "Nature / Springer"];
+                chosen <=> root.form.style; picked(at) => { root.look(); }
+            }
+            MiniList {
+                x: Lead.at(2 * (body.third + 8px), self.width, body.width); y: 18px; width: body.third; height: 112px;
+                label: root.ar ? "نوع المصدر" : "Source type";
+                rows: root.ar
+                    ? ["كتاب", "مقالة في مجلة", "تقرير", "موقع", "آخر", "فصل في كتاب", "ورقة مؤتمر", "رسالة علمية", "براءة اختراع", "مواصفة قياسية"]
+                    : ["Book", "Journal article", "Report", "Website", "Other", "Book section", "Conference paper", "Thesis", "Patent", "Standard"];
+                chosen <=> root.form.source-kind; picked(at) => { root.look(); }
+            }
+            fields := ScrollView {
+                y: 138px; width: parent.width; height: max(47px, parent.height - 138px - 128px);
+                content-width: self.width; content-height: body.grid;
+                sheet := Rectangle {
+                    x: 0px; y: 0px; width: fields.width - 14px; height: body.grid;
+                    Cell { room: sheet.width; row: 0; column: 0; label: root.ar ? "المعرّف" : "Tag"; text <=> root.form.tag; enabled: root.form.choice == 0; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 0; column: 1; label: root.ar ? "السنة" : "Year"; text <=> root.form.year; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 0; column: 2; label: root.ar ? "الشهر" : "Month"; text <=> root.form.month; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 0; column: 3; label: root.ar ? "اليوم" : "Day"; text <=> root.form.day; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 1; column: 0; columns: 1; label: root.ar ? "المؤلفون (اللقب، الاسم and اللقب، الاسم)" : "Authors (Last, First and Last, First)"; text <=> root.form.author; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 2; column: 0; columns: 1; label: root.ar ? "العنوان" : "Title"; text <=> root.form.title; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 3; column: 0; columns: 2; label: root.container; text <=> root.form.journal; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 3; column: 1; columns: 2; label: root.ar ? "المحررون" : "Editors"; text <=> root.form.editor; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 4; column: 0; columns: 2; label: root.publisher; text <=> root.form.publisher; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 4; column: 2; label: root.ar ? "المدينة" : "City"; text <=> root.form.city; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 4; column: 3; label: root.ar ? "الطبعة" : "Edition"; text <=> root.form.edition; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 5; column: 0; label: root.ar ? "المجلد" : "Volume"; text <=> root.form.volume; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 5; column: 1; label: root.ar ? "العدد" : "Issue"; text <=> root.form.issue; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 5; column: 2; label: root.ar ? "الصفحات" : "Pages"; text <=> root.form.pages; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 5; column: 3; label: root.number; text <=> root.form.number; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 6; column: 0; columns: 2; label: root.ar ? "المعرّف الرقمي DOI" : "DOI"; text <=> root.form.doi; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 6; column: 1; columns: 2; label: root.ar ? "الرابط" : "URL"; text <=> root.form.url; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 7; column: 0; columns: 2; label: root.ar ? "تاريخ الاطلاع (سنة-شهر-يوم)" : "Accessed (year-month-day)"; text <=> root.form.accessed; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; row: 7; column: 1; columns: 2; label: root.ar ? "نوع الرسالة" : "Type of thesis"; enabled: root.kind == 7; text <=> root.form.genre; edited => { root.look(); } seen(top) => { body.see(top); } }
+                }
+            }
+            // How it is written in the text, and in the list.
+            Rectangle {
+                y: body.height - 122px; width: parent.width; height: 50px;
+                background: Tokens.surface; border-radius: 6px;
+                accessible-role: text; accessible-label: root.cited + " " + root.listed;
+                Text {
+                    x: 10px; y: 4px; width: parent.width - 20px; height: parent.height - 8px;
+                    text: root.listed == "" ? (root.ar ? "اكتب العنوان لترى الاستشهاد" : "Type a title to see the citation") : root.cited + "  ·  " + root.listed;
+                    font-size: 12px; font-family: root.listed == "" || root.ar ? "" : "Georgia"; color: Tokens.ink-secondary;
+                    wrap: word-wrap; overflow: elide; vertical-alignment: center;
+                    horizontal-alignment: Tokens.rtl ? right : left; accessible-role: none;
+                }
+            }
+            Slim {
+                x: Lead.at(0px, self.width, body.width); y: body.height - 64px; width: body.width - 158px;
+                hint: root.ar ? "مسار ملف ‎.bib" : "Path to a .bib file"; text <=> root.form.bib-file;
+                accepted => { root.run("source-import"); }
+            }
+            PushButton {
+                x: Lead.at(body.width - 150px, self.width, body.width); y: body.height - 64px; width: 150px;
+                text: root.ar ? "استيراد BibTeX" : "Import BibTeX"; clicked => { root.run("source-import"); }
+            }
+            HorizontalLayout {
+                y: body.height - 29px; width: parent.width; height: 27px; spacing: 7px;
+                PushButton { text: root.ar ? "حفظ المصدر" : "Save source"; clicked => { root.run("source-save"); } }
+                PushButton { text: root.ar ? "حذف المصدر" : "Delete source"; enabled: root.form.choice > 0; clicked => { root.run("source-delete"); } }
+                PushButton { text: root.ar ? "قائمة المراجع" : "Bibliography"; clicked => { root.run("bibliography"); } }
+                PushButton { text: root.ar ? "إدراج استشهاد" : "Insert citation"; primary: true; enabled: root.form.choice > 0; clicked => { root.run("cite"); } }
+            }
+        }
+    }
+}

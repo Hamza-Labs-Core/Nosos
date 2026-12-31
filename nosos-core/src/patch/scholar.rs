@@ -19,14 +19,17 @@ use std::{
 };
 
 mod bibliography;
+mod content;
 mod fields;
 pub(crate) mod math;
 mod notes;
-pub use bibliography::{bibtex, CitationStyle, Source};
+pub use bibliography::{bibtex, CitationStyle, Source, SourceKind};
+pub(crate) use content::answered;
+pub use content::{ContentControl, ContentKind};
 pub use fields::Listing;
 pub use math::{equation_preview, equation_xml};
 pub use notes::NoteOptions;
-pub(crate) use notes::{default_notes, read_notes, renumber};
+pub(crate) use notes::{default_notes, is_object, read_notes, renumber, rewritten, run_text, says};
 
 const BAD: &str = "invalid reference or equation";
 const BIB: &str = "invalid bibliography";

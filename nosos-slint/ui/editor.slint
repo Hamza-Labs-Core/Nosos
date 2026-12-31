@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { FileTools } from "file-tools.slint";
 import { ResearchDialog, ResearchForm } from "research.slint";
+import { SourcesDialog } from "sources.slint";
+import { ContentDialog, ContentForm } from "content-control.slint";
+import { OrganizerDialog, OrganizerForm } from "organizer.slint";
 import { TitleBar } from "editor-caption.slint";
 import { TemplateDialog, HighlightDialog } from "choices.slint";
 import { Button, DatePickerPopup, SpinBox, LineEdit, TextEdit, ComboBox, CheckBox, ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
@@ -27,6 +30,7 @@ import { ScaleStrip, TabsDialog, RulerState } from "ruler.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, FormattingMark, FormattingSymbol, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
+import { FindOptions, LookForm } from "find.slint";
 import { StyleForm, StyleDialog } from "style-dialog.slint";
 import { StyleRow, StylePanel } from "styles.slint";
 import { InkTile, ColorPanel } from "colors.slint";
@@ -262,8 +266,19 @@ export component DocumentEditor inherits Rectangle {
     in property <string> rtf-loss-text;
     in-out property <ResearchForm> research;
     in property <[string]> research-choices;
+    // How the chosen style writes the source in the form.
+    in property <string> source-cited;
+    in property <string> source-listed;
     in property <image> math-preview;
     in property <string> math-description;
+    in-out property <ContentForm> content-form;
+    in property <[string]> content-names;
+    in-out property <OrganizerForm> organizer;
+    // The note that is open is an endnote.
+    in property <bool> note-is-end;
+    in property <[string]> own-styles;
+    in property <[string]> other-styles;
+    in property <string> style-about;
     in property <[string]> control-names;
     in property <[string]> control-options;
     in property <string> control-kind;
@@ -308,6 +323,17 @@ export component DocumentEditor inherits Rectangle {
     in-out property <string> replace-text;
     in-out property <bool> find-exact;
     in-out property <bool> find-whole;
+    // How the words are read (0 as they are, 1 wildcards, 2 a regular
+    // expression), and how the text looks and will look.
+    in-out property <int> find-mode;
+    in-out property <LookForm> find-look;
+    in-out property <LookForm> replace-look;
+    in-out property <bool> find-more;
+    in property <[string]> find-styles;
+    in property <[string]> find-text-styles;
+    private property <bool> find-looks: root.find-look.paragraph != "" || root.find-look.character != "" || root.find-look.font != ""
+        || root.find-look.size != "" || root.find-look.color != "" || root.find-look.highlight != ""
+        || root.find-look.bold != 0 || root.find-look.italic != 0 || root.find-look.underline != 0;
     private property <bool> thumbs;
     private property <bool> asks-picture: root.dialog == "picture" || root.dialog == "picture-replace" || root.dialog == "picture-describe";
     private property <bool> blink: true;
@@ -384,6 +410,7 @@ export component DocumentEditor inherits Rectangle {
     in property <bool> macro-recording;
     in-out property <string> field-instruction;
     private property <bool> note-open: root.dialog == "footnote" || root.dialog == "footnote-edit";
+    private property <string> note-title: root.note-is-end ? (root.ar ? "نص الحاشية الختامية" : "Endnote text") : (root.ar ? "نص الحاشية السفلية" : "Footnote text");
     in-out property <string> merge-source;
     in-out property <string> merge-filter;
     in-out property <string> merge-field;
@@ -393,6 +420,8 @@ export component DocumentEditor inherits Rectangle {
     in-out property <[string]> merge-headers;
     in-out property <string> merge-status;
     in-out property <string> merge-preview;
+    // The fields of the letter and where each one is.
+    in-out property <string> merge-fields;
     in-out property <bool> merge-included;
     in-out property <string> symbol-query <=> symbol-dialog.query;
     in property <[string]> symbol-groups;
@@ -766,7 +795,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "suite" { root.launch(value.to-float()); }
         else if name == "check-updates" { root.check-updates(); }
         else if name == "about" { root.about(); }
-        else if name == "find" || ((name == "find-next" || name == "find-previous") && root.find-text == "") {
+        else if name == "find" || ((name == "find-next" || name == "find-previous") && root.find-text == "" && !root.find-looks) {
             root.finding = true;
             find-field.focus();
             root.typing-in = "find";
@@ -793,7 +822,7 @@ export component DocumentEditor inherits Rectangle {
         // What moves the caret shows it, also when it is there already.
         if name == "link" || name == "bookmark-go" || name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
-            || name == "next" || name == "previous" || name == "grammar" || name == "thesaurus" || name == "suggestion-use" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
+            || name == "next" || name == "previous" || name == "grammar" || name == "thesaurus" || name == "suggestion-use" || name == "suggestion-ignore" || name == "suggestion-ignore-rule" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
             || name == "art-next" || name == "chapter-drop" || name == "chapter-raise" || name == "chapter-lower" { root.reveal(); }
         if name == "page" || name == "reading-turn" || name == "view" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
@@ -824,7 +853,8 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "tabs" { tabs-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
-        else if root.note-open || root.dialog == "field" || root.dialog == "field-code" { instruction.focus(); instruction.select-all(); }
+        else if root.note-open { note-body.focus(); }
+        else if root.dialog == "field" || root.dialog == "field-code" { instruction.focus(); instruction.select-all(); }
         else if root.dialog == "goto" { goto-number.focus(); goto-number.select-all(); }
         else if root.dialog == "merge" { source-file.focus(); }
         else if root.dialog == "review" { review-mode-box.focus(); }
@@ -1142,6 +1172,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 276, ar: "تنظيف النص: تصحيح علامات الترقيم العربية", en: "Clean up text: fix Arabic punctuation" },
         { id: 277, ar: "وحدات الماكرو السريعة…", en: "Quick macros…" },
         { id: 278, ar: "صيغة المستندات الجديدة…", en: "Format of new documents…" },
+        { id: 279, ar: "عناصر تحكم المحتوى…", en: "Content controls…" },
+        { id: 280, ar: "منظّم الأنماط…", en: "Style organizer…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1424,6 +1456,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "text-tool", value: "punctuation" },
         { id: "macros", value: "" },
         { id: "default-format", value: "" },
+        { id: "content-control", value: "" },
+        { id: "organizer", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -2574,8 +2608,8 @@ export component DocumentEditor inherits Rectangle {
                 // The search of the document, over the top of the page.
                 find-bar := Rectangle {
                     visible: root.finding;
-                    width: clamp(stage.width - 24px, 398px, 520px); height: root.replacing ? 78px : 42px;
-                    private property <length> field: self.width - 258px;
+                    width: clamp(stage.width - 24px, 430px, 520px); height: root.replacing ? 78px : 42px;
+                    private property <length> field: self.width - 290px;
                     x: root.ar ? 12px : parent.width - self.width - 12px;
                     y: root.notice != "" && root.dialog == "" ? 42px : 8px;
                     background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
@@ -2632,15 +2666,22 @@ export component DocumentEditor inherits Rectangle {
                     }
                     for tool[i] in [
                         {on:root.find-exact,icon:NososIcons.exact},
-                        {on:root.find-whole,icon:NososIcons.whole-word}
+                        {on:root.find-whole,icon:NososIcons.whole-word},
+                        {on:root.find-more || root.find-mode != 0 || root.find-looks,icon:NososIcons.search-options}
                     ]: IconButton {
-                        x: find-bar.place(find-bar.width - 168px + i * 32px,self.width); y: 7px;
+                        x: find-bar.place(find-bar.width - 200px + i * 32px,self.width); y: 7px;
                         icon: tool.icon;
                         accessible-checkable: true;
                         checked: tool.on;
-                        text: root.ar ? ["مطابقة تامة","كلمات كاملة"][i] : ["Exact match","Whole words"][i];
+                        text: root.ar ? ["مطابقة تامة","كلمات كاملة","خيارات البحث"][i] : ["Exact match","Whole words","Search options"][i];
                         clicked => {
-                            if i == 0 { root.find-exact = !root.find-exact; } else { root.find-whole = !root.find-whole; }
+                            if i == 0 { root.find-exact = !root.find-exact; }
+                            else if i == 1 { root.find-whole = !root.find-whole; }
+                            else {
+                                root.find-more = !root.find-more;
+                                if root.find-more { root.command("find-options",""); }
+                                return;
+                            }
                             root.find-status = "";
                         }
                     }
@@ -2669,14 +2710,14 @@ export component DocumentEditor inherits Rectangle {
                         pressed(e) => { return find-bar.keys-of(e); }
                     }
                     if root.replacing: IconButton {
-                        x: find-bar.place(find-bar.width - 168px,self.width); y: 43px;
-                        enabled: !root.update-installing && root.find-text != "";
+                        x: find-bar.place(find-bar.width - 200px,self.width); y: 43px;
+                        enabled: !root.update-installing && (root.find-text != "" || root.find-looks);
                         icon: NososIcons.replace; text: root.ar ? "استبدال" : "Replace";
                         clicked => { find-bar.run("replace"); }
                     }
                     if root.replacing: IconButton {
-                        x: find-bar.place(find-bar.width - 136px,self.width); y: 43px;
-                        enabled: !root.update-installing && root.find-text != "";
+                        x: find-bar.place(find-bar.width - 168px,self.width); y: 43px;
+                        enabled: !root.update-installing && (root.find-text != "" || root.find-looks);
                         icon: NososIcons.replace-all; text: root.ar ? "استبدال الكل" : "Replace all";
                         clicked => { find-bar.run("replace-all"); }
                     }
@@ -2691,6 +2732,13 @@ export component DocumentEditor inherits Rectangle {
                         text: root.ar ? ["النتيجة السابقة","النتيجة التالية","إغلاق البحث"][i] : ["Previous match","Next match","Close the search"][i];
                         clicked => { root.dispatch(tool.id,""); }
                     }
+                }
+                if root.finding && root.find-more && root.dialog == "": FindOptions {
+                    x: find-bar.x; y: find-bar.y + find-bar.height + 6px; width: find-bar.width;
+                    room: stage.height - self.y - 8px; replacing: root.replacing;
+                    styles: root.find-styles; text-styles: root.find-text-styles;
+                    mode <=> root.find-mode; find-look <=> root.find-look; replace-look <=> root.replace-look;
+                    edited => { root.find-status = ""; }
                 }
             }
             if root.inspector-open: Rectangle {
@@ -3186,7 +3234,17 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
-    if root.dialog == "research": ResearchDialog {
+    if root.dialog == "research" && root.research.mode == "sources": SourcesDialog {
+        y: 40px; width: root.width; height: root.height - 40px;
+        form <=> root.research; choices: root.research-choices; notice: root.notice;
+        cited: root.source-cited; listed: root.source-listed;
+        look => { root.command("math-preview","source"); }
+        run(action) => {
+            if action == "cancel" { root.dispatch("cancel",""); }
+            else { root.dispatch("research-action",action); }
+        }
+    }
+    if root.dialog == "research" && root.research.mode != "sources": ResearchDialog {
         y: 40px; width: root.width; height: root.height - 40px;
         mode: root.research.mode; form <=> root.research; choices: root.research-choices;
         preview: root.math-preview; description: root.math-description; notice: root.notice;
@@ -3194,6 +3252,24 @@ export component DocumentEditor inherits Rectangle {
             if action == "cancel" { root.dispatch("cancel",""); }
             else if action == "preview" || action == "gallery" { root.command("math-preview",action); }
             else { root.dispatch("research-action",action); }
+        }
+    }
+    if root.dialog == "content-control": ContentDialog {
+        y: 40px; width: root.width; height: root.height - 40px;
+        form <=> root.content-form; names: root.content-names; notice: root.notice;
+        run(action) => {
+            if action == "cancel" { root.dispatch("cancel",""); }
+            else { root.dispatch("content-action",action); }
+        }
+    }
+    if root.dialog == "organizer": OrganizerDialog {
+        y: 40px; width: root.width; height: root.height - 40px;
+        form <=> root.organizer; notice: root.notice; about: root.style-about;
+        own-styles: root.own-styles; other-styles: root.other-styles;
+        browse => { root.dispatch("file-browse","template"); }
+        run(action) => {
+            if action == "cancel" { root.dispatch("cancel",""); }
+            else { root.dispatch("organizer-action",action); }
         }
     }
     Rectangle {
@@ -3306,7 +3382,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools" && root.dialog != "macros" && root.dialog != "speech" && root.dialog != "type-panel" && root.dialog != "view-panel" && root.dialog != "file-tools" && root.dialog != "research" && root.dialog != "rtf-loss"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools" && root.dialog != "macros" && root.dialog != "speech" && root.dialog != "type-panel" && root.dialog != "view-panel" && root.dialog != "file-tools" && root.dialog != "research" && root.dialog != "content-control" && root.dialog != "organizer" && root.dialog != "rtf-loss"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -3911,26 +3987,47 @@ export component DocumentEditor inherits Rectangle {
                 if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
                 return reject;
             }
+            capture-key-pressed(e) => {
+                // Enter begins another paragraph of the note.
+                if root.note-open && e.text == Key.Return && e.modifiers.control {
+                    root.dispatch("footnote-save",root.field-instruction);
+                    return accept;
+                }
+                return reject;
+            }
             Rectangle {
                 background: root.p.page; border-radius: Tokens.radius;
-                width: min(parent.width, 680px); height: min(parent.height, 220px);
+                width: min(parent.width, 680px); height: min(parent.height, root.note-open ? 300px : 220px);
                 x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
                 TouchArea {}
                 VerticalLayout {
                     padding: 14px; spacing: 7px;
-                    Text { text: root.note-open ? (root.ar ? "نص الحاشية السفلية" : "Footnote text") : (root.ar ? "رمز الحقل" : "Field code"); color: root.p.strong; font-size: 18px; }
+                    Text { text: root.note-open ? root.note-title : (root.ar ? "رمز الحقل" : "Field code"); color: root.p.strong; font-size: 18px; }
                     if root.dialog == "field": Text {
                         text: root.ar ? "اكتب رمزًا مثل DATE أو TIME أو FILENAME أو AUTHOR أو TITLE أو DOCPROPERTY \"City\". للتاريخ الهجري اكتب DATE \\h." : "Enter DATE, TIME, FILENAME, AUTHOR, TITLE or DOCPROPERTY \"City\". For a Hijri date enter DATE \\h.";
                         color: root.p.strong; wrap: word-wrap; horizontal-alignment: root.ar ? right : left;
                     }
+                    if root.note-open: Text {
+                        text: root.ar ? "يبدأ Enter فقرة جديدة في الحاشية، ويحفظ Ctrl+Enter." : "Enter begins a new paragraph of the note. Ctrl+Enter saves.";
+                        color: root.p.strong; wrap: word-wrap; horizontal-alignment: root.ar ? right : left;
+                    }
+                    note-body := TextEdit {
+                        visible: root.note-open; enabled: root.note-open;
+                        height: root.note-open ? 120px : 0px;
+                        text <=> root.field-instruction; wrap: word-wrap;
+                        horizontal-alignment: root.ar ? right : left;
+                        accessible-label: root.note-title;
+                    }
                     instruction := LineEdit {
+                        visible: !root.note-open; enabled: !root.note-open;
+                        height: root.note-open ? 0px : 32px;
                         text <=> root.field-instruction;
                         read-only: root.dialog == "field-code";
-                        accessible-label: root.note-open ? (root.ar ? "نص الحاشية السفلية" : "Footnote text") : (root.ar ? "رمز الحقل" : "Field code");
-                        accepted => { if root.note-open { root.dispatch("footnote-save",self.text); } else if root.dialog == "field" { root.dispatch("field-insert",self.text); } }
+                        accessible-label: root.ar ? "رمز الحقل" : "Field code";
+                        accepted => { if root.dialog == "field" { root.dispatch("field-insert",self.text); } }
                     }
                     HorizontalLayout {
-                        if root.note-open: Button { text: root.ar ? "حفظ والعودة إلى المرجع" : "Save and return to reference"; clicked => { root.dispatch("footnote-save",instruction.text); } }
+                        if root.note-open: Button { text: root.ar ? "حفظ والعودة إلى المرجع" : "Save and return to reference"; clicked => { root.dispatch("footnote-save",root.field-instruction); } }
                         if root.dialog == "field": Button { text: root.ar ? "إدراج" : "Insert"; clicked => { root.dispatch("field-insert",instruction.text); } }
                         Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.dispatch("cancel",""); } }
                     }
@@ -3996,11 +4093,13 @@ export component DocumentEditor inherits Rectangle {
                         }
                     }
                     Text { text: root.merge-status; color: root.p.primary; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                    if root.merge-fields != "": Text { text: root.merge-fields; color: root.p.muted; font-size: 11.5px; wrap: word-wrap; horizontal-alignment: root.ar ? right : left; accessible-role: text; accessible-label: self.text; }
                     TextEdit { horizontal-alignment: root.ar ? right : left; wrap: word-wrap; text: root.merge-preview; read-only: true; accessible-label: root.ar ? "معاينة الرسالة" : "Letter preview"; vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 6px;
                         LineEdit { text <=> root.merge-output; placeholder-text: root.ar ? "مسار ملف جديد" : "New output path"; accessible-label: root.ar ? "مسار الإخراج" : "Output path"; }
                         Button { text: "DOCX"; clicked => { root.command("mail-merge","docx"); } }
+                        Button { text: "ODT"; clicked => { root.command("mail-merge","odt"); } }
                         Button { text: "PDF"; clicked => { root.command("mail-merge","pdf"); } }
                         Button { text: root.ar ? "ملف لكل شخص" : "One file each"; clicked => { root.command("mail-merge","each"); } }
                     }

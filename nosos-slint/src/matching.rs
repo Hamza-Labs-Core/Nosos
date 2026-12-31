@@ -1,7 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Where some words are in a text, and what takes their place.
-use std::ops::Range;
+use nosos_core::{Color, Format, Paragraph};
+use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
+
+mod pattern;
+use pattern::Pattern;
+pub(crate) use pattern::{BAD_PATTERN, LARGE_PATTERN};
+
+/// How what the user typed is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    Words,
+    /// The wildcards of Word.
+    Wildcards,
+    Expression,
+}
 
 /// What the user looks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +27,110 @@ pub(crate) struct Query {
     exact: bool,
     /// Only whole words, not part of a longer one.
     whole: bool,
+    /// What the words say when they are a pattern.
+    pattern: Option<Pattern>,
+    /// How the text has to look.
+    look: Look,
+}
+
+/// The style a paragraph or some text has to have: those of one name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Worn {
+    pub ids: Vec<Arc<str>>,
+    /// The heading level of a file without that style.
+    pub level: u8,
+    /// It is the one of paragraphs that name none.
+    pub plain: bool,
+}
+
+/// How text has to look to be found. What is not said does not count.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub paragraph: Option<Worn>,
+    pub character: Option<Worn>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    /// The name of the font, in small letters.
+    pub font: Option<String>,
+    /// In half points, as the file has it.
+    pub size: Option<u32>,
+    pub color: Option<Option<Color>>,
+    pub highlight: Option<Option<Color>>,
+}
+
+impl Look {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// How many conditions there are.
+    pub fn count(&self) -> usize {
+        [
+            self.paragraph.is_some(),
+            self.character.is_some(),
+            self.bold.is_some(),
+            self.italic.is_some(),
+            self.underline.is_some(),
+            self.font.is_some(),
+            self.size.is_some(),
+            self.color.is_some(),
+            self.highlight.is_some(),
+        ]
+        .iter()
+        .filter(|said| **said)
+        .count()
+    }
+
+    fn on_paragraph(&self, f: &Format) -> bool {
+        self.paragraph.as_ref().is_none_or(|worn| {
+            if f.style_id.is_empty() {
+                let level = if f.heading <= 6 { f.heading } else { 0 };
+                return if level == 0 {
+                    worn.plain
+                } else {
+                    worn.level == level
+                };
+            }
+            worn.ids.contains(&f.style_id)
+        })
+    }
+
+    fn on_text(&self, f: &Format) -> bool {
+        let is = |wanted: Option<bool>, has: bool| wanted.is_none_or(|wanted| wanted == has);
+        // Arabic text has a weight, a size and a font of its own.
+        let (bold, italic, size) = if f.rtl {
+            (
+                f.cs_bold.unwrap_or(f.bold),
+                f.cs_italic.unwrap_or(f.italic),
+                f.cs_size.or(f.size),
+            )
+        } else {
+            (f.bold, f.italic, f.size)
+        };
+        let fonts = if f.rtl && !f.cs_font.is_empty() {
+            [&f.cs_font, &f.cs_font]
+        } else {
+            [&f.font, &f.western_font]
+        };
+        is(self.bold, bold)
+            && is(self.italic, italic)
+            && is(self.underline, f.underline)
+            && self.size.is_none_or(|wanted| {
+                // Text that names no size has 12 points.
+                wanted == (size.unwrap_or(12.) * 2.).round() as u32
+            })
+            && self
+                .font
+                .as_ref()
+                .is_none_or(|wanted| fonts.iter().any(|font| font.to_lowercase() == *wanted))
+            && self.color.is_none_or(|wanted| wanted == f.color)
+            && self.highlight.is_none_or(|wanted| wanted == f.highlight)
+            && self
+                .character
+                .as_ref()
+                .is_none_or(|worn| worn.ids.contains(&f.char_style))
+    }
 }
 
 /// A vowel mark or an accent, which belongs to the letter before it. The
@@ -39,6 +158,14 @@ fn undivided(text: &str) -> (String, Vec<(usize, usize)>) {
     (out, offsets)
 }
 
+/// Leave out what begins or ends inside a word.
+fn keep_words(text: &str, found: &mut Vec<Range<usize>>) {
+    let mut bounds: Vec<usize> = text.split_word_bound_indices().map(|(i, _)| i).collect();
+    bounds.push(text.len());
+    let edge = |at| bounds.binary_search(&at).is_ok();
+    found.retain(|r| edge(r.start) && edge(r.end));
+}
+
 impl Query {
     pub fn new(words: &str, exact: bool, whole: bool) -> Option<Self> {
         let words = if exact {
@@ -50,12 +177,109 @@ impl Query {
             words,
             exact,
             whole,
+            pattern: None,
+            look: Look::default(),
         })
+    }
+
+    /// What is looked for: words or a pattern, a look, or both. None when
+    /// there is neither.
+    pub fn read(
+        words: &str,
+        mode: Mode,
+        exact: bool,
+        whole: bool,
+        look: Look,
+    ) -> Result<Option<Self>, &'static str> {
+        if words.is_empty() || mode == Mode::Words {
+            let query = match Self::new(words, exact, whole) {
+                Some(query) => Some(Self { look, ..query }),
+                // Words of vowel marks alone say nothing unless they are exact.
+                None if !words.is_empty() || look.is_empty() => None,
+                None => Some(Self {
+                    words: String::new(),
+                    exact,
+                    whole: false,
+                    pattern: None,
+                    look,
+                }),
+            };
+            return Ok(query);
+        }
+        Ok(Some(Self {
+            words: words.to_owned(),
+            exact,
+            whole,
+            pattern: Some(Pattern::read(words, mode == Mode::Wildcards, exact)?),
+            look,
+        }))
+    }
+
+    /// The look of the text counts, so text without one cannot be searched.
+    pub fn has_look(&self) -> bool {
+        !self.look.is_empty()
+    }
+
+    /// How many things the look of the text has to be.
+    pub fn conditions(&self) -> usize {
+        self.look.count()
+    }
+
+    /// A text was too long for the pattern, and its end was not searched.
+    pub fn is_cut(&self) -> bool {
+        self.pattern.as_ref().is_some_and(Pattern::is_cut)
+    }
+
+    /// Every place in a paragraph that has the words and the look.
+    pub fn matches(&self, p: &Paragraph) -> Vec<Range<usize>> {
+        let text = || -> String { p.runs.iter().map(|r| r.text.as_str()).collect() };
+        if self.look.is_empty() {
+            return self.ranges(&text());
+        }
+        if !self.look.on_paragraph(&p.format) {
+            return vec![];
+        }
+        // The text that looks so, joined where it goes on.
+        let mut good: Vec<Range<usize>> = vec![];
+        let mut at = 0;
+        for run in &p.runs {
+            let start = at;
+            at += run.text.len();
+            let f = &run.format;
+            let own = !f.generated_marker && f.note.is_none() && run.picture.is_none();
+            if start == at || !own || !self.look.on_text(f) {
+                continue;
+            }
+            match good.last_mut() {
+                Some(last) if last.end == start => last.end = at,
+                _ => good.push(start..at),
+            }
+        }
+        if self.words.is_empty() || good.is_empty() {
+            return good;
+        }
+        let mut found = self.ranges(&text());
+        found.retain(|r| {
+            let at = good.partition_point(|part| part.end < r.end);
+            good.get(at)
+                .is_some_and(|part| part.start <= r.start && r.end <= part.end)
+        });
+        found
     }
 
     /// Every place in `text`, in order, none reaching into the one before.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
         let len = self.words.len();
+        if len == 0 {
+            return vec![];
+        }
+        if let Some(pattern) = &self.pattern {
+            let mut found = pattern.ranges(text);
+            if self.whole {
+                keep_words(text, &mut found)
+            }
+            return found;
+        }
         let divided = text.contains('\u{ad}') && !self.words.contains('\u{ad}');
         let mut found: Vec<Range<usize>> = if self.exact && !divided {
             text.match_indices(&self.words)
@@ -85,10 +309,7 @@ impl Query {
             found.retain(|r| !text[r.end..].chars().next().is_some_and(is_mark));
         }
         if self.whole {
-            let mut bounds: Vec<usize> = text.split_word_bound_indices().map(|(i, _)| i).collect();
-            bounds.push(text.len());
-            let edge = |at| bounds.binary_search(&at).is_ok();
-            found.retain(|r| edge(r.start) && edge(r.end));
+            keep_words(text, &mut found)
         }
         found
     }
@@ -96,6 +317,9 @@ impl Query {
     /// What takes the place of `found`. Unless the match is exact, small
     /// letters follow the capitals of what they replace, as in Word.
     pub fn replacement(&self, found: &str, with: &str) -> String {
+        if let Some(pattern) = &self.pattern {
+            return pattern.replacement(found, with);
+        }
         if self.exact || with.chars().any(char::is_uppercase) {
             return with.to_owned();
         }
