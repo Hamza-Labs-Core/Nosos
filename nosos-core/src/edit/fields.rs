@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Explicit field evaluation. Never execute a field or follow an external link.
 use super::*;
+use crate::{layout::PageReferences, DocumentLayout};
 use chrono::{Datelike, Local, NaiveDate};
 use std::collections::HashMap;
 
@@ -57,7 +58,7 @@ fn date(d: NaiveDate, hijri: bool, ar: bool) -> String {
     }
 }
 
-fn tokens(code: &str) -> Option<Vec<String>> {
+pub(crate) fn tokens(code: &str) -> Option<Vec<String>> {
     let mut it = code.chars().peekable();
     let mut args = vec![];
     while let Some(c) = it.next() {
@@ -92,6 +93,11 @@ struct Context<'a> {
     sequence: HashMap<String, i64>,
     references: HashMap<String, usize>,
     styles: HashMap<String, usize>,
+    /// What the field shows now, for its digits.
+    previous: String,
+    /// The pages, once a field asks for the number of one.
+    pages: Option<Option<DocumentLayout>>,
+    places: Option<PageReferences>,
 }
 impl<'a> Context<'a> {
     fn new(doc: &'a Document, file: &'a str, ar: bool) -> Self {
@@ -130,7 +136,29 @@ impl<'a> Context<'a> {
             sequence: HashMap::new(),
             references,
             styles: HashMap::new(),
+            previous: String::new(),
+            pages: None,
+            places: None,
         }
+    }
+    /// The number of the page of a bookmark, on the pages as they are now.
+    fn page(&mut self, code: &str) -> Option<String> {
+        let doc = self.doc;
+        let places = self.places.get_or_insert_with(|| PageReferences::new(doc));
+        if !places.knows(code) {
+            return None;
+        }
+        let pages = self.pages.get_or_insert_with(|| {
+            let mut layout = DocumentLayout::new(doc, true).ok()?;
+            let done = layout.ensure_all(doc);
+            tracing::debug!(
+                pages = layout.pages().len(),
+                complete = done.is_ok(),
+                "laid out for page references"
+            );
+            done.ok().map(|()| layout)
+        });
+        places.text(doc, pages.as_ref()?, code, &self.previous)
     }
     fn remember(&mut self, i: usize, p: &Paragraph) {
         let id = &p.format.style_id;
@@ -209,6 +237,7 @@ impl<'a> Context<'a> {
                 }
                 text
             }
+            "PAGEREF" => self.page(code)?,
             "IF" => {
                 let a = args.get(1)?;
                 let b = args.get(3)?;
@@ -246,7 +275,7 @@ fn is_sequence(code: &str) -> bool {
         .is_some_and(|k| k.eq_ignore_ascii_case("SEQ"))
 }
 
-fn groups(p: &Paragraph) -> impl Iterator<Item = &[Run]> {
+pub(crate) fn groups(p: &Paragraph) -> impl Iterator<Item = &[Run]> {
     p.runs.chunk_by(|a, b| {
         let (a, b) = (&a.format, &b.format);
         a.field_code.is_some()
@@ -335,6 +364,7 @@ impl EditSession {
                 }
             }
         }
+        ctx.previous = digits("1", ar);
         let result = ctx.evaluate(code).ok_or(INVALID)?;
         self.insert_cached_field(pos, None, Some(code.into()), &result)
     }
@@ -367,13 +397,11 @@ impl EditSession {
                 if !chosen && !is_sequence(code) {
                     continue;
                 }
+                ctx.previous = group.iter().map(|r| r.text.as_str()).collect();
                 let Some(result) = ctx.evaluate(code) else {
                     continue;
                 };
-                if !chosen
-                    || group.iter().any(|r| r.picture.is_some())
-                    || group.iter().map(|r| r.text.as_str()).collect::<String>() == result
-                {
+                if !chosen || group.iter().any(|r| r.picture.is_some()) || ctx.previous == result {
                     continue;
                 }
                 size = size - (at - start) + result.len();

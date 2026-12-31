@@ -1616,24 +1616,23 @@ impl<'a> Saver<'a> {
             }
         }
         for (old, new) in read.iter().flatten().zip(new.iter().flatten()) {
-            self.cell_text(table, old, new)?
+            self.cell_text(table, &old.paragraphs, &new.paragraphs)?
         }
         Ok(())
     }
 
-    /// The paragraphs of a cell of the source.
-    fn cell_text(&mut self, table: Node<'a>, old: &'a Cell, new: &'a Cell) -> Result<()> {
-        let same = old.paragraphs.len() == new.paragraphs.len()
-            && old
-                .paragraphs
-                .iter()
-                .zip(&new.paragraphs)
-                .all(|(a, b)| same_paragraph(a, b));
+    /// The paragraphs of a cell of the source, or of a table inside one.
+    fn cell_text(
+        &mut self,
+        table: Node<'a>,
+        old: &'a [Paragraph],
+        new: &'a [Paragraph],
+    ) -> Result<()> {
+        let same = old.len() == new.len() && old.iter().zip(new).all(|(a, b)| same_paragraph(a, b));
         if same {
             return Ok(());
         }
         let units: Vec<Unit<'a>> = old
-            .paragraphs
             .iter()
             .filter_map(|p| {
                 let (range, _) = self.trace.paragraphs.get(p.format.source as usize - 1)?;
@@ -1658,10 +1657,7 @@ impl<'a> Saver<'a> {
                 let Some(cell) = around.find(|a| name(*a) == "tc").filter(|_| !own) else {
                     continue;
                 };
-                let kept = new
-                    .paragraphs
-                    .iter()
-                    .any(|p| p.format.source == u.paragraph);
+                let kept = new.iter().any(|p| p.format.source == u.paragraph);
                 match inner.iter_mut().find(|(c, _)| *c == cell) {
                     Some((_, any)) => *any |= kept,
                     None => inner.push((cell, kept)),
@@ -1671,7 +1667,7 @@ impl<'a> Saver<'a> {
                 return Err("this edit would break a table inside a table cell");
             }
         }
-        let pieces: Vec<_> = new.paragraphs.iter().map(Piece::Paragraph).collect();
+        let pieces: Vec<_> = new.iter().map(Piece::Paragraph).collect();
         self.blocks(&units, &pieces, &[])
     }
 

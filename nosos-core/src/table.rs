@@ -127,6 +127,9 @@ pub struct CellOrigin {
     pub(crate) new_row: bool,
     /// The same of the cell.
     pub(crate) new_cell: bool,
+    /// The tracked changes of the table, of the row and of the cell itself.
+    /// Each cell knows all three, as any of them may go first.
+    pub(crate) revisions: Vec<Arc<crate::review::Info>>,
 }
 impl CellOrigin {
     pub fn options(&self) -> Gallery {
@@ -441,6 +444,7 @@ pub(crate) fn like(cell: &Cell, new_row: bool) -> Cell {
             cnf: 0,
             new_row: cell.origin.new_row || new_row,
             new_cell: true,
+            revisions: vec![],
             ..cell.origin.clone()
         },
     }

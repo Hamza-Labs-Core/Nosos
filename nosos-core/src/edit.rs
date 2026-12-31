@@ -27,7 +27,7 @@ mod paste;
 pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
-mod fields;
+pub(crate) mod fields;
 mod insert_file;
 mod pages;
 mod paragraphs;
@@ -3848,7 +3848,12 @@ fn rebase_anchors(
 
 /// Take the drawings of a part of the text away with it, and move those after
 /// it. `kept` bytes of the part stay. With `all` every drawing stays.
-fn cut_graphics(para: &mut Paragraph, part: std::ops::Range<usize>, kept: usize, all: bool) {
+pub(crate) fn cut_graphics(
+    para: &mut Paragraph,
+    part: std::ops::Range<usize>,
+    kept: usize,
+    all: bool,
+) {
     if let Some(marks) = para.format.anchors.as_mut() {
         for m in Arc::make_mut(marks) {
             if m.offset > part.start {

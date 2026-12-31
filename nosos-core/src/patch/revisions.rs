@@ -2,6 +2,7 @@
 use super::*;
 use crate::edit::{author, DocPos, DocRange, EditSession};
 use crate::write::write_docx;
+mod table_changes;
 const UNSAFE: &str = "the document uses markup that cannot be edited safely";
 
 pub(super) fn save_part(
@@ -352,7 +353,15 @@ impl EditSession {
         };
         let result = body_edit(&bytes, |raw, root| {
             let ns = root.tag_name().namespace().ok_or(UNSAFE)?;
-            let mut edits = Vec::new();
+            let mut tables = table_changes::decide(raw, root, ns, target, accept)?;
+            tracing::info!(
+                accept,
+                all = target.is_none(),
+                edits = tables.edits.len(),
+                reshaped = tables.reshaped(),
+                "deciding tracked changes of tables"
+            );
+            let mut edits = std::mem::take(&mut tables.edits);
             // Match both halves of a move by range name. Word assigns
             // different numeric ids to the source and destination.
             let mut moves = HashSet::new();
@@ -418,6 +427,9 @@ impl EditSession {
                     && target
                         .is_none_or(|at| n.range().start == at || moves.contains(&n.range().start))
             }) {
+                if tables.takes(n.range().start) || table_changes::of_row(n) {
+                    continue;
+                }
                 match name(n) {
                     "ins" | "del" | "moveFrom" | "moveTo" => {
                         if let Some(props) = n.parent().filter(|p| name(*p) == "rPr") {
@@ -429,10 +441,15 @@ impl EditSession {
                                 .ok_or(UNSAFE)?;
                             edits.push((n.range(), String::new()));
                             if matches!(name(n), "ins" | "moveTo") != accept {
-                                let next = p
-                                    .next_sibling_element()
-                                    .filter(|p| name(*p) == "p")
-                                    .ok_or(UNSAFE)?;
+                                let next = p.next_sibling_element();
+                                let Some(next) = next.filter(|p| name(*p) == "p") else {
+                                    // The last paragraph of a cell stays: a
+                                    // cell has at least one.
+                                    if p.parent().is_some_and(|c| name(c) == "tc") {
+                                        continue;
+                                    }
+                                    return Err(UNSAFE);
+                                };
                                 let end =
                                     p.range().start + raw[p.range()].rfind("</").ok_or(UNSAFE)?;
                                 let start =
@@ -491,7 +508,7 @@ impl EditSession {
             if edits.is_empty() {
                 return Err(UNSAFE);
             }
-            Ok(splice(raw, edits))
+            tables.finish(raw, root, ns, edits)
         })?;
         self.commit_package(Self::open(&result)?)
     }

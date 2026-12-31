@@ -396,8 +396,8 @@ fn revision(n: Node<'_>) -> Arc<review::Info> {
     Arc::new(review::Info {
         source: n.range().start,
         kind: match tag(n) {
-            "ins" | "insertion" => Kind::Insertion,
-            "del" | "deletion" => Kind::Deletion,
+            "ins" | "insertion" | "cellIns" => Kind::Insertion,
+            "del" | "deletion" | "cellDel" => Kind::Deletion,
             "moveFrom" => Kind::From,
             "moveTo" => Kind::To,
             _ => Kind::Formatting,
@@ -415,6 +415,30 @@ fn revision(n: Node<'_>) -> Arc<review::Info> {
         }
         .into(),
     })
+}
+
+/// The changes recorded in the properties of a table, a row or a cell, or
+/// with the columns of a table.
+fn table_revisions(props: Option<Node<'_>>) -> impl Iterator<Item = Arc<review::Info>> + '_ {
+    props
+        .into_iter()
+        .flat_map(|p| p.children())
+        .filter(|n| {
+            matches!(
+                tag(*n),
+                "ins"
+                    | "del"
+                    | "cellIns"
+                    | "cellDel"
+                    | "cellMerge"
+                    | "tblPrChange"
+                    | "tblPrExChange"
+                    | "tblGridChange"
+                    | "trPrChange"
+                    | "tcPrChange"
+            )
+        })
+        .map(revision)
 }
 
 /// Whether an element of a Word file records a change that this app shows but
@@ -4087,6 +4111,11 @@ impl<'a> Reader<'a> {
             .collect();
         let mut through = [0usize; 64];
         let mut covers = [(0usize, 1usize); 64];
+        let changes: Vec<_> = ["tblPr", "tblGrid"]
+            .into_iter()
+            .filter(|_| self.word)
+            .flat_map(|props| table_revisions(child(n, props)))
+            .collect();
         for tr in n.descendants().filter(|x| {
             matches!(tag(*x), "tr" | "table-row")
                 && x.ancestors()
@@ -4123,6 +4152,11 @@ impl<'a> Reader<'a> {
                 }
                 self.table_rows
             });
+            let mut changes = changes.clone();
+            if self.word {
+                changes.extend(table_revisions(child(tr, "tblPrEx")));
+                changes.extend(table_revisions(child(tr, "trPr")));
+            }
             let mut row = vec![];
             let mut covered = 0;
             let mut cells = vec![];
@@ -4352,6 +4386,13 @@ impl<'a> Reader<'a> {
                         }
                         self.table_cells
                     }),
+                    revisions: {
+                        let mut all = changes.clone();
+                        if self.word {
+                            all.extend(table_revisions(child(c, "tcPr")))
+                        }
+                        all
+                    },
                     ..Default::default()
                 };
                 if child(pr, "vMerge").is_some_and(|v| attr(v, "val") != "restart") {

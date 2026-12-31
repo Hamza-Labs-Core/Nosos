@@ -8,9 +8,12 @@ mod balance;
 mod beside;
 #[path = "layout/typography.rs"]
 mod lettering;
+mod page_refs;
 mod story;
 use balance::{Shaped, Trial, STOP_BALANCED, STOP_TRIAL};
 use beside::{sided, Band};
+pub use page_refs::page_references;
+pub(crate) use page_refs::PageReferences;
 pub use story::{story_layout, story_layout_visible, STORY_TOO_TALL};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -5933,6 +5936,8 @@ impl DocumentLayout {
 }
 
 pub fn layout(doc: &Document) -> Result<Vec<Page>> {
+    let settled = page_refs::settled(doc);
+    let doc = settled.as_ref().unwrap_or(doc);
     let mut engine = DocumentLayout::new(doc, false)?;
     engine.ensure_all(doc)?;
     Ok(engine.pages)

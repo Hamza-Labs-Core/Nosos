@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Read-only projections. Only the source document is used for editing or saving.
-use crate::{Block, Color, Document, Paragraph};
+use crate::{Block, Cell, Color, Document, Paragraph};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,28 +79,66 @@ pub struct Review {
     pub document: Document,
 }
 
+/// The changes in the order they are met, each once.
+#[derive(Default)]
+struct Found {
+    entries: Vec<Entry>,
+    indices: HashMap<(usize, usize), usize>,
+    authors: HashMap<Arc<str>, Color>,
+}
+impl Found {
+    fn index(&mut self, part: usize, info: &Arc<Info>, sample: &str) -> usize {
+        let Self {
+            entries,
+            indices,
+            authors,
+        } = self;
+        *indices.entry((part, info.source)).or_insert_with(|| {
+            let n = authors.len();
+            let color = *authors
+                .entry(info.author.clone())
+                .or_insert_with(|| author_color(n));
+            entries.push(Entry {
+                info: info.clone(),
+                color,
+                sample: sample.into(),
+            });
+            entries.len() - 1
+        })
+    }
+    fn say(&mut self, index: usize, text: &str) {
+        let sample = &mut self.entries[index].sample;
+        if sample.len() < 96 {
+            sample.extend(text.chars().take(96 - sample.len()));
+        }
+    }
+}
+
+/// The changes of the tables, rows and cells around the text of a cell, by the
+/// number that its paragraphs have.
+fn around(cell: &Cell, outer: &[Arc<Info>], out: &mut HashMap<u32, Vec<Arc<Info>>>) {
+    let mut all = outer.to_vec();
+    all.extend(cell.origin.revisions.iter().cloned());
+    for inner in cell.origin.nested.iter().flat_map(|r| r.iter().flatten()) {
+        around(inner, &all, out)
+    }
+    if !all.is_empty() {
+        out.insert(cell.origin.inner.start, all);
+    }
+}
+
 impl Review {
     pub fn new(doc: &Document, view: View) -> Self {
         let mut document = doc.clone();
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut indices = HashMap::new();
-        let mut authors = HashMap::new();
-        let mut paragraph = |part: usize, p: &mut Paragraph| {
+        let mut found = Found::default();
+        let mut grids = vec![];
+        let mut paragraph = |part: usize, p: &mut Paragraph, table: &[Arc<Info>]| {
             let para = p.format.format_revision.clone();
+            let table: Vec<usize> = table.iter().map(|i| found.index(part, i, "")).collect();
+            grids.extend(table.iter().copied());
             if p.runs.is_empty() {
                 if let Some(info) = &para {
-                    indices.entry((part, info.source)).or_insert_with(|| {
-                        let n = authors.len();
-                        let color = *authors
-                            .entry(info.author.clone())
-                            .or_insert_with(|| author_color(n));
-                        entries.push(Entry {
-                            info: info.clone(),
-                            color,
-                            sample: "¶".into(),
-                        });
-                        entries.len() - 1
-                    });
+                    found.index(part, info, "¶");
                 }
             }
             if view == View::Original {
@@ -115,6 +153,11 @@ impl Review {
                 f.link = None;
                 let mut target = None;
                 let mut links = String::new();
+                use std::fmt::Write;
+                for index in &table {
+                    found.say(*index, &run.text);
+                    let _ = write!(links, ":{index}");
+                }
                 for info in [
                     f.revision_info.as_ref(),
                     para.as_ref(),
@@ -125,27 +168,17 @@ impl Review {
                 .into_iter()
                 .flatten()
                 {
-                    let index = *indices.entry((part, info.source)).or_insert_with(|| {
-                        let n = authors.len();
-                        let color = *authors
-                            .entry(info.author.clone())
-                            .or_insert_with(|| author_color(n));
-                        entries.push(Entry {
-                            info: info.clone(),
-                            color,
-                            sample: String::new(),
-                        });
-                        entries.len() - 1
-                    });
-                    let e = &mut entries[index];
-                    if e.sample.len() < 96 {
-                        e.sample.extend(run.text.chars().take(96 - e.sample.len()));
-                    }
+                    let index = found.index(part, info, "");
+                    found.say(index, &run.text);
                     target.get_or_insert(index);
-                    use std::fmt::Write;
                     let _ = write!(links, ":{index}");
                 }
-                let Some(index) = target else { return true };
+                let Some(index) = target else {
+                    if !links.is_empty() {
+                        f.link = Some(format!("review{links}").into());
+                    }
+                    return true;
+                };
                 let deleted = matches!(
                     f.revision_info.as_deref().map(|v| v.kind),
                     Some(Kind::Deletion | Kind::From)
@@ -161,7 +194,7 @@ impl Review {
                 }
                 // Keep revision decorations off the editable and serialized runs.
                 if view == View::All {
-                    f.color = Some(entries[index].color);
+                    f.color = Some(found.entries[index].color);
                     f.strike |= deleted;
                     f.underline |= !deleted;
                 } else if view == View::Original && f.format_revision != para {
@@ -170,7 +203,7 @@ impl Review {
                     }
                 }
                 if view == View::Simple {
-                    f.highlight = Some(entries[index].color.map(|c| 204 + c / 5));
+                    f.highlight = Some(found.entries[index].color.map(|c| 204 + c / 5));
                 }
                 f.link = Some(format!("review{links}").into());
                 true
@@ -181,10 +214,18 @@ impl Review {
         let mut blocks = |part, blocks: &mut [Block]| {
             for block in blocks {
                 match block {
-                    Block::Paragraph(p) => paragraph(part, p),
+                    Block::Paragraph(p) => paragraph(part, p, &[]),
                     Block::Table(rows) => {
-                        for p in rows.iter_mut().flatten().flat_map(|c| &mut c.paragraphs) {
-                            paragraph(part, p)
+                        for cell in rows.iter_mut().flatten() {
+                            // Only those of the main text can be decided.
+                            let mut known = HashMap::new();
+                            if part == 0 {
+                                around(cell, &[], &mut known)
+                            }
+                            for p in &mut cell.paragraphs {
+                                let table = known.get(&p.format.inner);
+                                paragraph(part, p, table.map_or(&[][..], |v| &v[..]))
+                            }
                         }
                     }
                     Block::Break => (),
@@ -209,7 +250,7 @@ impl Review {
         .enumerate()
         {
             for p in story {
-                paragraph(i + 1, p)
+                paragraph(i + 1, p, &[])
             }
         }
         let mut stories: Vec<_> = document.running.iter_mut().collect();
@@ -217,11 +258,20 @@ impl Review {
         for (i, (key, story)) in stories.into_iter().enumerate() {
             if !document.running_blocks.contains_key(key) {
                 for p in story {
-                    paragraph(i + 5 + names.len(), p)
+                    paragraph(i + 5 + names.len(), p, &[])
                 }
             }
         }
-        Self { entries, document }
+        // A table without text has nothing to quote.
+        for index in grids {
+            if found.entries[index].sample.is_empty() {
+                found.entries[index].sample = "▦".into()
+            }
+        }
+        Self {
+            entries: found.entries,
+            document,
+        }
     }
 }
 
