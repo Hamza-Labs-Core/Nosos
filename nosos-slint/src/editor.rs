@@ -554,6 +554,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "نمط البحث أطول أو أكثر تكرارًا مما يمكن البحث به. اختصره.",
             "This search pattern is too long or repeats too much. Make it shorter.",
         ),
+        crate::matching::NO_GROUP => (
+            "لم يُستبدل شيء. في النص البديل رقم مجموعة لا وجود لها في النمط. صحح الرقم، أو اكتب \\\\ للشرطة المائلة، و$$ لعلامة الدولار مع التعبير النمطي.",
+            "Nothing was replaced. The new text has the number of a group that the pattern doesn't have. Correct the number, or write \\\\ for a backslash, and $$ for a dollar sign with regex.",
+        ),
         replace::CUT => (
             "النمط معقد على فقرة طويلة، فلم تُفحص إلى آخرها. بسّط النمط ثم ابحث مرة أخرى.",
             "The pattern is too complex for a long paragraph, which was not searched to its end. Make the pattern simpler and search again.",
@@ -989,8 +993,12 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Check the place and the settings of the control. One with a table or a picture in it isn't replaced by text, and the last item stays.",
         ),
         "the content control is locked" => (
-            "عنصر التحكم مقفل. أزل القفل من إعداداته أولًا.",
-            "This content control is locked. Take the lock off in its settings first.",
+            "عنصر التحكم مقفل. أزل القفل من إعداداته. وإن لم يكن عليه قفل فلا يستطيع نصوص كتابة البيانات التي يعرضها: اختر «إزالة وإبقاء المحتوى».",
+            "This content control is locked. Take the lock off in its settings. If it has none, Nosos can't write the data it shows: choose Remove, keep contents.",
+        ),
+        "the data of the content control cannot be written" => (
+            "يعرض عنصر التحكم بيانات من الملف لا يستطيع نصوص الكتابة فيها، فلم يتغير شيء. لتعديل نصه اختر أولًا «إزالة وإبقاء المحتوى».",
+            "This content control shows data of the file that Nosos can't write, so nothing was changed. To edit its text, choose Remove, keep contents first.",
         ),
         "built-in styles cannot be renamed or deleted" => (
             "الأنماط المضمّنة في Word لا تُعاد تسميتها ولا تُحذف.",

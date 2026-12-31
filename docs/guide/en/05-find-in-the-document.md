@@ -60,7 +60,9 @@ A pattern stays inside one paragraph. A very costly pattern stops in a long para
 3. Click **Replace**, or press <kbd>Enter</kbd> in that field, to replace the marked match and go to the next one.
 4. Click **Replace all** to replace every match. Nosos tells you how many it replaced. One <kbd>Ctrl+Z</kbd> takes all of it back.
 
-To use a group of a pattern again, write `\1` for the first one and `\2` for the second. To turn `Ann Lee` into `Lee, Ann`, choose **Wildcards**, find `(<[A-Z][a-z]@>) (<[A-Z][a-z]@>)` and replace it with `\2, \1`. All that was found is `^&` with wildcards and `$&` with regex.
+To use a group of a pattern again, write `\1` for the first one and `\2` for the second. To turn `Ann Lee` into `Lee, Ann`, choose **Wildcards**, find `(<[A-Z][a-z]@>) (<[A-Z][a-z]@>)` and replace it with `\2, \1`. All that was found is `^&` with wildcards and `$&` with regex. If the pattern has no group with that number, Nosos says so and replaces nothing. With regex, write `$$` for a dollar sign.
+
+A pattern finds whole letters only. It never stops between a letter and its vowel mark or accent, or inside an emoji made of several parts.
 
 The new text takes the look of the text it replaces. To give it another one, click **Search options** and fill in **Formatting to apply**. **Clear text formatting first** takes away what was set beside the style. Leave **Replace with** empty to change the look and keep the text. **Replace all** also changes headers and footers. A match in a note or a comment stays as it is, and Nosos tells you so.
 

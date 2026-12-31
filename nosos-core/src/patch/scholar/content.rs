@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 const BAD: &str = "invalid content control";
 const LOCKED: &str = "the content control is locked";
+const UNWRITABLE: &str = "the data of the content control cannot be written";
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 /// How the words are shown that say what to write in a control.
 const GRAY: &str = r#"<w:rPr><w:color w:val="808080"/></w:rPr>"#;
@@ -54,6 +55,8 @@ pub struct ContentControl {
     /// How many items a repeating section has, and the one with the caret.
     pub items: usize,
     pub item: usize,
+    /// The items that a lock keeps where they are, their own or one in them.
+    pub held: Vec<usize>,
 }
 
 fn setting<'a>(control: Node<'a>, key: &str) -> Option<Node<'a>> {
@@ -104,6 +107,11 @@ fn locks(control: Node<'_>) -> (bool, bool) {
         "sdtContentLocked" => (true, true),
         _ => (false, false),
     }
+}
+/// Whether it has a lock, or some control in it does.
+fn holds_lock(control: Node<'_>) -> bool {
+    let mut within = control.descendants().filter(|n| name(*n) == "sdt");
+    within.any(|n| locks(n) != (false, false))
 }
 /// The controls around it let what is in them be edited.
 fn reachable(control: Node<'_>) -> Result<()> {
@@ -159,6 +167,12 @@ fn read(control: Node<'_>) -> ContentControl {
         },
         items: items(control).len(),
         item: 0,
+        held: {
+            let all = items(control).into_iter().enumerate();
+            all.filter(|(_, n)| holds_lock(*n))
+                .map(|(i, _)| i)
+                .collect()
+        },
     }
 }
 /// What a control says while there is nothing in it.
@@ -620,13 +634,15 @@ pub(crate) fn rebound(
     }
     let old = xml(before.as_bytes())?;
     let new = xml(after.as_bytes())?;
-    let was: HashMap<&str, String> = bound(old.root_element())
-        .map(|(id, _, control)| (id, text(control)))
-        .collect();
+    // Copies of a control can have one number and other texts.
+    let mut was: HashMap<&str, Vec<String>> = HashMap::new();
+    for (id, _, control) in bound(old.root_element()) {
+        was.entry(id).or_default().push(text(control));
+    }
     let (mut written, mut unknown) = (0, 0);
     for (id, binding, control) in bound(new.root_element()) {
         let now = text(control);
-        if prompting(control) || was.get(id).is_none_or(|was| *was == now) {
+        if prompting(control) || was.get(id).is_none_or(|was| was.contains(&now)) {
             continue;
         }
         // A list that takes other text too has a value for each of its own.
@@ -639,9 +655,11 @@ pub(crate) fn rebound(
             .filter(|value| !value.is_empty())
             .unwrap_or(&now);
         // Data that is not in the file cannot say something else than the text.
-        match crate::controls::bind(parts, binding, value, changed) {
-            Ok(()) => written += 1,
-            Err(_) => unknown += 1,
+        // With data that is there and cannot be written, nothing is saved.
+        match crate::controls::write_back(parts, binding, value, changed) {
+            Ok(true) => written += 1,
+            Ok(false) => unknown += 1,
+            Err(_) => return Err("the data of the content control cannot be written"),
         }
     }
     tracing::debug!(
@@ -839,6 +857,10 @@ impl EditSession {
                 if old.fixed && form.fixed {
                     return Err(LOCKED);
                 }
+                let unwritable = crate::controls::unwritable(pkg.parts, pkg.root);
+                if unwritable.contains(&control.range().start) {
+                    return Err(UNWRITABLE);
+                }
                 if form.text.is_empty() {
                     form.prompt = true;
                     form.text = prompt(Some(control), arabic(control)).into();
@@ -875,6 +897,11 @@ impl EditSession {
                 return Err(BAD);
             }
             editable(control)?;
+            // Word would go on showing the picture in the data.
+            let binding = setting(control, "dataBinding");
+            if binding.is_some_and(|b| crate::controls::is_stored(pkg.parts, b)) {
+                return Err(UNWRITABLE);
+            }
             let content = find(control, "sdtContent").ok_or(BAD)?;
             let mut images = content.descendants().filter(|n| name(*n) == "blip");
             let (Some(blip), None) = (images.next(), images.next()) else {
@@ -938,7 +965,7 @@ impl EditSession {
         self.research(|pkg| {
             let all = repeated(pkg.root, index)?;
             let gone = *all.get(item).filter(|_| all.len() > 1).ok_or(BAD)?;
-            if locks(gone) != (false, false) {
+            if holds_lock(gone) {
                 return Err(LOCKED);
             }
             count = all.len() - 1;

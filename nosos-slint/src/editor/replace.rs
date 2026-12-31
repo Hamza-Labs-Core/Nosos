@@ -328,6 +328,8 @@ impl EditorController {
         let Some(query) = self.query(ui, &ui.get_find_text())? else {
             return Ok(());
         };
+        let with = ui.get_replace_text();
+        query.fits(&with)?;
         let dress = self.dress(&ui.get_replace_look())?;
         if self.viewed.as_ref().is_some_and(|(_, r)| !r.is_empty()) {
             self.hint = Some(KEPT);
@@ -353,7 +355,6 @@ impl EditorController {
             self.hint = Some(KEPT);
             return Ok(());
         }
-        let with = ui.get_replace_text();
         let mut done = vec![];
         self.edit.edit_together(|edit| {
             done = edit.replace_in_text(&[selected], |text, range| {
@@ -391,10 +392,11 @@ impl EditorController {
         let Some(query) = self.query(ui, &ui.get_find_text())? else {
             return Ok(());
         };
+        let with = ui.get_replace_text();
+        query.fits(&with)?;
         let dress = self.dress(&ui.get_replace_look())?;
         let found = self.found(&query);
         let matches: Vec<TextMatch> = found.hits.iter().filter_map(Self::in_document).collect();
-        let with = ui.get_replace_text();
         let count = |paragraphs: &[Paragraph]| {
             let texts = paragraphs.iter().map(|p| query.matches(p).len());
             texts.sum::<usize>()

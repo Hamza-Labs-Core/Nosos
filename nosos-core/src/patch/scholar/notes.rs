@@ -534,6 +534,7 @@ impl EditSession {
                 .find(|n| name(*n) == kind && attribute(*n, "id") == number.unwrap_or(id))
                 .ok_or(BAD)?;
             let next = checked(&raw, rewritten(note, old, new)?)?;
+            rebound(&raw, &next, pkg.parts, &mut pkg.changed)?;
             pkg.word_part(&format!("{kind}s"), next)
         })
     }

@@ -395,82 +395,227 @@ pub(crate) fn change(
     crate::parse(&repack(&bytes, changed, unsigned)?)
 }
 
-// Support Word's absolute, indexed element paths. Never silently write a
-// display-only answer when a binding cannot be resolved unambiguously.
+/// The name a step of a path asks for, and its namespace.
+fn named<'a>(b: Node<'a>, tag: &'a str) -> Result<(&'a str, Option<&'a str>)> {
+    let Some((prefix, local)) = tag.split_once(':') else {
+        return Ok((tag, None));
+    };
+    let key = format!("xmlns:{prefix}=");
+    let mapping = attribute(b, "prefixMappings")
+        .split_once(&key)
+        .ok_or(BAD)?
+        .1;
+    let quote = mapping
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '\'' | '"'))
+        .ok_or(BAD)?;
+    let namespace = mapping[1..].split_once(quote).ok_or(BAD)?.0;
+    Ok((local, Some(namespace)))
+}
+/// Where the value is in this data that a control is bound to, and whether it
+/// is one of an attribute. Word's absolute paths of elements with their numbers
+/// are read, with an attribute at their end or without.
+fn place(tree: &roxmltree::Document<'_>, b: Node<'_>) -> Result<(Range<usize>, bool)> {
+    let path = attribute(b, "xpath").trim();
+    let mut steps = path.strip_prefix('/').ok_or(BAD)?.split('/').peekable();
+    let mut node = tree.root();
+    while let Some(step) = steps.next() {
+        if let Some(tag) = step.strip_prefix('@') {
+            // An attribute has nothing in it.
+            if steps.peek().is_some() {
+                return Err(BAD);
+            }
+            let (local, namespace) = named(b, tag)?;
+            let own = node
+                .attributes()
+                .find(|a| a.name() == local && a.namespace() == namespace);
+            return Ok((own.ok_or(BAD)?.range_value(), true));
+        }
+        let (tag, index) = match step.split_once('[') {
+            Some((tag, index)) => {
+                let index = index.strip_suffix(']').ok_or(BAD)?;
+                (tag, index.parse::<usize>().map_err(|_| BAD)?)
+            }
+            None => (step, 1),
+        };
+        let (local, namespace) = named(b, tag)?;
+        node = node
+            .children()
+            .filter(|x| x.is_element() && name(*x) == local)
+            .filter(|x| x.tag_name().namespace() == namespace)
+            .nth(index.checked_sub(1).ok_or(BAD)?)
+            .ok_or(BAD)?;
+    }
+    if node.children().any(|c| c.is_element()) {
+        return Err(BAD);
+    }
+    Ok((node.range(), false))
+}
+/// The part with the data that a control is bound to, or none when it is not in
+/// the file: then Word shows what the control has in it. A control that does
+/// not say which data it means has the only one that its path `leads` into.
+fn store(
+    parts: &Parts,
+    b: Node<'_>,
+    mut leads: impl FnMut(&str) -> bool,
+) -> Result<Option<String>> {
+    let id = attribute(b, "storeItemID").trim();
+    let mut found = None;
+    for (path, data) in parts
+        .iter()
+        .filter(|(p, _)| p.starts_with("customXml/itemProps") && p.ends_with(".xml"))
+    {
+        let item = path.replacen("itemProps", "item", 1);
+        if id.is_empty() {
+            if leads(&item) && found.replace(item).is_some() {
+                return Err(BAD);
+            }
+            continue;
+        }
+        let props = xml(data)?;
+        let own = attribute(props.root_element(), "itemID").trim();
+        if own.eq_ignore_ascii_case(id) {
+            return Ok(Some(item));
+        }
+    }
+    Ok(found)
+}
+/// The same for one control alone.
+fn store_of(parts: &Parts, b: Node<'_>) -> Result<Option<String>> {
+    store(parts, b, |item| {
+        let tree = parts.get(item).and_then(|data| xml(data).ok());
+        tree.is_some_and(|tree| place(&tree, b).is_ok())
+    })
+}
+/// Whether the file has the data that a control is bound to.
+pub(super) fn is_stored(parts: &Parts, b: Node<'_>) -> bool {
+    !matches!(store_of(parts, b), Ok(None))
+}
+/// Write the value of a control to the data it is bound to. Gives whether the
+/// file has that data. Never silently write a display-only answer when the
+/// binding cannot be resolved unambiguously.
+pub(super) fn write_back(
+    parts: &Parts,
+    b: Node<'_>,
+    value: &str,
+    changed: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<bool> {
+    let Some(item) = store_of(parts, b)? else {
+        return Ok(false);
+    };
+    // Another control may have changed the same data just before.
+    let data = changed.get(&item).cloned();
+    let data = data.or_else(|| parts.get(&item).map(|d| d.to_vec()));
+    let data = data.ok_or(BAD)?;
+    let tree = xml(&data)?;
+    let (range, inside) = place(&tree, b)?;
+    // In an attribute, a line break by itself would be read as a space.
+    let line = |line: &str| {
+        line.split('\t')
+            .map(escaped)
+            .collect::<Vec<_>>()
+            .join("&#9;")
+    };
+    let mut next = value
+        .split('\n')
+        .map(line)
+        .collect::<Vec<_>>()
+        .join("&#10;");
+    if !inside {
+        let old = &tree.input_text()[range.clone()];
+        next = format!("{}{next}{}", start_tag(old), end_tag(old));
+    }
+    let text = splice(tree.input_text(), vec![(range, next)]);
+    if text.len() > MAX_XML_ENTRY_BYTES {
+        return Err("entry limit");
+    }
+    changed.insert(item, text.into_bytes());
+    Ok(true)
+}
+/// The same for a control that is nothing without its data.
 pub(super) fn bind(
     parts: &Parts,
     b: Node<'_>,
     value: &str,
     changed: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
-    let id = attribute(b, "storeItemID");
-    if id.is_empty() {
+    if !write_back(parts, b, value, changed)? {
         return Err(BAD);
     }
-    for (path, data) in parts
-        .iter()
-        .filter(|(p, _)| p.starts_with("customXml/itemProps") && p.ends_with(".xml"))
-    {
-        let props = xml(data)?;
-        if !attribute(props.root_element(), "itemID").eq_ignore_ascii_case(id) {
+    Ok(())
+}
+/// Where the controls begin in this part that show data of the file which text
+/// typed into them could not be written to. Word would show the data and not
+/// that text, so it is refused when it is typed, and not when it is saved.
+pub(crate) fn unwritable(parts: &Parts, root: Node<'_>) -> HashSet<usize> {
+    const KINDS: [&str; 14] = [
+        "text",
+        "comboBox",
+        "picture",
+        "date",
+        "dropDownList",
+        "checkbox",
+        "docPartObj",
+        "docPartList",
+        "citation",
+        "bibliography",
+        "equation",
+        "group",
+        "repeatingSection",
+        "repeatingSectionItem",
+    ];
+    let mut found = HashSet::new();
+    if !root.document().input_text().contains("dataBinding") {
+        return found;
+    }
+    // Many controls can show the same data.
+    let mut trees: HashMap<String, Option<roxmltree::Document<'_>>> = HashMap::new();
+    for control in root.descendants().filter(|n| name(*n) == "sdt") {
+        let Some(settings) = find(control, "sdtPr") else {
+            continue;
+        };
+        let words = |n: Node<'_>| n.tag_name().namespace() == control.tag_name().namespace();
+        let mut bindings = settings
+            .children()
+            .filter(|c| name(*c) == "dataBinding")
+            .collect::<Vec<_>>();
+        bindings.sort_by_key(|b| !words(*b));
+        let Some(binding) = bindings.first().copied() else {
+            continue;
+        };
+        let has = |kind: &&str| find(settings, kind).is_some();
+        // Text of one look is written to its data. Rich text is only bound by
+        // the element of a newer Word, whose data has a whole document in it.
+        let plain = KINDS[..2].iter().any(has);
+        let rich = !KINDS.iter().any(has) && !words(binding);
+        if !plain && !rich {
             continue;
         }
-        let item = path.replacen("itemProps", "item", 1);
-        // Another control may have changed the same data just before.
-        let data = changed.get(&item).cloned();
-        let data = data.or_else(|| parts.get(&item).map(|d| d.to_vec()));
-        let data = data.ok_or(BAD)?;
-        let tree = xml(&data)?;
-        let mut node = tree.root();
-        for step in attribute(b, "xpath")
-            .strip_prefix('/')
-            .ok_or(BAD)?
-            .split('/')
-        {
-            let (tag, index) = if let Some((tag, i)) = step.split_once('[') {
-                (
-                    tag,
-                    i.strip_suffix(']')
-                        .ok_or(BAD)?
-                        .parse::<usize>()
-                        .map_err(|_| BAD)?,
-                )
-            } else {
-                (step, 1)
-            };
-            let (local, ns) = if let Some((prefix, local)) = tag.split_once(':') {
-                let key = format!("xmlns:{prefix}=");
-                let mapping = attribute(b, "prefixMappings")
-                    .split_once(&key)
-                    .ok_or(BAD)?
-                    .1;
-                let quote = mapping
-                    .chars()
-                    .next()
-                    .filter(|c| matches!(c, '\'' | '"'))
-                    .ok_or(BAD)?;
-                (local, Some(mapping[1..].split_once(quote).ok_or(BAD)?.0))
-            } else {
-                (tag, None)
-            };
-            node = node
-                .children()
-                .filter(|x| x.is_element() && name(*x) == local && x.tag_name().namespace() == ns)
-                .nth(index.checked_sub(1).ok_or(BAD)?)
-                .ok_or(BAD)?;
+        let mut leads = |item: &str| {
+            let tree = trees
+                .entry(item.to_owned())
+                .or_insert_with(|| parts.get(item).and_then(|data| xml(data).ok()));
+            tree.as_ref()
+                .is_some_and(|tree| place(tree, binding).is_ok())
+        };
+        let data = store(parts, binding, &mut leads);
+        let written = match data {
+            Ok(None) => continue,
+            Ok(Some(item)) => plain && words(binding) && leads(&item),
+            Err(_) => false,
+        };
+        if !written {
+            found.insert(control.range().start);
         }
-        if node.children().any(|c| c.is_element()) {
-            return Err(BAD);
-        }
-        let old = &tree.input_text()[node.range()];
-        let replacement = format!("{}{}{}", start_tag(old), escaped(value), end_tag(old));
-        changed.insert(
-            item,
-            splice(tree.input_text(), vec![(node.range(), replacement)]).into_bytes(),
-        );
-        return Ok(());
     }
-    Err(BAD)
+    if !found.is_empty() {
+        tracing::debug!(
+            count = found.len(),
+            "controls show data that cannot be written"
+        );
+    }
+    found
 }
 
 fn days(y: i32) -> i32 {

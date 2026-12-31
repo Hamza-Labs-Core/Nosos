@@ -2,7 +2,7 @@
 //! The wildcards of Word and regular expressions. A pattern becomes a small
 //! program that reads the text once with all of its choices side by side, so
 //! no pattern can take time that grows faster than the text.
-use super::{is_mark, undivided};
+use super::{is_mark, keep_letters, undivided};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -13,6 +13,8 @@ use std::{
 pub(crate) const BAD_PATTERN: &str = "invalid search pattern";
 /// The pattern asks for too many repetitions to be searched.
 pub(crate) const LARGE_PATTERN: &str = "search pattern is too complex";
+/// The replacement asks for a group that the pattern does not have.
+pub(crate) const NO_GROUP: &str = "the search pattern has no such group";
 
 /// Characters in what the user types.
 const MAX_PATTERN: usize = 1_000;
@@ -91,6 +93,8 @@ pub(super) struct Pattern {
     /// The places where a word may be divided count.
     divided: bool,
     wildcards: bool,
+    /// How many groups it has.
+    groups: usize,
     /// A text was too long for this pattern, and only a part of it was read.
     cut: Cell<bool>,
     /// The text that was replaced in last, for the next match in it.
@@ -107,6 +111,14 @@ impl PartialEq for Pattern {
     }
 }
 impl Eq for Pattern {}
+
+/// A piece of what takes the place of a match.
+enum Piece {
+    Letter(char),
+    /// What this group found. The first one has the number one, and zero is
+    /// all of the match.
+    Group(usize),
+}
 
 /// A character of the text as it is compared, as it is written, and where.
 #[derive(Debug)]
@@ -673,6 +685,7 @@ impl Pattern {
             exact,
             divided: typed.contains('\u{ad}'),
             wildcards,
+            groups: reader.groups,
             cut: Cell::new(false),
             last: RefCell::new(None),
         })
@@ -741,15 +754,9 @@ impl Pattern {
             if part(start) || part(end) {
                 continue;
             }
-            let range = letters[start].from..letters[end - 1].to;
-            // An accent after the last letter makes another letter of it.
-            let next = text[range.end..].chars().next();
-            let last = letters[end - 1].is;
-            if next.is_some_and(is_mark) && !is_mark(last) {
-                continue;
-            }
-            found.push(range);
+            found.push(letters[start].from..letters[end - 1].to);
         }
+        keep_letters(text, &mut found);
         if search.left == 0 {
             self.cut.set(true);
             tracing::warn!(
@@ -771,6 +778,50 @@ impl Pattern {
         let letters: Letters = self.letters(text).into();
         *last = Some((text.to_owned(), letters.clone()));
         letters
+    }
+
+    /// What a replacement says, piece by piece.
+    fn pieces(&self, with: &str) -> Vec<Piece> {
+        let digit = |c: char| c.to_digit(10).map(|n| n as usize);
+        let mut all = vec![];
+        let mut left = with.chars().peekable();
+        while let Some(c) = left.next() {
+            let next = left.peek().copied();
+            let number = next.and_then(digit).filter(|n| *n > 0 || !self.wildcards);
+            let piece = match (c, next) {
+                ('\\', _) | ('$', _) if number.is_some() && (c == '\\' || !self.wildcards) => {
+                    Piece::Group(number.unwrap_or(0))
+                }
+                ('\\', Some('t')) if !self.wildcards => Piece::Letter('\t'),
+                ('\\', Some(own)) if !own.is_alphanumeric() => Piece::Letter(own),
+                ('$', Some('$')) if !self.wildcards => Piece::Letter('$'),
+                ('$' | '^', Some('&')) if (c == '^') == self.wildcards => Piece::Group(0),
+                ('^', Some('t')) if self.wildcards => Piece::Letter('\t'),
+                ('^', Some('^')) if self.wildcards => Piece::Letter('^'),
+                ('^', Some('s')) if self.wildcards => Piece::Letter('\u{a0}'),
+                _ => {
+                    all.push(Piece::Letter(c));
+                    continue;
+                }
+            };
+            all.push(piece);
+            left.next();
+        }
+        all
+    }
+
+    /// Refuse a replacement with a group that is not in the pattern. With
+    /// nothing in its place the text of every match would be lost.
+    pub fn fits(&self, with: &str) -> Read<()> {
+        let missing = |piece: &Piece| matches!(piece, Piece::Group(n) if *n > self.groups);
+        if self.pieces(with).iter().any(missing) {
+            tracing::debug!(
+                groups = self.groups,
+                "a replacement asks for a group that is not there"
+            );
+            return Err(NO_GROUP);
+        }
+        Ok(())
     }
 
     /// What `with` makes of the match that is here in `text`, with the text of
@@ -804,29 +855,12 @@ impl Pattern {
                 _ => "",
             }
         };
-        let digit = |c: char| c.to_digit(10).map(|n| n as usize);
         let mut out = String::new();
-        let mut left = with.chars().peekable();
-        while let Some(c) = left.next() {
-            let next = left.peek().copied();
-            let number = next.and_then(digit).filter(|n| *n > 0 || !self.wildcards);
-            match (c, next) {
-                ('\\', _) | ('$', _) if number.is_some() && (c == '\\' || !self.wildcards) => {
-                    out.push_str(group(number.unwrap_or(0)));
-                }
-                ('\\', Some('t')) if !self.wildcards => out.push('\t'),
-                ('\\', Some(own)) if !own.is_alphanumeric() => out.push(own),
-                ('$', Some('$')) if !self.wildcards => out.push('$'),
-                ('$' | '^', Some('&')) if (c == '^') == self.wildcards => out.push_str(found),
-                ('^', Some('t')) if self.wildcards => out.push('\t'),
-                ('^', Some('^')) if self.wildcards => out.push('^'),
-                ('^', Some('s')) if self.wildcards => out.push('\u{a0}'),
-                _ => {
-                    out.push(c);
-                    continue;
-                }
+        for piece in self.pieces(with) {
+            match piece {
+                Piece::Letter(c) => out.push(c),
+                Piece::Group(number) => out.push_str(group(number)),
             }
-            left.next();
         }
         out
     }

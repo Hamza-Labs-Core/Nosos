@@ -154,6 +154,16 @@ fn reachable(parts: &Parts, mut own: BTreeMap<String, Vec<u8>>) -> Result<Vec<u8
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut left: Vec<String> = own.keys().cloned().collect();
+    // Controls that show data of the file are read with it.
+    let bound = |data: &Vec<u8>| std::str::from_utf8(data).is_ok_and(|t| t.contains("dataBinding"));
+    if own.values().any(bound) {
+        left.extend(
+            parts
+                .keys()
+                .filter(|p| p.starts_with("customXml/"))
+                .cloned(),
+        );
+    }
     left.extend([TYPES.to_owned(), "_rels/.rels".to_owned()]);
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(name) = left.pop() {
@@ -1747,6 +1757,7 @@ pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     );
     let updated = splice(&raw, edits);
     let updated = append(updated.as_bytes(), &additions.replace("{}", "&#123;&#125;"))?;
+    scholar::rebound(&raw, &updated, &parts, &mut changed)?;
     changed.insert(part.into(), updated.into_bytes());
     if !parts.contains_key(part) {
         let rel = part_rels(&path);

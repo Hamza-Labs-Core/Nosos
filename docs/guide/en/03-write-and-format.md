@@ -619,8 +619,9 @@ A content control is a place in a Word document that says what to write in it, s
 To fill or change a control, put the caret in it and open the same dialog, or choose it in the list. Change its text or its settings and choose **Apply**. You can also type over the placeholder in the page.
 
 - **The control cannot be deleted** and **The contents cannot be edited** are locks. Take a lock off to change what it protects. Until then, typing, **Replace all** and the lists and dates inside leave the contents as they are. A lock also covers the controls inside.
+- Some controls show data that is kept in the file. What you type goes to that data too. If Nosos can't write the data, the control acts as if it were locked. Choose **Remove, keep contents** to edit its text.
 - For a picture, enter the path of an image and choose **Replace picture**.
-- In a repeating section, **Add item** adds an empty item, **Duplicate item** repeats one with its contents, and **Remove item** takes one out.
+- In a repeating section, **Add item** adds an empty item, **Duplicate item** repeats one with its contents, and **Remove item** takes one out. An item with a lock on it or in it stays.
 - **Remove, keep contents** leaves the text and takes the control away.
 
 Save as DOCX to keep the controls. An OpenDocument file keeps their text as ordinary text, and Nosos tells you so. Boxes to tick, lists and dates have a dialog of their own.

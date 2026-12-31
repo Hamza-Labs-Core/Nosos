@@ -6,7 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod pattern;
 use pattern::Pattern;
-pub(crate) use pattern::{BAD_PATTERN, LARGE_PATTERN};
+pub(crate) use pattern::{BAD_PATTERN, LARGE_PATTERN, NO_GROUP};
 
 /// How what the user typed is read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,6 +141,11 @@ fn is_mark(c: char) -> bool {
         && UnicodeSegmentation::graphemes(format!("a{c}").as_str(), true).count() == 1
 }
 
+/// A sign that is drawn around the digits after it, as the end of an ayah is.
+fn is_sign(c: char) -> bool {
+    !c.is_control() && UnicodeSegmentation::graphemes(format!("{c}a").as_str(), true).count() == 1
+}
+
 /// The text without the places where a word may be divided, which nobody sees,
 /// and where each byte of it comes from.
 fn undivided(text: &str) -> (String, Vec<(usize, usize)>) {
@@ -163,6 +168,23 @@ fn keep_words(text: &str, found: &mut Vec<Range<usize>>) {
     let mut bounds: Vec<usize> = text.split_word_bound_indices().map(|(i, _)| i).collect();
     bounds.push(text.len());
     let edge = |at| bounds.binary_search(&at).is_ok();
+    found.retain(|r| edge(r.start) && edge(r.end));
+}
+
+/// Leave out what begins or ends inside a letter with its marks, or inside an
+/// emoji that is joined from several.
+fn keep_letters(text: &str, found: &mut Vec<Range<usize>>) {
+    if found.is_empty() || text.is_ascii() {
+        return;
+    }
+    let mut bounds: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+    bounds.push(text.len());
+    let edge = |at: usize| {
+        bounds.binary_search(&at).is_ok()
+            // This one parts two letters and belongs to neither, as in Persian.
+            || text[at..].starts_with('\u{200c}')
+            || text[..at].chars().next_back().is_some_and(is_sign)
+    };
     found.retain(|r| edge(r.start) && edge(r.end));
 }
 
@@ -228,6 +250,11 @@ impl Query {
     /// A text was too long for the pattern, and its end was not searched.
     pub fn is_cut(&self) -> bool {
         self.pattern.as_ref().is_some_and(Pattern::is_cut)
+    }
+
+    /// Refuse a replacement with a group that is not in the pattern.
+    pub fn fits(&self, with: &str) -> Result<(), &'static str> {
+        self.pattern.as_ref().map_or(Ok(()), |p| p.fits(with))
     }
 
     /// Every place in a paragraph that has the words and the look.

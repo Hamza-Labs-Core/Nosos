@@ -1318,6 +1318,9 @@ struct Reader<'a> {
     objects: Vec<usize>,
     /// The text itself is being read, not its headers or notes.
     in_text: bool,
+    /// Where the controls begin whose text could not be written to the data
+    /// they show.
+    unwritable: std::collections::HashSet<usize>,
     default_style: &'a str,
     /// What tables say of the text in their cells, by the style of the table
     /// and its parts that are for the cell.
@@ -1395,6 +1398,12 @@ pub(crate) struct TraceUnit {
     pub blocks: Range<usize>,
 }
 impl<'a> Reader<'a> {
+    /// Whether text in this control stays as it is.
+    fn holds(&self, n: Node<'_>) -> bool {
+        keeps_content(n)
+            || only_picked(n)
+            || tag(n) == "sdt" && self.unwritable.contains(&n.range().start)
+    }
     /// A run without text for a field of the body that shows nothing yet, so
     /// that it is there to be updated. `n` ends the field, or is a simple one.
     fn empty_field(
@@ -2661,7 +2670,7 @@ impl<'a> Reader<'a> {
                                     ))
                             })
                         });
-                    f.control_locked |= keeps_content(n) || only_picked(n);
+                    f.control_locked |= self.holds(n);
                     if f.control == 0 {
                         self.control += 1;
                         f.control = self.control;
@@ -3791,7 +3800,7 @@ impl<'a> Reader<'a> {
         }
         f.indent_set = [false; 3];
         f.mark = None;
-        f.control_locked = self.word && n.ancestors().any(|a| keeps_content(a) || only_picked(a));
+        f.control_locked = self.word && n.ancestors().any(|a| self.holds(a));
         let ends = prop
             .and_then(|pr| child(pr, "rPr"))
             .and_then(|r| {
@@ -5285,6 +5294,9 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             }
         }
     }
+    if word {
+        reader.unwritable = crate::controls::unwritable(&parts, main.root_element());
+    }
     reader.main = word;
     reader.in_text = true;
     let read = reader.comment_ranges(main.root_element());
@@ -5296,6 +5308,8 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         }
     }
     (reader.main, reader.in_text) = (false, false);
+    // The places of controls in the parts after this are others.
+    reader.unwritable.clear();
     reader.comment_edges.clear();
     reader.comments_here.clear();
     reader.commented_here = None;

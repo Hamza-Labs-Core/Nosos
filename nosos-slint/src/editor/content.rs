@@ -49,6 +49,11 @@ fn form_of(control: &ContentControl, choice: usize) -> ContentForm {
         file: "".into(),
         items: control.items as i32,
         item: control.item as i32 + 1,
+        held: model(
+            (0..control.items)
+                .map(|i| control.held.contains(&i))
+                .collect(),
+        ),
     }
 }
 fn control_of(form: &ContentForm) -> Result<ContentControl> {

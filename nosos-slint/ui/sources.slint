@@ -10,7 +10,7 @@ import { ResearchForm } from "research.slint";
 // that the grid can bring it into view.
 component Cell inherits Entry {
     in property <length> room;
-    in property <int> row;
+    in property <int> line;
     in property <int> column;
     in property <int> columns: 4;
     in property <int> span: 1;
@@ -18,7 +18,7 @@ component Cell inherits Entry {
     private property <length> cell: (root.room - (root.columns - 1) * 8px) / root.columns;
     width: root.span * self.cell + (root.span - 1) * 8px;
     x: Lead.at(root.column * (root.cell + 8px), self.width, root.room);
-    y: root.row * 51px;
+    y: root.line * 51px;
     changed focused => { if root.focused { root.seen(self.y); } }
 }
 
@@ -82,25 +82,25 @@ export component SourcesDialog inherits Rectangle {
                 content-width: self.width; content-height: body.grid;
                 sheet := Rectangle {
                     x: 0px; y: 0px; width: fields.width - 14px; height: body.grid;
-                    Cell { room: sheet.width; row: 0; column: 0; label: root.ar ? "المعرّف" : "Tag"; text <=> root.form.tag; enabled: root.form.choice == 0; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 0; column: 1; label: root.ar ? "السنة" : "Year"; text <=> root.form.year; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 0; column: 2; label: root.ar ? "الشهر" : "Month"; text <=> root.form.month; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 0; column: 3; label: root.ar ? "اليوم" : "Day"; text <=> root.form.day; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 1; column: 0; columns: 1; label: root.ar ? "المؤلفون (اللقب، الاسم and اللقب، الاسم)" : "Authors (Last, First and Last, First)"; text <=> root.form.author; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 2; column: 0; columns: 1; label: root.ar ? "العنوان" : "Title"; text <=> root.form.title; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 3; column: 0; columns: 2; label: root.container; text <=> root.form.journal; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 3; column: 1; columns: 2; label: root.ar ? "المحررون" : "Editors"; text <=> root.form.editor; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 4; column: 0; columns: 2; label: root.publisher; text <=> root.form.publisher; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 4; column: 2; label: root.ar ? "المدينة" : "City"; text <=> root.form.city; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 4; column: 3; label: root.ar ? "الطبعة" : "Edition"; text <=> root.form.edition; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 5; column: 0; label: root.ar ? "المجلد" : "Volume"; text <=> root.form.volume; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 5; column: 1; label: root.ar ? "العدد" : "Issue"; text <=> root.form.issue; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 5; column: 2; label: root.ar ? "الصفحات" : "Pages"; text <=> root.form.pages; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 5; column: 3; label: root.number; text <=> root.form.number; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 6; column: 0; columns: 2; label: root.ar ? "المعرّف الرقمي DOI" : "DOI"; text <=> root.form.doi; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 6; column: 1; columns: 2; label: root.ar ? "الرابط" : "URL"; text <=> root.form.url; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 7; column: 0; columns: 2; label: root.ar ? "تاريخ الاطلاع (سنة-شهر-يوم)" : "Accessed (year-month-day)"; text <=> root.form.accessed; edited => { root.look(); } seen(top) => { body.see(top); } }
-                    Cell { room: sheet.width; row: 7; column: 1; columns: 2; label: root.ar ? "نوع الرسالة" : "Type of thesis"; enabled: root.kind == 7; text <=> root.form.genre; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 0; column: 0; label: root.ar ? "المعرّف" : "Tag"; text <=> root.form.tag; enabled: root.form.choice == 0; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 0; column: 1; label: root.ar ? "السنة" : "Year"; text <=> root.form.year; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 0; column: 2; label: root.ar ? "الشهر" : "Month"; text <=> root.form.month; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 0; column: 3; label: root.ar ? "اليوم" : "Day"; text <=> root.form.day; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 1; column: 0; columns: 1; label: root.ar ? "المؤلفون (اللقب، الاسم and اللقب، الاسم)" : "Authors (Last, First and Last, First)"; text <=> root.form.author; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 2; column: 0; columns: 1; label: root.ar ? "العنوان" : "Title"; text <=> root.form.title; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 3; column: 0; columns: 2; label: root.container; text <=> root.form.journal; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 3; column: 1; columns: 2; label: root.ar ? "المحررون" : "Editors"; text <=> root.form.editor; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 4; column: 0; columns: 2; label: root.publisher; text <=> root.form.publisher; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 4; column: 2; label: root.ar ? "المدينة" : "City"; text <=> root.form.city; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 4; column: 3; label: root.ar ? "الطبعة" : "Edition"; text <=> root.form.edition; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 5; column: 0; label: root.ar ? "المجلد" : "Volume"; text <=> root.form.volume; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 5; column: 1; label: root.ar ? "العدد" : "Issue"; text <=> root.form.issue; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 5; column: 2; label: root.ar ? "الصفحات" : "Pages"; text <=> root.form.pages; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 5; column: 3; label: root.number; text <=> root.form.number; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 6; column: 0; columns: 2; label: root.ar ? "المعرّف الرقمي DOI" : "DOI"; text <=> root.form.doi; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 6; column: 1; columns: 2; label: root.ar ? "الرابط" : "URL"; text <=> root.form.url; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 7; column: 0; columns: 2; label: root.ar ? "تاريخ الاطلاع (سنة-شهر-يوم)" : "Accessed (year-month-day)"; text <=> root.form.accessed; edited => { root.look(); } seen(top) => { body.see(top); } }
+                    Cell { room: sheet.width; line: 7; column: 1; columns: 2; label: root.ar ? "نوع الرسالة" : "Type of thesis"; enabled: root.kind == 7; text <=> root.form.genre; edited => { root.look(); } seen(top) => { body.see(top); } }
                 }
             }
             // How it is written in the text, and in the list.

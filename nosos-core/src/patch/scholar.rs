@@ -158,10 +158,12 @@ impl Package<'_> {
             .iter()
             .find(|u| u.blocks.contains(&pos.block) && u.paragraph != 0)
             .ok_or(BAD)?;
-        if let Some(Block::Paragraph(p)) = doc.blocks.get(pos.block).filter(|_| !replace_math) {
-            if locks::touches(p, pos.offset..pos.offset) {
-                return Err(locks::LOCKED);
-            }
+        // An equation that is there already is looked at by itself. Without
+        // one, a new equation is put in like all else.
+        let held = matches!(doc.blocks.get(pos.block), Some(Block::Paragraph(p))
+            if locks::touches(p, pos.offset..pos.offset));
+        if held && !replace_math {
+            return Err(locks::LOCKED);
         }
         let p = self
             .root
@@ -202,7 +204,7 @@ impl Package<'_> {
                     && l.format.equation.is_some()
                     && matches!(name(n), "oMath" | "oMathPara")
                 {
-                    if n.ancestors().any(crate::parse::keeps_content) {
+                    if l.format.control_locked || n.ancestors().any(crate::parse::keeps_content) {
                         return Err(locks::LOCKED);
                     }
                     self.edits.push((n.range(), fragment));
@@ -210,6 +212,9 @@ impl Package<'_> {
                 }
                 if offset == at {
                     continue;
+                }
+                if held {
+                    return Err(locks::LOCKED);
                 }
                 let owner = n
                     .ancestors()
@@ -245,6 +250,9 @@ impl Package<'_> {
             }
         } else if offset != 0 {
             return Err(BAD);
+        }
+        if held {
+            return Err(locks::LOCKED);
         }
         if contents(p).ends_with("/>") {
             self.edits.push((

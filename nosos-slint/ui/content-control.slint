@@ -16,6 +16,8 @@ export struct ContentForm {
     keep: bool, fixed: bool, lines: bool,
     file: string,
     items: int, item: int,
+    // Whether a lock keeps each of the items where it is.
+    held: [bool],
 }
 
 export component ContentDialog inherits Rectangle {
@@ -96,7 +98,7 @@ export component ContentDialog inherits Rectangle {
                     height: 27px; spacing: 7px;
                     PushButton { text: root.ar ? "إضافة عنصر" : "Add item"; enabled: !root.form.fixed; clicked => { root.run("item-add"); } }
                     PushButton { text: root.ar ? "تكرار العنصر" : "Duplicate item"; enabled: !root.form.fixed; clicked => { root.run("item-copy"); } }
-                    PushButton { text: root.ar ? "إزالة العنصر" : "Remove item"; enabled: !root.form.fixed && root.form.items > 1; clicked => { root.run("item-remove"); } }
+                    PushButton { text: root.ar ? "إزالة العنصر" : "Remove item"; enabled: !root.form.fixed && root.form.items > 1 && !root.form.held[root.form.item - 1]; clicked => { root.run("item-remove"); } }
                 }
             }
             HorizontalLayout {
