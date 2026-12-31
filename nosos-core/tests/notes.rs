@@ -203,67 +203,172 @@ fn controls_of(edit: &EditSession, path: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
+const ANSWERS: &str = r#"<form xmlns="urn:test" note="Sam"><answer></answer></form>"#;
+/// The notes of other programs, and one written here: its kind, its part, its
+/// id and the text with its mark.
+const PLACES: [(&str, &str, &str, &str, bool); 3] = [
+    ("footnote", "footnotes", "2", rich::FOOTNOTE, false),
+    ("endnote", "endnotes", "end:2", rich::ENDNOTE, false),
+    ("footnote", "footnotes", "2", rich::FOOTNOTE, true),
+];
+/// A run with this text, or none.
+fn words(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    format!(
+        r#"<w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
+    )
+}
+/// A control that shows this data of the file, and a prompt when it has none.
+fn bound(path: &str, text: &str, asks: bool) -> String {
+    let (mark, style) = if asks {
+        (
+            "<w:showingPlcHdr/>",
+            r#"<w:rPr><w:rStyle w:val="PlaceholderText"/>"#,
+        )
+    } else {
+        ("", "<w:rPr>")
+    };
+    let text = words(text).replace("<w:rPr>", style);
+    format!(
+        r#"<w:sdt><w:sdtPr>{mark}<w:dataBinding w:prefixMappings="xmlns:t='urn:test'" w:xpath="/t:form[1]/{path}" w:storeItemID="{{ABC}}"/><w:text/></w:sdtPr><w:sdtContent>{text}</w:sdtContent></w:sdt>"#
+    )
+}
+/// A file with a note in one of the [`PLACES`] that says this.
+fn with_note(place: usize, inner: &str) -> EditSession {
+    let (kind, name, _, body, own) = PLACES[place];
+    let (look, tab) = if own {
+        (
+            r#"<w:pPr><w:pStyle w:val="NososFootnote"/></w:pPr>"#,
+            "<w:r><w:tab/></w:r>",
+        )
+    } else {
+        ("", "")
+    };
+    let inner = format!(
+        r#"<w:{kind} w:id="2"><w:p>{look}<w:r><w:{kind}Ref/></w:r>{tab}{inner}</w:p></w:{kind}>"#
+    );
+    let inner: &'static str = Box::leak(inner.into_boxed_str());
+    let file = with_data(&rich::docx(body, &[(name, name, name, inner)]), ANSWERS);
+    EditSession::open(&file).unwrap()
+}
+/// Give that note this text, and look at it here and in the saved file: what
+/// its controls say, whether they are prompts, and the first of the answers.
+fn give(edit: &mut EditSession, place: usize, typed: &str, now: &[(&str, bool)], answer: &str) {
+    let (kind, name, id, _, own) = PLACES[place];
+    let path = format!("word/{name}.xml");
+    let controls = |edit: &EditSession| controls_of(edit, &path);
+    let data = |edit: &EditSession| part(edit, "customXml/item1.xml");
+    let what = format!("{kind} {own} {typed}");
+    let (old, before) = (edit.note_text(id).unwrap(), controls(edit));
+    let prompts = part(edit, &path).matches("PlaceholderText").count();
+
+    if own {
+        edit.footnote(DocPos::new(0, 5), typed, true).unwrap();
+    } else {
+        edit.set_note(id, typed).unwrap();
+    }
+    let now: Vec<_> = now.iter().map(|(s, asks)| (s.to_string(), *asks)).collect();
+    for edit in [&*edit, &reopened(edit)] {
+        assert_eq!(edit.note_text(id).unwrap(), typed, "{what}");
+        assert_eq!(controls(edit), now, "{what}");
+        let stored = ANSWERS.replace("<answer>", &format!("<answer>{answer}"));
+        assert_eq!(data(edit), stored, "{what}");
+        // Text beside a prompt does not look like one.
+        let styled = part(edit, &path).matches("PlaceholderText").count();
+        assert_eq!(styled, prompts, "{what}");
+    }
+    assert!(edit.undo());
+    assert_eq!(edit.note_text(id).unwrap(), old, "{what}");
+    assert_eq!(controls(edit), before, "{what}");
+    assert_eq!(data(edit), ANSWERS, "{what}");
+}
+
 #[test]
 fn text_typed_over_a_prompt_after_other_words_of_a_note_goes_into_the_control() {
-    const EMPTY: &str = r#"<form xmlns="urn:test"><answer></answer></form>"#;
-    const OWN: &str = r#"<w:pPr><w:pStyle w:val="NososFootnote"/></w:pPr>"#;
-    for (kind, name, id, body, look) in [
-        ("footnote", "footnotes", "2", rich::FOOTNOTE, ""),
-        ("endnote", "endnotes", "end:2", rich::ENDNOTE, ""),
-        ("footnote", "footnotes", "2", rich::FOOTNOTE, OWN),
-    ] {
-        let tab = if look.is_empty() {
-            ""
-        } else {
-            "<w:r><w:tab/></w:r>"
-        };
-        let words = |text: &str| {
-            format!(
-                r#"<w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
-            )
-        };
-        let (before, prompt, after) = (words("Name: "), words("Your name"), words(" please"));
-        let inner = format!(
-            r#"<w:{kind} w:id="2"><w:p>{look}<w:r><w:{kind}Ref/></w:r>{tab}{before}<w:sdt><w:sdtPr><w:showingPlcHdr/><w:dataBinding w:prefixMappings="xmlns:t='urn:test'" w:xpath="/t:form[1]/t:answer[1]" w:storeItemID="{{ABC}}"/><w:text/></w:sdtPr><w:sdtContent>{prompt}</w:sdtContent></w:sdt>{after}</w:p></w:{kind}>"#
-        );
-        let inner: &'static str = Box::leak(inner.into_boxed_str());
-        let file = with_data(&rich::docx(body, &[(name, name, name, inner)]), EMPTY);
-        let path = format!("word/{name}.xml");
-        let data = |edit: &EditSession| part(edit, "customXml/item1.xml");
-        for (typed, held, is_prompt, answer) in [
+    for place in 0..PLACES.len() {
+        for (before, after, typed, held) in [
             // Over all of the prompt, over some of it, and all of it gone.
-            ("Name: Sam please", "Sam", false, "Sam"),
+            ("Name: ", " please", "Name: Sam please", "Sam"),
             (
+                "Name: ",
+                " please",
                 "Name: Your friend please",
                 "Your friend",
-                false,
-                "Your friend",
             ),
-            ("Name:  please", "", false, ""),
-            // Beside it: what it asks stays a prompt.
-            ("Name: Dr Your name please", "Your name", true, ""),
-            ("Who: Your name please", "Your name", true, ""),
+            ("Name: ", " please", "Name:  please", ""),
+            // In the middle of it.
+            ("Name: ", "", "Name: Your own name", "Your own name"),
         ] {
-            let what = format!("{kind} {look} {typed}");
-            let mut edit = EditSession::open(&file).unwrap();
-            let old = "Name: Your name please";
-            assert_eq!(edit.note_text(id).unwrap(), old, "{what}");
-            if look.is_empty() {
-                edit.set_note(id, typed).unwrap();
-            } else {
-                edit.footnote(DocPos::new(0, 5), typed, true).unwrap();
+            let prompt = bound("t:answer[1]", "Your name", true);
+            let mut edit = with_note(place, &(words(before) + &prompt + &words(after)));
+            give(&mut edit, place, typed, &[(held, false)], held);
+        }
+    }
+}
+
+#[test]
+fn text_typed_beside_a_prompt_of_a_note_leaves_it_a_prompt() {
+    for place in 0..PLACES.len() {
+        for (before, after, typed) in [
+            ("Name: ", " please", "Name: Dr Your name please"),
+            ("Name: ", " please", "Who: Your name please"),
+            // Right after it, with other words there and at the end.
+            ("Name: ", " please", "Name: Your name, please"),
+            ("Name: ", " please", "Name: Your name!"),
+            ("Name: ", "", "Name: Your name?"),
+            ("", "", "Your name!"),
+            // Right before it, at the beginning.
+            ("", "", "*Your name"),
+            ("", " please", "*Your name please"),
+            // What is new, or gone, begins with the same letter.
+            ("Name: ", " please", "Name: Yes, Your name please"),
+            ("", "", "Yes, Your name"),
+            ("Y: ", "", "Your name"),
+        ] {
+            let prompt = bound("t:answer[1]", "Your name", true);
+            // Other programs leave elements without text in it.
+            let none = "<w:r><w:t/></w:r>";
+            let hollow = prompt
+                .replace("<w:sdtContent>", &format!("<w:sdtContent>{none}"))
+                .replace("</w:sdtContent>", &format!("{none}</w:sdtContent>"));
+            for prompt in [prompt, hollow] {
+                let mut edit = with_note(place, &(words(before) + &prompt + &words(after)));
+                give(&mut edit, place, typed, &[("Your name", true)], "");
             }
-            for edit in [&edit, &reopened(&edit)] {
-                assert_eq!(edit.note_text(id).unwrap(), typed, "{what}");
-                let now = [(held.to_owned(), is_prompt)];
-                assert_eq!(controls_of(edit, &path), now, "{what}");
-                let stored = EMPTY.replace("<answer>", &format!("<answer>{answer}"));
-                assert_eq!(data(edit), stored, "{what}");
-            }
-            assert!(edit.undo());
-            let then = [("Your name".to_owned(), true)];
-            assert_eq!(controls_of(&edit, &path), then, "{what}");
-            assert_eq!(data(&edit), EMPTY, "{what}");
+        }
+    }
+}
+
+#[test]
+fn text_typed_over_words_beside_an_empty_prompt_of_a_note_leaves_it_empty() {
+    const TAB: &str = "<w:r><w:tab/></w:r>";
+    for place in 0..PLACES.len() {
+        let empty = bound("t:answer[1]", "-", true).replace(">-<", "><");
+        let inner = words("To") + TAB + &empty + TAB + &words("Sam");
+        let mut edit = with_note(place, &inner);
+        give(&mut edit, place, "To: Sam", &[("", true)], "");
+    }
+}
+
+#[test]
+fn text_typed_between_two_controls_of_a_note_changes_neither() {
+    for place in 0..PLACES.len() {
+        for (next, asks, typed) in [
+            ("Sam", false, "Your name, Sam"),
+            ("Your town", true, "Your name, Your town"),
+            ("Your town", true, "Your nameYes Your town"),
+        ] {
+            let first = bound("t:answer[1]", "Your name", true);
+            let mut edit = with_note(place, &(first + &bound("@note", next, asks)));
+            give(
+                &mut edit,
+                place,
+                typed,
+                &[("Your name", true), (next, asks)],
+                "",
+            );
         }
     }
 }
