@@ -6,7 +6,10 @@
 //! it can (Enter in a form field adds a line break, as in Word), or refused
 //! then. It never shows up later as a save that fails.
 use nosos_core::{
-    edit::{set_author, DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, TextMatch},
+    edit::{
+        set_author, DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, SortKey,
+        SortKind, TextMatch,
+    },
     is_signed, parse,
     scholar::ContentKind,
     write::write_docx,
@@ -1563,6 +1566,109 @@ fn a_prompt_in_a_control_without_a_number_is_answered() {
     assert!(session.undo() && session.undo() && session.undo());
     assert_eq!(prompts(&session), [true; 4]);
     assert_eq!(data_of(&session), EMPTY);
+}
+
+const UNANSWERED: &str = r#"<form xmlns="urn:test" note=""><answer></answer></form>"#;
+/// Two prompts that only their own words tell apart, `work` before `town`, in
+/// paragraphs or in the rows of a table.
+fn alike(settings: &str, table: bool) -> EditSession {
+    let own = |prompt: &str| {
+        let words = run(prompt);
+        let line = format!("<w:p><w:sdt><w:sdtPr>{settings}<w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent>{words}</w:sdtContent></w:sdt></w:p>");
+        if table {
+            format!(
+                r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{line}</w:tc></w:tr>"#
+            )
+        } else {
+            line
+        }
+    };
+    let mut body = own("Your work") + &own("Your town");
+    if table {
+        body = format!("<w:tbl>{body}</w:tbl>");
+    }
+    let base = package(&(body + "<w:p/>"), None, false);
+    with_part(&base, UNANSWERED.into())
+}
+/// What each control of the saved file says, and whether that is a prompt.
+fn said(session: &EditSession) -> Vec<(String, bool)> {
+    let saved = write_docx(session.document()).unwrap();
+    let main = part(&saved, "word/document.xml");
+    let tree = roxmltree::Document::parse(&main).unwrap();
+    tree.descendants()
+        .filter(|n| n.tag_name().name() == "sdt")
+        .map(|control| {
+            let has = |tag: &'static str| {
+                let all = control.descendants();
+                all.filter(move |n| n.tag_name().name() == tag)
+            };
+            let words = has("t").filter_map(|n| n.text()).collect();
+            (words, has("showingPlcHdr").count() == 1)
+        })
+        .collect()
+}
+fn by_text(session: &mut EditSession, blocks: std::ops::Range<usize>) {
+    let key = SortKey {
+        column: 0,
+        kind: SortKind::Text,
+        descending: false,
+    };
+    session.sort_blocks(blocks, &[key], false, false).unwrap();
+}
+
+#[test]
+fn prompts_that_are_sorted_stay_prompts_until_they_are_answered() {
+    let bound = bound_to("{ABC}", "/t:form[1]/t:answer[1]");
+    // One has a number that its copy has too.
+    let copies = format!(r#"<w:id w:val="5"/>{bound}"#);
+    let whole = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 9));
+    let as_were = [
+        ("Your work".to_owned(), true),
+        ("Your town".to_owned(), true),
+    ];
+    let sorted = [
+        ("Your town".to_owned(), true),
+        ("Your work".to_owned(), true),
+    ];
+    for settings in ["", r#"<w:tag w:val="same"/>"#, &bound, &copies] {
+        // The last words are those that the other one asks with.
+        for typed in ["Baker", "Your town"] {
+            for table in [false, true] {
+                let what = format!("{settings} {typed} {table}");
+                let mut session = alike(settings, table);
+                assert_eq!(said(&session), as_were, "{what}");
+                by_text(&mut session, 0..if table { 1 } else { 2 });
+                assert_eq!(said(&session), sorted, "{what}");
+                assert_eq!(data_of(&session), UNANSWERED, "{what}");
+
+                if table {
+                    session
+                        .edit_cell(0, (1, 0), |cell| cell.replace_selection(whole, typed, None))
+                        .unwrap();
+                } else {
+                    let second = DocRange::new(DocPos::new(1, 0), DocPos::new(1, 9));
+                    session.replace_selection(second, typed, None).unwrap();
+                }
+                let now = [sorted[0].clone(), (typed.to_owned(), false)];
+                assert_eq!(said(&session), now, "{what}");
+                let answer = if settings.contains("dataBinding") {
+                    typed
+                } else {
+                    ""
+                };
+                let data = UNANSWERED.replace("><answer>", &format!("><answer>{answer}"));
+                assert_eq!(data_of(&session), data, "{what}");
+                let saved = write_docx(session.document()).unwrap();
+                assert_eq!(said(&EditSession::open(&saved).unwrap()), now, "{what}");
+
+                assert!(session.undo());
+                assert_eq!(said(&session), sorted, "{what}");
+                assert!(session.undo());
+                assert_eq!(said(&session), as_were, "{what}");
+                assert_eq!(data_of(&session), UNANSWERED, "{what}");
+            }
+        }
+    }
 }
 
 #[test]

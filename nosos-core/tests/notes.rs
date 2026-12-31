@@ -8,7 +8,7 @@ use nosos_core::{
     layout, parse,
     write::{write_docx, write_odt},
 };
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 
 const NOTE: &str = r#"<w:KIND w:id="2"><w:p><w:pPr><w:spacing w:after="40"/></w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:KINDRef/></w:r><w:r><w:t xml:space="preserve"> First </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>Second</w:t></w:r></w:p></w:KIND><w:KIND w:id="3"><w:p><w:r><w:t>another</w:t></w:r></w:p></w:KIND>"#;
 
@@ -98,6 +98,92 @@ fn a_note_of_another_program_is_changed_where_it_differs() {
         assert!(edit.redo());
         assert!(edit.set_note(id, " \n ").is_err());
         assert!(edit.set_note("99", "text").is_err());
+    }
+}
+
+/// The file with data that its controls can be bound to.
+fn with_data(bytes: &[u8], data: &str) -> Vec<u8> {
+    const NAMES: &str = r#"<ds:datastoreItem xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:itemID="{ABC}"/>"#;
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut all = vec![
+        ("customXml/itemProps1.xml".to_owned(), NAMES.into()),
+        ("customXml/item1.xml".to_owned(), data.into()),
+    ];
+    for i in 0..source.len() {
+        let mut part = source.by_index(i).unwrap();
+        let mut own: Vec<u8> = vec![];
+        part.read_to_end(&mut own).unwrap();
+        all.push((part.name().unwrap().into_owned(), own));
+    }
+    let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, own) in all {
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&own).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn text_typed_over_a_prompt_in_a_note_goes_to_its_data() {
+    const EMPTY: &str = r#"<form xmlns="urn:test" note=""><answer></answer></form>"#;
+    // The notes written here have a style of their own, and are saved in
+    // another way than those of other programs.
+    const OWN: &str = r#"<w:pPr><w:pStyle w:val="NososFootnote"/></w:pPr>"#;
+    const TYPED: &str = "نعم & no";
+    for (kind, name, id, body, look) in [
+        ("footnote", "footnotes", "2", rich::FOOTNOTE, ""),
+        ("endnote", "endnotes", "end:2", rich::ENDNOTE, ""),
+        ("footnote", "footnotes", "2", rich::FOOTNOTE, OWN),
+    ] {
+        for numbered in [false, true] {
+            let what = format!("{kind} {look} {numbered}");
+            let note = |id: usize, path: &str, words: &str| {
+                let number = if numbered {
+                    format!(r#"<w:id w:val="7{id}"/>"#)
+                } else {
+                    String::new()
+                };
+                let tab = if look.is_empty() {
+                    ""
+                } else {
+                    "<w:r><w:tab/></w:r>"
+                };
+                format!(
+                    r#"<w:{kind} w:id="{id}"><w:p>{look}<w:r><w:{kind}Ref/></w:r>{tab}<w:sdt><w:sdtPr>{number}<w:showingPlcHdr/><w:dataBinding w:prefixMappings="xmlns:t='urn:test'" w:xpath="{path}" w:storeItemID="{{ABC}}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>{words}</w:t></w:r></w:sdtContent></w:sdt></w:p></w:{kind}>"#
+                )
+            };
+            let inner = note(2, "/t:form[1]/t:answer[1]", "Your name")
+                + &note(3, "/t:form[1]/@note", "Your city");
+            let inner: &'static str = Box::leak(inner.into_boxed_str());
+            let body = format!("{body}{}", body.replace(r#"w:id="2""#, r#"w:id="3""#));
+            let file = with_data(&rich::docx(&body, &[(name, name, name, inner)]), EMPTY);
+            let mut edit = EditSession::open(&file).unwrap();
+            let path = format!("word/{name}.xml");
+            let prompts = |edit: &EditSession| -> Vec<bool> {
+                let notes = part(edit, &path);
+                let controls = notes.split("<w:sdt>").skip(1);
+                controls.map(|c| c.contains("<w:showingPlcHdr/>")).collect()
+            };
+            assert_eq!(edit.note_text(id).unwrap(), "Your name", "{what}");
+            assert_eq!(prompts(&edit), [true, true], "{what}");
+
+            if look.is_empty() {
+                edit.set_note(id, TYPED).unwrap();
+            } else {
+                edit.footnote(DocPos::new(0, 5), TYPED, true).unwrap();
+            }
+            for edit in [&edit, &reopened(&edit)] {
+                assert_eq!(edit.note_text(id).unwrap(), TYPED, "{what}");
+                assert_eq!(prompts(edit), [false, true], "{what}");
+                let data = part(edit, "customXml/item1.xml");
+                let now = EMPTY.replace("<answer>", "<answer>نعم &amp; no");
+                assert_eq!(data, now, "{what}");
+            }
+            assert!(edit.undo());
+            assert_eq!(prompts(&edit), [true, true], "{what}");
+            assert_eq!(part(&edit, "customXml/item1.xml"), EMPTY, "{what}");
+        }
     }
 }
 
