@@ -128,34 +128,35 @@ impl EditSession {
                 return Err("paste as text here");
             }
         }
-        let left = split_runs_at(head, start.offset).0;
+        let left = split_runs(head, start.offset, start != end).0;
         let right = split_runs_at(tail, end.offset).1;
+        // A field without a result is no text beside what is pasted.
+        let [leads, follows] = [&left, &right].map(|runs| !runs.iter().all(waits));
         let head_format = head.format.clone();
         let tail_format = tail.format.clone();
         self.prepare_fragment(&mut blocks)?;
         // A pasted file owns its paragraph styles and writing direction. Keep
         // both halves of an existing paragraph in the destination's style.
-        if file && !right.is_empty() {
+        if file && follows {
             blocks.push(Block::Paragraph(Box::new(Paragraph {
                 format: tail_format.clone(),
                 runs: vec![],
             })));
         }
-        if file && !left.is_empty() {
+        if file && leads {
             blocks.insert(0, Block::Paragraph(Box::default()));
         }
-        if !left.is_empty()
-            && !matches!(blocks.first(),Some(Block::Paragraph(p)) if p.format.list.is_empty())
+        if leads && !matches!(blocks.first(),Some(Block::Paragraph(p)) if p.format.list.is_empty())
         {
             blocks.insert(0, Block::Paragraph(Box::default()))
         }
         let single = blocks.len() == 1;
         if let Some(Block::Paragraph(p)) = blocks.first_mut() {
-            if !left.is_empty()
+            if leads
                 || (!file
                     && single
                     && p.format.list.is_empty()
-                    && (!right.is_empty() || p.format.bidi.is_none()))
+                    && (follows || p.format.bidi.is_none()))
             {
                 p.format = head_format;
             } else {

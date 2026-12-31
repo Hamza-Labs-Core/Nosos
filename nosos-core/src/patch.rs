@@ -844,6 +844,12 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
         (at, from) = (i + 1, j + 1)
     }
 }
+/// Whether a token is of the new result of a field.
+fn is_result(t: &NewToken<'_>) -> bool {
+    t.format.stands_in
+        && (t.format.complex_field != 0 || t.format.simple_field != 0)
+        && matches!(t.token, Token::Char(..) | Token::Sign(..))
+}
 /// The run a token is text of; zero for a page break or typed text.
 fn run_of(token: &Token) -> u32 {
     match token {
@@ -913,13 +919,8 @@ fn align_closely(
 ) -> bool {
     // The new result of a field is written in one piece, even where it has a
     // letter of the old one. A field that is an object stays that object.
-    let result = |t: &NewToken<'_>| {
-        t.format.stands_in
-            && (t.format.complex_field != 0 || t.format.simple_field != 0)
-            && matches!(t.token, Token::Char(..) | Token::Sign(..))
-    };
     align_by(old, new, old_at, new_at, all, |a, b| {
-        *a == b.token && !result(b)
+        *a == b.token && !is_result(b)
     })
 }
 
@@ -2136,6 +2137,12 @@ impl<'a> Saver<'a> {
                 _ => None,
             })
             .collect();
+        // Those of them that are the result of a field.
+        let results: HashSet<u32> = new
+            .iter()
+            .filter(|t| is_result(t))
+            .map(|t| run_of(&t.token))
+            .collect();
         let dropped = self.dropped(items, old, &removed, &replaced);
         // The item of each source token, and the runs by number.
         let mut item_of = vec![usize::MAX; old.len()];
@@ -2193,6 +2200,27 @@ impl<'a> Saver<'a> {
                 None => inside[j + 1],
             }
         }
+        // How many fields are open before each of these marks and after them.
+        let depths = |marks: &[usize]| {
+            let mut depth = 0;
+            let mut out = vec![0];
+            for i in marks {
+                match items[*i].kind {
+                    Kind::Mark(Mark::Begin) => depth += 1,
+                    Kind::Mark(Mark::End) => depth -= 1,
+                    _ => (),
+                }
+                out.push(depth)
+            }
+            let low = out.iter().min().copied().unwrap_or(0);
+            (out, low)
+        };
+        // Whether both are in one simple field, other than these.
+        let simple = |a: usize, b: usize, but: &[usize]| {
+            items[a].path.iter().any(|w| {
+                wrappers[*w].tag == "fldSimple" && items[b].path.contains(w) && !but.contains(w)
+            })
+        };
         let mut next_mark = 0;
         let mut at = 0;
         let mut j = 0;
@@ -2217,17 +2245,7 @@ impl<'a> Saver<'a> {
             } else {
                 // Typed text goes outside a field it stands beside, so that
                 // updating the field does not take the text away.
-                let mut depth = 0;
-                let mut depths = vec![0];
-                for i in &gap {
-                    match items[*i].kind {
-                        Kind::Mark(Mark::Begin) => depth += 1,
-                        Kind::Mark(Mark::End) => depth -= 1,
-                        _ => (),
-                    }
-                    depths.push(depth)
-                }
-                let low = depths.iter().min().copied().unwrap_or(0);
+                let (depths, low) = depths(&gap);
                 let run = |t: Option<&Token>| match t {
                     Some(Token::Char(_, run)) => *run,
                     _ => 0,
@@ -2235,7 +2253,10 @@ impl<'a> Saver<'a> {
                 let typed = run(Some(&new[j].token));
                 let follows = typed != 0 && typed == run(at.checked_sub(1).map(|i| &old[i]));
                 let precedes = typed != 0 && typed == run(old.get(at));
-                if precedes && !follows {
+                // A field without a result comes after text typed at it.
+                let fields = &self.trace.empty_fields;
+                let empty = |i: &usize| fields.contains_key(&items[*i].node.range().start);
+                if precedes && !follows && !gap.iter().any(empty) {
                     depths.iter().rposition(|d| *d == low)
                 } else {
                     depths.iter().position(|d| *d == low)
@@ -2268,16 +2289,33 @@ impl<'a> Saver<'a> {
             let trail = gap.iter().rev().take_while(|i| bound(**i, next)).count();
             let mut spot = spot.min(gap.len() - trail).max(lead);
             // Text that replaced other text goes between the marks that text
-            // was between.
+            // was between. What is typed beside the result of a field only
+            // looks like that result.
             let home = |state: &Placing<'_, 'a>, t: &NewToken<'_>| match t.token {
-                Token::Char(_, run) if replaced.contains(&run) => state.runs.get(&run).copied(),
+                Token::Char(_, run)
+                    if replaced.contains(&run)
+                        && (t.format.stands_in || !results.contains(&run)) =>
+                {
+                    state.runs.get(&run).copied()
+                }
                 _ => None,
             };
-            let first = new[j..k].iter().find_map(|t| home(&state, t));
-            if let Some(first) = first {
+            let first = new[j..k]
+                .iter()
+                .find_map(|t| home(&state, t).map(|i| (is_result(t), i)));
+            if let Some((result, first)) = first {
                 let before = gap.iter().take_while(|i| **i < first).count();
                 spot = match home(&state, &new[j]) {
                     Some(_) => before,
+                    // Text typed in front of a result goes before its field.
+                    None if result => {
+                        let front = &gap[..before];
+                        let (depths, low) = depths(front);
+                        let begins = depths.iter().rposition(|d| *d == low);
+                        let enters = front.iter().position(|i| simple(first, *i, &open));
+                        spot.min(begins.unwrap_or(before))
+                            .min(enters.unwrap_or(before))
+                    }
                     None => spot.min(before),
                 };
             }
@@ -2285,15 +2323,41 @@ impl<'a> Saver<'a> {
                 state.keep(self, *i)
             }
             if j < k {
-                let after = gap
-                    .get(spot)
-                    .copied()
-                    .or_else(|| item_of.get(to).copied().filter(|i| *i != usize::MAX));
+                let item_at = |spot: usize| {
+                    let next = || item_of.get(to).copied().filter(|i| *i != usize::MAX);
+                    gap.get(spot).copied().or_else(next)
+                };
+                let mut after = item_at(spot);
+                // Where the result just written had its place.
+                let mut filled: Option<usize> = None;
                 // Looked for once: a long text has too many letters to look from each.
                 let last = (j..k).rev().find(|n| home(&state, &new[*n]).is_some());
                 for (n, token) in (j..).zip(&new[j..k]) {
+                    let own = home(&state, token);
+                    if let Some(field) = filled.take().filter(|_| own.is_none()) {
+                        // The field ends before what comes after its result,
+                        // or the next update would take that away.
+                        let later = new[n + 1..k].iter().find_map(|t| home(&state, t));
+                        let until = later.map_or(gap.len(), |later| {
+                            gap.iter().take_while(|i| **i < later).count()
+                        });
+                        let rest = &gap[spot..until.max(spot)];
+                        let (depths, low) = depths(rest);
+                        let mut ends = depths.iter().position(|d| *d == low).unwrap_or(0);
+                        while rest.get(ends).is_some_and(|i| simple(field, *i, &[])) {
+                            ends += 1
+                        }
+                        for i in &rest[..ends] {
+                            state.keep(self, *i)
+                        }
+                        spot += ends;
+                        after = item_at(spot)
+                    }
+                    if is_result(token) {
+                        filled = own
+                    }
                     if first.is_some() {
-                        while let (Some(i), Some(own)) = (gap.get(spot), home(&state, token)) {
+                        while let (Some(i), Some(own)) = (gap.get(spot), own) {
                             // A field without a result gets it before its end.
                             if *i >= own {
                                 break;
@@ -2302,7 +2366,7 @@ impl<'a> Saver<'a> {
                             spot += 1;
                         }
                     }
-                    if let Some(end) = home(&state, token).filter(|i| bare.remove(i)) {
+                    if let Some(end) = own.filter(|i| bare.remove(i)) {
                         state.begin_result(self, end)
                     }
                     // A mark that comes next is in what it is in; text further

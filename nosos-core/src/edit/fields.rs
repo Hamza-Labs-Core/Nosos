@@ -415,12 +415,14 @@ fn updated(
         }
         fresh.push((here, next));
     }
-    // The last change of a paragraph comes first, so none moves another.
+    // The last change of a paragraph comes first, so none moves another. A
+    // result where there was none goes after a place that begins there, and
+    // before one that ends there.
     let after = |at: &ParagraphAt, mut offset: usize, begins: bool| {
         for (span, len) in moves.get(at).into_iter().flatten() {
-            if begins && span.contains(&offset) {
+            if begins && (span.contains(&offset) || offset == span.start) {
                 offset = span.start
-            } else if offset > span.start {
+            } else if offset > span.start || span.is_empty() && offset == span.start {
                 offset = offset.max(span.end) - span.len() + len
             }
         }
@@ -428,10 +430,16 @@ fn updated(
     };
     for part in parts {
         let Range { start, end } = part.1;
-        part.1 = after(&part.0, start, start < end)..after(&part.0, end, false)
+        let begins = start < end || !caret;
+        part.1 = after(&part.0, start, begins)..after(&part.0, end, false)
     }
-    for place in places {
-        place.1 = after(&place.0, place.1, false)
+    // Of the two ends of a selection, the first one begins it.
+    let begins = match &*places {
+        [a, b] if a != b => Some(usize::from(b < a)),
+        _ => None,
+    };
+    for (i, place) in places.iter_mut().enumerate() {
+        place.1 = after(&place.0, place.1, begins == Some(i))
     }
     Ok(Updated {
         fresh,
@@ -561,6 +569,7 @@ impl EditSession {
 
     /// Update the fields in these parts of paragraphs, in the text or in
     /// tables. The parts and the places are moved with the text around them.
+    /// Two places are the ends of a selection.
     ///
     /// One undo record for the whole selection. Preserve original run identities
     /// so package patching keeps complex instructions and their enclosing markup.
