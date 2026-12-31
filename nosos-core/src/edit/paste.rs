@@ -150,9 +150,22 @@ impl EditSession {
         {
             blocks.insert(0, Block::Paragraph(Box::default()))
         }
+        // One in front of a table needs a paragraph to stay in.
+        let holds = !left.is_empty() && !matches!(blocks.first(), Some(Block::Paragraph(_)));
+        if holds {
+            blocks.insert(0, Block::Paragraph(Box::default()))
+        }
+        tracing::debug!(
+            blocks = blocks.len(),
+            leads,
+            follows,
+            holds,
+            "pasting blocks"
+        );
         let single = blocks.len() == 1;
         if let Some(Block::Paragraph(p)) = blocks.first_mut() {
             if leads
+                || holds
                 || (!file
                     && single
                     && p.format.list.is_empty()
@@ -162,7 +175,10 @@ impl EditSession {
             } else {
                 p.format.source = head_format.source
             }
-            p.runs.splice(..0, left);
+            // The number of a list item stays in front of all of its text.
+            let marks = p.runs.iter().take_while(|r| r.format.generated_marker);
+            let at = marks.count();
+            p.runs.splice(at..at, left);
         }
         if !matches!(blocks.last(), Some(Block::Paragraph(_))) {
             blocks.push(Block::Paragraph(Box::new(Paragraph {

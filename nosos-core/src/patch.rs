@@ -1797,14 +1797,26 @@ impl<'a> Saver<'a> {
             };
             // A page number is an object of its own, whatever is around it: a
             // simple field, a content control, a tracked change.
-            let holds_field = run.is_none()
-                && leaves[from..to.max(from)]
-                    .iter()
-                    .any(|l| l.format.field.is_some() || l.format.reference.is_some());
-            if from < to && leaves[from].format.object != 0 && !holds_field {
+            // So is one of several things in a link or the like: each of them is
+            // looked at, and a field without a result has no text to be seen by.
+            let held = &leaves[from..to.max(from)];
+            let object = held.first().map_or(0, |l| l.format.object);
+            // A simple field without a result is a place for one, also where
+            // no run is in it or in what is around it.
+            let place = |d: &Node<'_>| self.trace.empty_fields.contains_key(&d.range().start);
+            let run_in = |d: &Node<'_>| name(*d) == "r" && self.is_main(*d);
+            let holds_more = || {
+                held.iter()
+                    .any(|l| l.format.field.is_some() || l.format.reference.is_some())
+                    || n.descendants().any(|d| place(&d))
+                    // An equation has no runs of text to look at.
+                    || held.iter().any(|l| l.format.object != object)
+                        && n.descendants().any(|d| run_in(&d))
+            };
+            if object != 0 && !(run.is_none() && holds_more()) {
                 item.kind = Kind::Object;
                 item.len = 1;
-                tokens.push(Token::Object(leaves[from].format.object));
+                tokens.push(Token::Object(object));
                 items.push(item);
                 continue;
             }
@@ -1845,11 +1857,7 @@ impl<'a> Saver<'a> {
                 items.push(item);
                 continue;
             }
-            // A simple field without a result is a place for one, also where
-            // no run is in it or in what is around it.
-            let place = |d: &Node<'_>| self.trace.empty_fields.contains_key(&d.range().start);
             let empty = place(&n);
-            let run_in = |d: &Node<'_>| name(*d) == "r" && self.is_main(*d);
             if from < to || n.descendants().any(|d| run_in(&d) || place(&d)) {
                 let raw = self.slice(n);
                 let content = if tag == "sdt" {

@@ -319,6 +319,7 @@ pub(crate) fn groups(p: &Paragraph) -> impl Iterator<Item = &[Run]> {
             && a.object == b.object
             && a.control == b.control
             && a.complex_field == b.complex_field
+            && a.simple_field == b.simple_field
     })
 }
 
