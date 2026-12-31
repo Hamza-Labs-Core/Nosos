@@ -179,6 +179,16 @@ pub(super) fn matches_in(query: &Query, doc: &Document) -> Vec<TextMatch> {
     all
 }
 
+/// The new letters for the match that is here in `text`. As in Word, a new look
+/// without any keeps the old ones.
+fn new_text(query: &Query, dress: &Dress, text: &str, range: Range<usize>, with: &str) -> String {
+    if with.is_empty() && !dress.is_empty() {
+        text[range].to_owned()
+    } else {
+        query.replacement(text, range, with)
+    }
+}
+
 impl EditorController {
     /// What the search bar asks for, with the look the text has to have.
     pub(super) fn query(&self, ui: &EditorWindow, words: &str) -> Result<Option<Query>> {
@@ -358,7 +368,7 @@ impl EditorController {
         let mut done = vec![];
         self.edit.edit_together(|edit| {
             done = edit.replace_in_text(&[selected], |text, range| {
-                Self::written(&query, &dress, text, range, &with)
+                new_text(&query, &dress, text, range, &with)
             })?;
             dress.on(edit, &done, false)
         })?;
@@ -367,22 +377,6 @@ impl EditorController {
             self.caret_at(DocPos::new(start.block, range.end));
         }
         Ok(())
-    }
-
-    /// The new letters for the match that is here in `text`. As in Word, a new
-    /// look without any keeps the old ones.
-    fn written(
-        query: &Query,
-        dress: &Dress,
-        text: &str,
-        range: Range<usize>,
-        with: &str,
-    ) -> String {
-        if with.is_empty() && !dress.is_empty() {
-            text[range].to_owned()
-        } else {
-            query.replacement(text, range, with)
-        }
     }
 
     /// Replace every match in the document, as one step to undo. When some text
@@ -424,8 +418,7 @@ impl EditorController {
                 Ok(all)
             }
         };
-        let new =
-            |text: &str, range: Range<usize>| Self::written(&query, &dress, text, range, &with);
+        let new = |text: &str, range: Range<usize>| new_text(&query, &dress, text, range, &with);
         let (done, [headers, changed]) = if dress.is_empty() {
             self.edit.replace_everywhere(&matches, find, new)?
         } else {

@@ -2,7 +2,7 @@
 //! The wildcards of Word and regular expressions. A pattern becomes a small
 //! program that reads the text once with all of its choices side by side, so
 //! no pattern can take time that grows faster than the text.
-use super::{is_mark, keep_letters, undivided};
+use super::{edges, is_mark, undivided};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -93,6 +93,8 @@ pub(super) struct Pattern {
     /// The places where a word may be divided count.
     divided: bool,
     wildcards: bool,
+    /// Only whole words are found.
+    whole: bool,
     /// How many groups it has.
     groups: usize,
     /// A text was too long for this pattern, and only a part of it was read.
@@ -108,6 +110,7 @@ impl PartialEq for Pattern {
             && self.exact == other.exact
             && self.divided == other.divided
             && self.wildcards == other.wildcards
+            && self.whole == other.whole
     }
 }
 impl Eq for Pattern {}
@@ -127,6 +130,9 @@ struct Letter {
     raw: char,
     from: usize,
     to: usize,
+    /// A match may begin with it, and may end with it.
+    opens: bool,
+    closes: bool,
 }
 
 impl Kind {
@@ -617,7 +623,7 @@ impl Search<'_> {
         let [now, then] = ways;
         now.clear();
         for at in from..=self.text.len() {
-            if best.is_none() {
+            if best.is_none() && self.text.get(at).is_none_or(|l| l.opens) {
                 let mut slots = [UNSET; SLOTS];
                 slots[0] = at as u32;
                 self.reach(now, 0, at, slots);
@@ -637,6 +643,8 @@ impl Search<'_> {
                             self.reach(then, step + 1, at + 1, slots)
                         }
                     }
+                    // It would end inside a letter. Another way may not.
+                    _ if at > slots[0] as usize && !self.text[at - 1].closes => (),
                     _ => {
                         slots[1] = at as u32;
                         best = Some(slots);
@@ -652,7 +660,7 @@ impl Search<'_> {
 }
 
 impl Pattern {
-    pub fn read(typed: &str, wildcards: bool, exact: bool) -> Read<Self> {
+    pub fn read(typed: &str, wildcards: bool, exact: bool, whole: bool) -> Read<Self> {
         if typed.chars().count() > MAX_PATTERN {
             return Err(LARGE_PATTERN);
         }
@@ -685,6 +693,7 @@ impl Pattern {
             exact,
             divided: typed.contains('\u{ad}'),
             wildcards,
+            whole,
             groups: reader.groups,
             cut: Cell::new(false),
             last: RefCell::new(None),
@@ -707,15 +716,26 @@ impl Pattern {
         } else {
             undivided(text)
         };
-        compared
+        let edge = edges(text, self.whole);
+        let mut letters: Vec<Letter> = compared
             .char_indices()
             .map(|(i, is)| Letter {
                 is,
                 raw: text[map[i].0..].chars().next().unwrap_or(is),
                 from: map[i].0,
                 to: map[i].1,
+                opens: edge(map[i].0),
+                closes: edge(map[i].1),
             })
-            .collect()
+            .collect();
+        // One letter that stands for two, as ß does, is found whole.
+        for i in 1..letters.len() {
+            if letters[i - 1].from == letters[i].from {
+                letters[i - 1].closes = false;
+                letters[i].opens = false;
+            }
+        }
+        letters
     }
 
     fn search<'a>(&'a self, text: &'a [Letter]) -> Search<'a> {
@@ -747,16 +767,8 @@ impl Pattern {
                 continue;
             }
             from = end;
-            // One letter that stands for two, as ß does, is found whole.
-            let part = |at: usize| {
-                at > 0 && at < letters.len() && letters[at - 1].from == letters[at].from
-            };
-            if part(start) || part(end) {
-                continue;
-            }
             found.push(letters[start].from..letters[end - 1].to);
         }
-        keep_letters(text, &mut found);
         if search.left == 0 {
             self.cut.set(true);
             tracing::warn!(

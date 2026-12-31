@@ -395,10 +395,21 @@ pub(crate) fn change(
     crate::parse(&repack(&bytes, changed, unsigned)?)
 }
 
-/// The name a step of a path asks for, and its namespace.
-fn named<'a>(b: Node<'a>, tag: &'a str) -> Result<(&'a str, Option<&'a str>)> {
-    let Some((prefix, local)) = tag.split_once(':') else {
-        return Ok((tag, None));
+/// A name in the path of a binding, and its namespace.
+type Named<'a> = (&'a str, Option<&'a str>);
+fn named<'a>(b: Node<'a>, tag: &'a str) -> Result<Named<'a>> {
+    let (prefix, local) = match tag.split_once(':') {
+        Some((prefix, local)) => (Some(prefix), local),
+        None => (None, tag),
+    };
+    // Anything else is no name: `*`, `text()`, `..`, an axis or a sum of paths.
+    let first = |c: char| !c.is_ascii() || c.is_ascii_alphabetic() || c == '_';
+    let other = |c: char| first(c) || c.is_ascii_digit() || matches!(c, '-' | '.');
+    if !local.starts_with(first) || !local.chars().all(other) {
+        return Err(BAD);
+    }
+    let Some(prefix) = prefix else {
+        return Ok((local, None));
     };
     let key = format!("xmlns:{prefix}=");
     let mapping = attribute(b, "prefixMappings")
@@ -413,79 +424,107 @@ fn named<'a>(b: Node<'a>, tag: &'a str) -> Result<(&'a str, Option<&'a str>)> {
     let namespace = mapping[1..].split_once(quote).ok_or(BAD)?.0;
     Ok((local, Some(namespace)))
 }
-/// Where the value is in this data that a control is bound to, and whether it
-/// is one of an attribute. Word's absolute paths of elements with their numbers
-/// are read, with an attribute at their end or without.
-fn place(tree: &roxmltree::Document<'_>, b: Node<'_>) -> Result<(Range<usize>, bool)> {
-    let path = attribute(b, "xpath").trim();
-    let mut steps = path.strip_prefix('/').ok_or(BAD)?.split('/').peekable();
-    let mut node = tree.root();
+/// The path of a binding: elements with their numbers, and an attribute of the
+/// last one or none.
+struct Path<'a> {
+    elements: Vec<(Named<'a>, usize)>,
+    attribute: Option<Named<'a>>,
+}
+/// Read all of the path before it is looked for in the data. One that is not
+/// understood says nothing about what is there.
+fn path<'a>(b: Node<'a>) -> Result<Path<'a>> {
+    let whole = attribute(b, "xpath").trim();
+    let mut steps = whole.strip_prefix('/').ok_or(BAD)?.split('/').peekable();
+    let mut read = Path {
+        elements: vec![],
+        attribute: None,
+    };
     while let Some(step) = steps.next() {
         if let Some(tag) = step.strip_prefix('@') {
             // An attribute has nothing in it.
             if steps.peek().is_some() {
                 return Err(BAD);
             }
-            let (local, namespace) = named(b, tag)?;
-            let own = node
-                .attributes()
-                .find(|a| a.name() == local && a.namespace() == namespace);
-            return Ok((own.ok_or(BAD)?.range_value(), true));
+            read.attribute = Some(named(b, tag)?);
+            break;
         }
-        let (tag, index) = match step.split_once('[') {
-            Some((tag, index)) => {
-                let index = index.strip_suffix(']').ok_or(BAD)?;
-                (tag, index.parse::<usize>().map_err(|_| BAD)?)
+        let (tag, number) = match step.split_once('[') {
+            Some((tag, number)) => {
+                let number = number.strip_suffix(']').ok_or(BAD)?;
+                (tag, number.parse::<usize>().map_err(|_| BAD)?)
             }
             None => (step, 1),
         };
-        let (local, namespace) = named(b, tag)?;
-        node = node
+        let index = number.checked_sub(1).ok_or(BAD)?;
+        read.elements.push((named(b, tag)?, index));
+    }
+    Ok(read)
+}
+/// Where the value is in this data that a control is bound to, and whether it
+/// is one of an attribute. None when the data has nothing there, and an error
+/// when nobody can say or it is no text that can be written.
+fn place(tree: &roxmltree::Document<'_>, b: Node<'_>) -> Result<Option<(Range<usize>, bool)>> {
+    let path = path(b)?;
+    let mut node = tree.root();
+    for ((local, namespace), index) in path.elements {
+        let next = node
             .children()
             .filter(|x| x.is_element() && name(*x) == local)
             .filter(|x| x.tag_name().namespace() == namespace)
-            .nth(index.checked_sub(1).ok_or(BAD)?)
-            .ok_or(BAD)?;
+            .nth(index);
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        node = next;
+    }
+    if let Some((local, namespace)) = path.attribute {
+        let own = node
+            .attributes()
+            .find(|a| a.name() == local && a.namespace() == namespace);
+        return Ok(own.map(|a| (a.range_value(), true)));
     }
     if node.children().any(|c| c.is_element()) {
         return Err(BAD);
     }
-    Ok((node.range(), false))
+    Ok(Some((node.range(), false)))
 }
 /// The part with the data that a control is bound to, or none when it is not in
 /// the file: then Word shows what the control has in it. A control that does
 /// not say which data it means has the only one that its path `leads` into.
+/// When its path cannot be followed, that data can be in any of the parts.
 fn store(
     parts: &Parts,
     b: Node<'_>,
-    mut leads: impl FnMut(&str) -> bool,
+    mut leads: impl FnMut(&str) -> Result<bool>,
 ) -> Result<Option<String>> {
+    const PROPERTIES: &str = "customXml/itemProps";
     let id = attribute(b, "storeItemID").trim();
-    let mut found = None;
-    for (path, data) in parts
+    let all = parts
         .iter()
-        .filter(|(p, _)| p.starts_with("customXml/itemProps") && p.ends_with(".xml"))
-    {
-        let item = path.replacen("itemProps", "item", 1);
-        if id.is_empty() {
-            if leads(&item) && found.replace(item).is_some() {
+        .filter(|(p, _)| p.starts_with("customXml/item") && p.ends_with(".xml"));
+    if id.is_empty() {
+        let mut found = None;
+        for (item, _) in all.filter(|(p, _)| !p.starts_with(PROPERTIES)) {
+            if leads(item)? && found.replace(item.clone()).is_some() {
                 return Err(BAD);
             }
-            continue;
         }
+        return Ok(found);
+    }
+    for (path, data) in all.filter(|(p, _)| p.starts_with(PROPERTIES)) {
         let props = xml(data)?;
         let own = attribute(props.root_element(), "itemID").trim();
         if own.eq_ignore_ascii_case(id) {
-            return Ok(Some(item));
+            return Ok(Some(path.replacen("itemProps", "item", 1)));
         }
     }
-    Ok(found)
+    Ok(None)
 }
 /// The same for one control alone.
 fn store_of(parts: &Parts, b: Node<'_>) -> Result<Option<String>> {
     store(parts, b, |item| {
-        let tree = parts.get(item).and_then(|data| xml(data).ok());
-        tree.is_some_and(|tree| place(&tree, b).is_ok())
+        let tree = xml(parts.get(item).ok_or(BAD)?)?;
+        Ok(place(&tree, b)?.is_some())
     })
 }
 /// Whether the file has the data that a control is bound to.
@@ -509,7 +548,7 @@ pub(super) fn write_back(
     let data = data.or_else(|| parts.get(&item).map(|d| d.to_vec()));
     let data = data.ok_or(BAD)?;
     let tree = xml(&data)?;
-    let (range, inside) = place(&tree, b)?;
+    let (range, inside) = place(&tree, b)?.ok_or(BAD)?;
     // In an attribute, a line break by itself would be read as a space.
     let line = |line: &str| {
         line.split('\t')
@@ -592,17 +631,16 @@ pub(crate) fn unwritable(parts: &Parts, root: Node<'_>) -> HashSet<usize> {
         if !plain && !rich {
             continue;
         }
-        let mut leads = |item: &str| {
+        let mut leads = |item: &str| -> Result<bool> {
             let tree = trees
                 .entry(item.to_owned())
                 .or_insert_with(|| parts.get(item).and_then(|data| xml(data).ok()));
-            tree.as_ref()
-                .is_some_and(|tree| place(tree, binding).is_ok())
+            Ok(place(tree.as_ref().ok_or(BAD)?, binding)?.is_some())
         };
         let data = store(parts, binding, &mut leads);
         let written = match data {
             Ok(None) => continue,
-            Ok(Some(item)) => plain && words(binding) && leads(&item),
+            Ok(Some(item)) => plain && words(binding) && leads(&item) == Ok(true),
             Err(_) => false,
         };
         if !written {

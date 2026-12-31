@@ -4,7 +4,7 @@
 //! form (a box to tick, a list, a date) are in [`crate::controls`]; their
 //! settings can be changed here too.
 use super::*;
-use std::fmt::Write as _;
+use std::{fmt::Write as _, hash::Hash};
 
 const BAD: &str = "invalid content control";
 const LOCKED: &str = "the content control is locked";
@@ -572,23 +572,53 @@ fn undated(settings: &str) -> String {
         .map_or(value, |e| value + 1 + e + 1);
     format!("{}{}", &settings[..start], &settings[end..])
 }
+/// The number of a control. Copies of a control can have the same one.
+fn number<'a>(control: Node<'a>) -> &'a str {
+    setting(control, "id").map_or("", |id| attribute(id, "val"))
+}
+/// What was in each of the `new` controls before. The first one with a key is
+/// the first one that had it, and so on. When there are more or fewer of them
+/// now, nobody can say which is which, and it can be any of the `old` ones.
+fn earlier<'t, K: Copy + Eq + Hash, T>(old: &'t HashMap<K, Vec<T>>, new: &[K]) -> Vec<&'t [T]> {
+    let mut count: HashMap<K, usize> = HashMap::new();
+    for key in new {
+        *count.entry(*key).or_default() += 1;
+    }
+    let mut seen: HashMap<K, usize> = HashMap::new();
+    let mut was = vec![];
+    for key in new {
+        let next = seen.entry(*key).or_default();
+        let at = *next;
+        *next += 1;
+        let all = old.get(key).map_or(&[][..], |all| &all[..]);
+        was.push(if all.len() == count[key] {
+            &all[at..=at]
+        } else {
+            all
+        });
+    }
+    was
+}
 /// The marks of the controls whose text is another one now.
 fn no_longer_prompts(before: &str, after: &str) -> Result<Edits> {
-    fn id<'a>(control: Node<'a>) -> &'a str {
-        setting(control, "id").map_or("", |id| attribute(id, "val"))
+    fn numbered<'a>(root: Node<'a>) -> impl Iterator<Item = Node<'a>> {
+        let all = root.descendants().filter(|n| name(*n) == "sdt");
+        all.filter(|n| !number(*n).is_empty())
     }
     let old = xml(before.as_bytes())?;
     let new = xml(after.as_bytes())?;
-    let all = old.descendants().filter(|n| name(*n) == "sdt");
-    let prompts: HashMap<&str, String> = all
-        .filter(|n| prompting(*n) && !id(*n).is_empty())
-        .map(|n| (id(n), text(n)))
-        .collect();
-    let answered = new
-        .descendants()
-        .filter(|n| name(*n) == "sdt")
-        .filter(|n| prompts.get(id(*n)).is_some_and(|was| *was != text(*n)))
-        .filter_map(|n| Some((setting(n, "showingPlcHdr")?.range(), String::new())))
+    let mut prompts: HashMap<&str, Vec<Option<String>>> = HashMap::new();
+    for control in numbered(old.root_element()) {
+        let prompt = prompting(control).then(|| text(control));
+        prompts.entry(number(control)).or_default().push(prompt);
+    }
+    let controls: Vec<Node<'_>> = numbered(new.root_element()).collect();
+    let numbers: Vec<&str> = controls.iter().map(|n| number(*n)).collect();
+    let answered = controls
+        .iter()
+        .zip(earlier(&prompts, &numbers))
+        .filter(|(n, was)| was.iter().any(Option::is_some) && !was.contains(&Some(text(**n))))
+        .filter_map(|(n, _)| Some((setting(*n, "showingPlcHdr")?.range(), String::new())))
         .collect();
     Ok(answered)
 }
@@ -609,16 +639,17 @@ pub(crate) fn answered(before: &str, after: String) -> Result<String> {
     );
     checked(&after, gone)
 }
-/// The plain text controls that are bound to data of the file. One without a
-/// number is known by what it is bound to.
-fn bound<'a>(root: Node<'a>) -> impl Iterator<Item = (&'a str, Node<'a>, Node<'a>)> {
+/// What tells one bound control from another: its number and what it is bound
+/// to. Copies can have one number and be bound to other data.
+type Bound<'a> = (&'a str, &'a str);
+/// The plain text controls that are bound to data of the file, each with its
+/// binding.
+fn bound<'a>(root: Node<'a>) -> impl Iterator<Item = (Bound<'a>, Node<'a>, Node<'a>)> {
     let all = root.descendants().filter(|n| name(*n) == "sdt");
     all.filter_map(|n| {
         let binding = setting(n, "dataBinding")?;
         let typed = kind(n) == ContentKind::Plain || setting(n, "comboBox").is_some();
-        let id = setting(n, "id").map(|id| attribute(id, "val"));
-        let id = id.filter(|id| !id.is_empty());
-        typed.then(|| (id.unwrap_or_else(|| contents(binding)), binding, n))
+        typed.then(|| ((number(n), contents(binding)), binding, n))
     })
 }
 /// Text typed into a control that is bound to data of the file goes there too:
@@ -634,15 +665,17 @@ pub(crate) fn rebound(
     }
     let old = xml(before.as_bytes())?;
     let new = xml(after.as_bytes())?;
-    // Copies of a control can have one number and other texts.
-    let mut was: HashMap<&str, Vec<String>> = HashMap::new();
-    for (id, _, control) in bound(old.root_element()) {
-        was.entry(id).or_default().push(text(control));
+    let mut texts: HashMap<Bound<'_>, Vec<String>> = HashMap::new();
+    for (key, _, control) in bound(old.root_element()) {
+        texts.entry(key).or_default().push(text(control));
     }
+    let controls: Vec<_> = bound(new.root_element()).collect();
+    let keys: Vec<Bound<'_>> = controls.iter().map(|(key, _, _)| *key).collect();
     let (mut written, mut unknown) = (0, 0);
-    for (id, binding, control) in bound(new.root_element()) {
+    for ((_, binding, control), was) in controls.into_iter().zip(earlier(&texts, &keys)) {
         let now = text(control);
-        if prompting(control) || was.get(id).is_none_or(|was| was.contains(&now)) {
+        // One that was not there before came with its data.
+        if prompting(control) || was.is_empty() || was.contains(&now) {
             continue;
         }
         // A list that takes other text too has a value for each of its own.

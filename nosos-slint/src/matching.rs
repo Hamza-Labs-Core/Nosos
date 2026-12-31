@@ -171,21 +171,30 @@ fn keep_words(text: &str, found: &mut Vec<Range<usize>>) {
     found.retain(|r| edge(r.start) && edge(r.end));
 }
 
-/// Leave out what begins or ends inside a letter with its marks, or inside an
-/// emoji that is joined from several.
-fn keep_letters(text: &str, found: &mut Vec<Range<usize>>) {
-    if found.is_empty() || text.is_ascii() {
-        return;
-    }
-    let mut bounds: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
-    bounds.push(text.len());
-    let edge = |at: usize| {
-        bounds.binary_search(&at).is_ok()
-            // This one parts two letters and belongs to neither, as in Persian.
-            || text[at..].starts_with('\u{200c}')
-            || text[..at].chars().next_back().is_some_and(is_sign)
+/// Where a match of a pattern may begin and end in this text: not inside a
+/// letter with its marks, nor inside an emoji that is joined from several, and
+/// not inside a word when only `whole` words are looked for.
+fn edges(text: &str, whole: bool) -> impl Fn(usize) -> bool + '_ {
+    let marked = |starts: Vec<usize>| {
+        let mut bounds = vec![false; text.len() + 1];
+        bounds[text.len()] = true;
+        for at in starts {
+            bounds[at] = true
+        }
+        bounds
     };
-    found.retain(|r| edge(r.start) && edge(r.end));
+    let letters =
+        (!text.is_ascii()).then(|| marked(text.grapheme_indices(true).map(|(i, _)| i).collect()));
+    let words = whole.then(|| marked(text.split_word_bound_indices().map(|(i, _)| i).collect()));
+    move |at| {
+        let letter = letters.as_ref().is_none_or(|bounds| {
+            bounds[at]
+                // This one parts two letters and belongs to neither, as in Persian.
+                || text[at..].starts_with('\u{200c}')
+                || text[..at].chars().next_back().is_some_and(is_sign)
+        });
+        letter && words.as_ref().is_none_or(|bounds| bounds[at])
+    }
 }
 
 impl Query {
@@ -232,7 +241,7 @@ impl Query {
             words: words.to_owned(),
             exact,
             whole,
-            pattern: Some(Pattern::read(words, mode == Mode::Wildcards, exact)?),
+            pattern: Some(Pattern::read(words, mode == Mode::Wildcards, exact, whole)?),
             look,
         }))
     }
@@ -301,11 +310,7 @@ impl Query {
             return vec![];
         }
         if let Some(pattern) = &self.pattern {
-            let mut found = pattern.ranges(text);
-            if self.whole {
-                keep_words(text, &mut found)
-            }
-            return found;
+            return pattern.ranges(text);
         }
         let divided = text.contains('\u{ad}') && !self.words.contains('\u{ad}');
         let mut found: Vec<Range<usize>> = if self.exact && !divided {
