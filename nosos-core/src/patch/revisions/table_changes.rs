@@ -24,6 +24,13 @@ struct Reshaped {
     columns: Vec<usize>,
     /// Every row was as wide as the table.
     even: bool,
+    /// How many columns the widest row had, with the rows that go.
+    widest: usize,
+    /// The columns are those of before, as the file has them.
+    restored: bool,
+    /// The cells that a decision merged with the one above, by row and place
+    /// among those that stay.
+    merged: Vec<(usize, usize)>,
 }
 
 /// Whether a change is of the row it stands in, not of text.
@@ -41,6 +48,22 @@ fn span(cell: Node<'_>) -> usize {
 fn tables_of<'a>(root: Node<'a>, ns: &'a str) -> impl Iterator<Item = Node<'a>> {
     root.descendants()
         .filter(move |n| name(*n) == "tbl" && n.tag_name().namespace() == Some(ns))
+}
+/// What a merge that was recorded says of a cell, now and before: "rest" where
+/// merged cells begin, "cont" where they go on.
+fn ways<'a>(merge: Node<'a>) -> [&'a str; 2] {
+    [attribute(merge, "vMerge"), attribute(merge, "vMergeOrig")]
+}
+fn merges(way: &str) -> bool {
+    matches!(way, "cont" | "rest")
+}
+/// The properties of a cell with a mark of merged cells where the schema has
+/// it.
+fn put_merge(ns: &str, parts: &mut Vec<(&str, String)>, first: bool) {
+    let rank = |tag: &str| CELL_ORDER.iter().position(|t| *t == tag);
+    let at = parts.iter().position(|k| rank(k.0) > rank("vMerge"));
+    let text = merge_xml(ns, first);
+    parts.insert(at.unwrap_or(parts.len()), ("vMerge", text))
 }
 fn merge_xml(ns: &str, first: bool) -> String {
     let value = if first { r#" w:val="restart""# } else { "" };
@@ -83,18 +106,15 @@ fn properties<'a>(
         .iter()
         .find(|k| name(**k) == "cellMerge" && chosen(**k));
     if let Some(merge) = merge {
-        let mut ways = [attribute(*merge, "vMerge"), attribute(*merge, "vMergeOrig")];
+        let mut ways = ways(*merge);
         if !accept {
             ways.reverse()
         }
         // With neither known, what the cell says itself is all there is.
         if ways != [""; 2] {
             out.retain(|k| k.0 != "vMerge");
-            if matches!(ways[0], "cont" | "rest") {
-                let rank = |tag: &str| CELL_ORDER.iter().position(|t| *t == tag);
-                let at = out.iter().position(|k| rank(k.0) > rank("vMerge"));
-                let text = merge_xml(ns, ways[0] == "rest");
-                out.insert(at.unwrap_or(out.len()), ("vMerge", text))
+            if merges(ways[0]) {
+                put_merge(ns, &mut out, ways[0] == "rest")
             }
         }
     }
@@ -168,11 +188,16 @@ pub(super) fn decide<'a>(
         let mut reshaped = false;
         let mut columns = vec![];
         let mut even = true;
+        let mut restored = false;
+        let mut merged = vec![];
+        let (mut widest, mut rows) = (0usize, 0usize);
         let grid = find(*table, "tblGrid");
         let wide = grid.map_or(0, |g| {
             g.children().filter(|c| name(*c) == "gridCol").count()
         });
         for row in own_parts(*table, "tr") {
+            let wide_row = own_parts(row, "tc").map(span).sum::<usize>();
+            widest = widest.max(count(row, "trPr", "gridBefore") + wide_row);
             if gone.contains(&start(row)) {
                 cuts.push(around(row, *table, "tr", &gone));
                 reshaped = true;
@@ -181,6 +206,7 @@ pub(super) fn decide<'a>(
             edit(row, "tblPrEx")?;
             reshaped |= edit(row, "trPr")?;
             let mut column = count(row, "trPr", "gridBefore");
+            let mut place = 0;
             for cell in own_parts(row, "tc") {
                 let next = column + span(cell);
                 if gone.contains(&start(cell)) {
@@ -189,9 +215,16 @@ pub(super) fn decide<'a>(
                     reshaped = true;
                 } else {
                     reshaped |= edit(cell, "tcPr")?;
+                    let merge = find(cell, "tcPr").and_then(|pr| find(pr, "cellMerge"));
+                    let way = merge.filter(|m| chosen(*m)).map(ways);
+                    if way.is_some_and(|w| w[usize::from(!accept)] == "cont") {
+                        merged.push((rows, place))
+                    }
+                    place += 1
                 }
                 column = next
             }
+            rows += 1;
             even &= column + count(row, "trPr", "gridAfter") == wide;
         }
         let change = grid.and_then(|g| find(g, "tblGridChange"));
@@ -207,6 +240,7 @@ pub(super) fn decide<'a>(
                 out.edits.push((grid.range(), text));
                 // The old columns are known, so none is to be found out.
                 columns.clear();
+                restored = true;
                 reshaped = true
             }
         }
@@ -217,6 +251,9 @@ pub(super) fn decide<'a>(
                 start: start(*table),
                 columns,
                 even,
+                widest,
+                restored,
+                merged,
             })
         }
     }
@@ -343,14 +380,21 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
         let kids: Vec<Node<'_>> = grid.children().filter(|c| c.is_element()).collect();
         let (columns, others): (Vec<_>, Vec<_>) =
             kids.into_iter().partition(|c| name(*c) == "gridCol");
+        // As many as the widest row got narrower by now, or as lost a cell.
+        // The last ones go where it is not known which.
         let spare = columns.len().saturating_sub(widest);
-        let dropped: Vec<usize> = known
-            .columns
-            .iter()
-            .copied()
-            .filter(|c| *c < columns.len())
-            .take(spare)
-            .collect();
+        let shrank = known.widest.saturating_sub(widest);
+        let mut drops = spare.min(known.columns.len().max(shrank));
+        if known.restored {
+            drops = 0
+        }
+        let mut dropped: Vec<usize> = vec![];
+        let lost = known.columns.iter().copied();
+        for c in lost.chain((0..columns.len()).rev()) {
+            if dropped.len() < drops && c < columns.len() && !dropped.contains(&c) {
+                dropped.push(c)
+            }
+        }
         let missing = widest.saturating_sub(columns.len());
         if !dropped.is_empty() || missing > 0 {
             let kept = columns.iter().enumerate();
@@ -377,7 +421,7 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
         merge.map(|m| (m.range(), attribute(m, "val") == "restart"))
     };
     for (i, row) in rows.iter().enumerate() {
-        for (cell, column) in &row.cells {
+        for (j, (cell, column)) in row.cells.iter().enumerate() {
             let Some((range, false)) = merge(*cell) else {
                 continue;
             };
@@ -388,6 +432,23 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
             if i > 0 && near(rows.get(i - 1)).is_some() {
                 continue;
             }
+            let above = i.checked_sub(1).and_then(|i| {
+                let mut cells = rows[i].cells.iter();
+                let above = cells.find(|c| c.1 == *column)?.0;
+                (span(above) == span(*cell)).then_some(above)
+            });
+            if let Some(above) = above {
+                let pending = find(above, "tcPr").and_then(|pr| find(pr, "cellMerge"));
+                match pending {
+                    // Whether they are merged is still to be decided there.
+                    Some(merge) if ways(merge).into_iter().any(merges) => continue,
+                    None if known.merged.contains(&(i, j)) => {
+                        fixes.push(begin_merge(raw, ns, above));
+                        continue;
+                    }
+                    _ => (),
+                }
+            }
             // What it went on from is gone.
             let text = match near(rows.get(i + 1)) {
                 Some(false) => merge_xml(ns, true),
@@ -396,6 +457,22 @@ fn fit(raw: &str, ns: &str, table: Node<'_>, known: &Reshaped, fixes: &mut Edits
             fixes.push((range, text))
         }
     }
+}
+
+/// Make a cell the first one of those that are merged.
+fn begin_merge(raw: &str, ns: &str, cell: Node<'_>) -> (Range<usize>, String) {
+    let Some(pr) = find(cell, "tcPr") else {
+        let at = cell.range().start + element_head(&raw[cell.range()]);
+        let text = merge_xml(ns, true);
+        return (at..at, format!(r#"<w:tcPr xmlns:w="{ns}">{text}</w:tcPr>"#));
+    };
+    let kids = pr.children().filter(|k| k.is_element());
+    let mut parts: Vec<_> = kids.map(|k| (name(k), raw[k.range()].to_owned())).collect();
+    put_merge(ns, &mut parts, true);
+    let text: String = parts.into_iter().map(|k| k.1).collect();
+    let own = &raw[pr.range()];
+    let text = format!("{}{text}{}", start_tag(own), end_tag(own));
+    (pr.range(), text)
 }
 
 /// Say how many columns a row leaves out after its last cell.

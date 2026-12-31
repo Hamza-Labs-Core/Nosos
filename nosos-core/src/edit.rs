@@ -28,6 +28,7 @@ pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
 pub(crate) mod fields;
+pub use fields::TextPart;
 mod insert_file;
 mod pages;
 mod paragraphs;

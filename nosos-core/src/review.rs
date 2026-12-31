@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Read-only projections. Only the source document is used for editing or saving.
-use crate::{Block, Cell, Color, Document, Paragraph};
-use std::{collections::HashMap, sync::Arc};
+use crate::{table::Rows, Block, Cell, Color, Document, Paragraph};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -127,6 +127,29 @@ fn around(cell: &Cell, outer: &[Arc<Info>], out: &mut HashMap<u32, Vec<Arc<Info>
     }
 }
 
+/// Take the rows out whose cells all have a change of this kind. `lost` gets
+/// the places of the cells whose text goes with them.
+fn leave_out(rows: &mut Rows, gone: Kind, lost: &mut Vec<Range<u32>>) {
+    let goes = |c: &Cell| c.origin.revisions.iter().any(|i| i.kind == gone);
+    let count = rows.len();
+    rows.retain(|row| {
+        let stays = !row.iter().all(goes);
+        if !stays {
+            lost.extend(row.iter().map(|c| c.origin.inner.clone()))
+        }
+        stays
+    });
+    if rows.len() != count {
+        crate::table::relink(rows)
+    }
+    for cell in rows.iter_mut().flatten() {
+        for inner in &mut cell.origin.nested {
+            leave_out(Arc::make_mut(inner), gone, lost)
+        }
+        cell.origin.nested.retain(|inner| !inner.is_empty())
+    }
+}
+
 impl Review {
     pub fn new(doc: &Document, view: View) -> Self {
         let mut document = doc.clone();
@@ -136,6 +159,13 @@ impl Review {
             let para = p.format.format_revision.clone();
             let table: Vec<usize> = table.iter().map(|i| found.index(part, i, "")).collect();
             grids.extend(table.iter().copied());
+            // What became of the table, the row or the cell became of its text.
+            let whole = |found: &Found, kind| {
+                let mut all = table.iter().copied();
+                all.find(|i| found.entries[*i].info.kind == kind)
+            };
+            let removed = whole(&found, Kind::Deletion);
+            let inserted = whole(&found, Kind::Insertion);
             if p.runs.is_empty() {
                 if let Some(info) = &para {
                     found.index(part, info, "¶");
@@ -143,7 +173,10 @@ impl Review {
             }
             if view == View::Original {
                 if let Some(old) = &p.format.original_style {
+                    // It stays in the inner table that it is in.
+                    let inner = p.format.inner;
                     p.format = (**old).clone();
+                    p.format.inner = inner;
                 }
             }
             p.runs.retain_mut(|run| {
@@ -173,7 +206,7 @@ impl Review {
                     target.get_or_insert(index);
                     let _ = write!(links, ":{index}");
                 }
-                let Some(index) = target else {
+                let Some(index) = target.or(removed).or(inserted) else {
                     if !links.is_empty() {
                         f.link = Some(format!("review{links}").into());
                     }
@@ -182,11 +215,11 @@ impl Review {
                 let deleted = matches!(
                     f.revision_info.as_deref().map(|v| v.kind),
                     Some(Kind::Deletion | Kind::From)
-                );
+                ) || removed.is_some();
                 let added = matches!(
                     f.revision_info.as_deref().map(|v| v.kind),
                     Some(Kind::Insertion | Kind::To)
-                );
+                ) || inserted.is_some();
                 if (view == View::Original && added)
                     || (matches!(view, View::Simple | View::Final) && deleted)
                 {
@@ -259,6 +292,29 @@ impl Review {
             if !document.running_blocks.contains_key(key) {
                 for p in story {
                     paragraph(i + 5 + names.len(), p, &[])
+                }
+            }
+        }
+        // Rows that are not there in this view leave their table. The table
+        // itself stays, as the places of the blocks after it are known.
+        let gone = match view {
+            View::All => None,
+            View::Simple | View::Final => Some(Kind::Deletion),
+            View::Original => Some(Kind::Insertion),
+        };
+        let gone = gone.filter(|kind| grids.iter().any(|i| found.entries[*i].info.kind == *kind));
+        if let Some(gone) = gone {
+            for block in &mut document.blocks {
+                let Block::Table(rows) = block else { continue };
+                let mut lost = vec![];
+                leave_out(rows, gone, &mut lost);
+                lost.retain(|place| !place.is_empty());
+                if lost.is_empty() {
+                    continue;
+                }
+                for cell in rows.iter_mut().flatten() {
+                    cell.paragraphs
+                        .retain(|p| !lost.iter().any(|place| place.contains(&p.format.inner)))
                 }
             }
         }

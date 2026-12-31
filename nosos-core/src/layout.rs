@@ -13,7 +13,7 @@ mod story;
 use balance::{Shaped, Trial, STOP_BALANCED, STOP_TRIAL};
 use beside::{sided, Band};
 pub use page_refs::page_references;
-pub(crate) use page_refs::PageReferences;
+pub(crate) use page_refs::{PageReferences, MOST_ROUNDS};
 pub use story::{story_layout, story_layout_visible, STORY_TOO_TALL};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1772,6 +1772,8 @@ struct Flow {
     anchor: (usize, usize, f32),
     /// Which of them have the next one beside them.
     paired: Vec<bool>,
+    /// The strips of the page that they pass over, and no other text does.
+    passed: Vec<(f32, f32)>,
     /// The text they were broken from when it is not all of the paragraph, and
     /// the byte it starts at.
     tail: Option<(Arc<Paragraph>, usize)>,
@@ -4011,8 +4013,11 @@ impl<'a> Pager<'a> {
             enclose(&mut rows, p, around, spaces);
         }
         let mut paired = Vec::new();
+        let mut passed = vec![];
         if !self.bands.is_empty() || sided(p) {
-            if let Some(flowed) = self.wrapped(p, &rows, &mut paired)? {
+            let (flowed, base) = self.wrapped(p, &rows, &mut paired)?;
+            passed = self.exclusions[base..].to_vec();
+            if let Some(flowed) = flowed {
                 rows = flowed;
                 enclose(&mut rows, p, around, spaces);
             }
@@ -4024,6 +4029,7 @@ impl<'a> Pager<'a> {
             page: flowed_page,
             anchor: (pages_before_space, before_column, para_top),
             paired,
+            passed,
             tail: None,
             rows: rows.into(),
         };
@@ -4049,7 +4055,8 @@ impl<'a> Pager<'a> {
                 h += after.map_or(0., |r| r.h)
             }
             self.crowded(row.line.glyphs.len())?;
-            self.clear_exclusions(h)?;
+            // Each line has its own place between the strips.
+            self.clear_exclusions(if flow.passed.is_empty() { h } else { row.h })?;
             self.room(h)?;
             if i == 0 {
                 if self.pages.len() != before_row_page {
@@ -4118,6 +4125,9 @@ impl<'a> Pager<'a> {
             self.record(None);
             self.placed = true;
             flow.next += 1
+        }
+        if !flow.passed.is_empty() {
+            self.exclusions.retain(|e| !flow.passed.contains(e))
         }
         self.place_inline_graphics(p)?;
         self.y += self.spaces().below(p, around[1]);

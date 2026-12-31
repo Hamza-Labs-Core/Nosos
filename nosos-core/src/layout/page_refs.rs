@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 /// How often pages are laid out for the numbers in the text. A longer number
 /// can move the text, and so the number itself.
-const MOST_ROUNDS: usize = 3;
+pub(crate) const MOST_ROUNDS: usize = 3;
 
 /// Where the bookmarks of a document are.
 pub(crate) struct PageReferences {
