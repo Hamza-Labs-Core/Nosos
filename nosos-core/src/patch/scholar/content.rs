@@ -603,8 +603,9 @@ fn has_numbered(raw: &str, stem: &str) -> bool {
 /// another last letter when the file has elements that are called so.
 fn unused(raw: &str, stem: &str) -> Result<String> {
     let start = &stem[..stem.len() - 1];
+    let others = ('a'..='z').filter(|last| !stem.ends_with(*last));
     std::iter::once(stem.to_owned())
-        .chain(('a'..='z').map(|last| format!("{start}{last}")))
+        .chain(others.map(|last| format!("{start}{last}")))
         .find(|stem| !has_numbered(raw, stem))
         .ok_or(BAD)
 }

@@ -437,9 +437,91 @@ fn last_look(p: Node<'_>) -> String {
     run.and_then(|r| find(r, "rPr"))
         .map_or_else(String::new, look)
 }
+/// How a run of this text looks.
+fn props<'a>(n: Node<'a>) -> Option<Node<'a>> {
+    find(n.parent_element()?, "rPr")
+}
+/// A control that only says what to write there: its place in the file, and
+/// that of its words in the text of the paragraph.
+type Prompt = [Range<usize>; 2];
+/// Those of a paragraph with these texts, the outer ones first. While a note
+/// is changed, the mark of a prompt has a number in its name: see [`Said`].
+fn prompts_of(p: Node<'_>, all: &[(Node<'_>, String)], places: &[Range<usize>]) -> Vec<Prompt> {
+    let is_mark = |own: &str| {
+        let own = own.as_bytes();
+        own.len() == 13 && own.starts_with(b"promp") && own[6..].iter().all(u8::is_ascii_digit)
+    };
+    let asks = |n: Node<'_>| {
+        let words = n.tag_name().namespace();
+        find(n, "sdtPr").is_some_and(|pr| {
+            let mut all = pr.children();
+            all.any(|c| is_mark(name(c)) && c.tag_name().namespace() == words)
+        })
+    };
+    p.descendants()
+        .filter(|n| name(*n) == "sdt" && asks(*n))
+        .filter_map(|n| {
+            let file = n.range();
+            let index = |at: usize| all.partition_point(|(t, _)| t.range().start < at);
+            let own = places.get(index(file.start)..index(file.end))?;
+            Some([file, own.first()?.start..own.last()?.end])
+        })
+        .collect()
+}
+/// What goes and what comes in its place, with as few of the prompts changed
+/// as can be. The same change can be told in more than one way: "Yes, " before
+/// "Your name" is also "es, Y" after its first letter.
+fn least_change<'a>(old: &str, new: &'a str, prompts: &[Prompt]) -> (Range<usize>, &'a str) {
+    let mut best = difference(old, new);
+    let head = best.0.start;
+    let short = old.len().min(new.len());
+    let ends = old.chars().rev().zip(new.chars().rev());
+    let tail: usize = ends
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let changed = |gone: &Range<usize>| {
+        let all = prompts.iter();
+        all.filter(|[_, own]| gone.start < own.end && own.start < gone.end)
+            .count()
+    };
+    for [_, own] in prompts {
+        // Where the prompt begins now, when all from there on is the same.
+        let Some(now) = (new.len() + own.start).checked_sub(old.len()) else {
+            continue;
+        };
+        let start = head.min(own.start).min(now);
+        if !old.is_char_boundary(start) {
+            continue;
+        }
+        let tail = tail.min(short - start);
+        let gone = start..old.len() - tail;
+        if changed(&gone) < changed(&best.0) {
+            best = (gone, &new[start..new.len() - tail]);
+        }
+    }
+    best
+}
+/// The look for text beside a prompt: that of the nearest words before it, or
+/// else after it. When there are none, it is the look of the prompt without
+/// the style that shows it as one.
+fn look_beside(all: &[(Node<'_>, String)], prompts: &[Prompt], i: usize) -> String {
+    let asks = |n: Node<'_>| {
+        let at = n.range().start;
+        prompts.iter().any(|[file, _]| file.contains(&at))
+    };
+    let mut near = all[..i].iter().rev().chain(&all[i..]);
+    if let Some((n, _)) = near.find(|(n, _)| name(*n) == "t" && !asks(*n)) {
+        return props(*n).map_or_else(String::new, look);
+    }
+    let Some(own) = props(all[i].0) else {
+        return String::new();
+    };
+    let style = find(own, "rStyle").map_or("", contents);
+    look(own).replacen(style, "", 1)
+}
 fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
     let all = leaves_of(p, old).ok_or(UNSAFE)?;
-    let (gone, typed) = difference(old, new);
     let mut end = 0;
     let places: Vec<Range<usize>> = all
         .iter()
@@ -449,24 +531,39 @@ fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
             start..end
         })
         .collect();
+    let prompts = prompts_of(p, &all, &places);
+    let (gone, typed) = least_change(old, new, &prompts);
+    // The outer prompt with this text, when what is new is only beside it.
+    let beside = |i: usize| {
+        let at = all[i].0.range().start;
+        let edge = |own: &Range<usize>| own.start == gone.start || own.end == gone.start;
+        prompts
+            .iter()
+            .find(|[file, own]| file.contains(&at) && edge(own))
+    };
+    // Whether this begins a control that comes right after a prompt.
+    let enters = |i: usize| {
+        i > 0 && beside(i - 1).is_some() && {
+            let last = all[i - 1].0.range().start;
+            let mut around = all[i].0.ancestors().take_while(|n| *n != p);
+            around.any(|n| name(n) == "sdt" && !n.range().contains(&last))
+        }
+    };
     // What comes in the place of some text goes where that text was, and not
     // after the words before it: those can be outside of a content control
-    // that has the text. Only what is put between two goes on after the first.
+    // that has the text. Only what is put between two goes on after the first,
+    // or before the second when the first is a prompt: that stays as it is.
     let words = |i: usize| name(all[i].0) == "t";
-    let goes = |i: usize| places[i].start < gone.end && gone.start < places[i].end;
+    let goes = |i: usize| places[i].start.max(gone.start) < places[i].end.min(gone.end);
     let touches = |i: usize| (places[i].start..=places[i].end).contains(&gone.start);
     let first = |fits: &dyn Fn(usize) -> bool| (0..all.len()).find(|i| fits(*i));
     let here = first(&|i| words(i) && goes(i))
         .or_else(|| first(&goes))
-        .or_else(|| first(&|i| words(i) && touches(i)))
+        .or_else(|| first(&|i| words(i) && touches(i) && beside(i).is_none() && !enters(i)))
         .filter(|_| !typed.is_empty());
-    let mut before = None;
     for (i, ((n, text), place)) in all.iter().zip(&places).enumerate() {
         let from = gone.start.clamp(place.start, place.end) - place.start;
         let to = gone.end.clamp(place.start, place.end) - place.start;
-        if place.end == gone.start {
-            before = Some(n.range().end);
-        }
         if from == to && here != Some(i) {
             continue;
         }
@@ -479,13 +576,23 @@ fn retyped(p: Node<'_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
     if here.is_some() || typed.is_empty() {
         return Ok(());
     }
-    // Between a tab and a break, or where there are no words yet.
-    let at = before.or_else(|| {
-        let first = all.first().filter(|_| gone.start == 0);
-        first.map(|(n, _)| n.range().start)
-    });
-    if let Some(at) = at {
-        edits.push((at..at, run_text(typed)));
+    // Beside a prompt, between a tab and a break, or where there are no words
+    // yet.
+    let last = places.iter().rposition(|place| place.end == gone.start);
+    let next = (gone.start == 0 && !all.is_empty()).then_some(0);
+    if let Some(i) = last.or(next) {
+        let (file, text, own) = match beside(i) {
+            Some([file, text]) => {
+                let look = look_beside(&all, &prompts, i);
+                let run = format!("<w:r>{look}{}</w:r>", run_text(typed));
+                (file.clone(), text, run)
+            }
+            None => (all[i].0.range(), &places[i], run_text(typed)),
+        };
+        // A prompt can begin with an element that has no text.
+        let after = text.end == gone.start;
+        let at = if after { file.end } else { file.start };
+        edits.push((at..at, own));
         return Ok(());
     }
     let run = format!("<w:r>{}{}</w:r>", last_look(p), run_text(typed));
